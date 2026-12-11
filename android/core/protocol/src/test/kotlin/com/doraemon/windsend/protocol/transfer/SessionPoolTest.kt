@@ -1,0 +1,214 @@
+package com.doraemon.windsend.protocol.transfer
+
+import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.WireFrameCodec
+import com.doraemon.windsend.protocol.client.WindSendSession
+import com.doraemon.windsend.protocol.crypto.AesGcmCipher
+import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
+import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.cert.X509Certificate
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class SessionPoolTest {
+    @Test
+    fun `direct mode probes once, fans out in parallel, respects cap, and skips endConnection`() = runBlocking {
+        val activeOpens = AtomicInteger(0)
+        val peakConcurrentOpens = AtomicInteger(0)
+        val createdTransports = CopyOnWriteArrayList<FakeTransportConnection>()
+        val openPreferences = CopyOnWriteArrayList<ConnectionPreference>()
+
+        val pool = SessionPool(
+            connector = SessionConnector { pref ->
+                openPreferences.add(pref)
+                val concurrent = activeOpens.incrementAndGet()
+                peakConcurrentOpens.accumulateAndGet(concurrent, ::maxOf)
+                delay(40)
+                activeOpens.decrementAndGet()
+                val transport = FakeTransportConnection()
+                createdTransports.add(transport)
+                OpenedSession(buildSession(transport), ConnectionMode.DIRECT)
+            },
+            maxDirectConnections = 3,
+        )
+
+        // 5 concurrent callers share 1 leader probe, then fan out up to cap=3.
+        val jobs = (1..5).map {
+            async(Dispatchers.Default) {
+                val opened = pool.acquire()
+                delay(60)
+                pool.release(opened)
+            }
+        }
+        jobs.awaitAll()
+
+        val stats = pool.stats()
+        assertEquals(ConnectionMode.DIRECT, stats.mode)
+        assertEquals(3, stats.peakConnections)
+        assertEquals(3, stats.totalCreated)
+        assertEquals(2, stats.reusedCount)
+        assertEquals(ConnectionPreference.AUTO, openPreferences.first())
+        assertTrue(openPreferences.drop(1).all { it == ConnectionPreference.ONLY_DIRECT })
+        assertTrue(peakConcurrentOpens.get() >= 2, "Expected parallel direct opens after probe")
+
+        pool.close()
+        assertTrue(createdTransports.all { it.closed.get() })
+        assertTrue(createdTransports.all { it.writtenBytes().isEmpty() }, "Direct close must skip endConnection")
+    }
+
+    @Test
+    fun `relay mode serializes creation, enforces relay cap, and sends endConnection on close`() = runBlocking {
+        val activeOpens = AtomicInteger(0)
+        val peakConcurrentOpens = AtomicInteger(0)
+        val createdTransports = CopyOnWriteArrayList<FakeTransportConnection>()
+
+        val pool = SessionPool(
+            connector = SessionConnector {
+                val concurrent = activeOpens.incrementAndGet()
+                peakConcurrentOpens.accumulateAndGet(concurrent, ::maxOf)
+                delay(35)
+                activeOpens.decrementAndGet()
+                val transport = FakeTransportConnection()
+                createdTransports.add(transport)
+                OpenedSession(buildSession(transport), ConnectionMode.RELAY)
+            },
+            maxDirectConnections = 8,
+            maxRelayConnections = 2,
+        )
+
+        val jobs = (1..4).map {
+            async(Dispatchers.Default) {
+                val opened = pool.acquire()
+                delay(50)
+                pool.release(opened)
+            }
+        }
+        jobs.awaitAll()
+
+        val stats = pool.stats()
+        assertEquals(ConnectionMode.RELAY, stats.mode)
+        assertEquals(2, stats.peakConnections)
+        assertEquals(2, stats.totalCreated)
+        assertEquals(1, peakConcurrentOpens.get(), "Relay connections must be created serially")
+
+        pool.close()
+        assertEquals(2, createdTransports.size)
+        for (transport in createdTransports) {
+            assertTrue(transport.closed.get())
+            val head = WireFrameCodec.readRequestHead(ByteArrayInputStream(transport.writtenBytes()))
+            assertEquals(RouteAction.END_CONNECTION, head.action)
+        }
+    }
+
+    @Test
+    fun `probe failure propagates to all waiting followers without deadlocking`() = runBlocking {
+        val attempts = AtomicInteger(0)
+        val pool = SessionPool(
+            connector = SessionConnector {
+                attempts.incrementAndGet()
+                delay(30)
+                throw ProtocolException.Timeout("probe timed out")
+            },
+            maxDirectConnections = 4,
+        )
+
+        val results = (1..4).map {
+            async(Dispatchers.Default) {
+                runCatching { pool.acquire() }
+            }
+        }.awaitAll()
+
+        assertEquals(1, attempts.get(), "Followers must share the leader's probe failure")
+        for (res in results) {
+            assertInstanceOf(ProtocolException.Timeout::class.java, res.exceptionOrNull())
+        }
+        pool.close()
+    }
+
+    @Test
+    fun `discarding broken session and cancelling a waiter never leaks pool capacity`() = runBlocking {
+        val created = AtomicInteger(0)
+        val pool = SessionPool(
+            connector = SessionConnector {
+                created.incrementAndGet()
+                OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.DIRECT)
+            },
+            maxDirectConnections = 1,
+        )
+
+        val first = pool.acquire()
+
+        val cancelledWaiterStarted = CompletableDeferred<Unit>()
+        val cancelledWaiter = launch(Dispatchers.Default) {
+            cancelledWaiterStarted.complete(Unit)
+            pool.acquire()
+        }
+        cancelledWaiterStarted.await()
+        delay(20)
+        cancelledWaiter.cancelAndJoin()
+
+        val secondWaiter = async(Dispatchers.Default) {
+            pool.acquire()
+        }
+        delay(20)
+
+        // Discarding the broken first session must wake the surviving waiter cleanly.
+        pool.discard(first)
+        val replacement = secondWaiter.await()
+        assertEquals(2, created.get())
+        pool.release(replacement)
+        pool.close()
+    }
+
+    private fun buildSession(transport: FakeTransportConnection): WindSendSession {
+        val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+        return WindSendSession(
+            connection = transport,
+            localDeviceName = "Pixel-Test",
+            targetIp = "127.0.0.1",
+            cipher = cipher,
+            authGenerator = AuthHeaderGenerator(cipher),
+        )
+    }
+
+    private class FakeTransportConnection : TransportConnection {
+        private val outBuffer = ByteArrayOutputStream()
+        val closed = AtomicBoolean(false)
+
+        override val input: InputStream = ByteArrayInputStream(ByteArray(0))
+        override val output: OutputStream = outBuffer
+        override val peerCertificates: List<X509Certificate> = emptyList()
+        override val sniHost: String = "127.0.0.1"
+
+        override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
+
+        override fun close() {
+            closed.set(true)
+        }
+
+        fun writtenBytes(): ByteArray = outBuffer.toByteArray()
+    }
+
+    companion object {
+        private const val TEST_SECRET_HEX =
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+    }
+}

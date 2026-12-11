@@ -30,6 +30,7 @@
     <string name="device_action_quick_text">Quick text input</string>
     <string name="device_action_expand">Expand device actions</string>
     <string name="device_action_collapse">Collapse device actions</string>
+    <string name="device_menu_send_folder">Send folder</string>
     <string name="device_menu_test_connection">Test connection (Ping)</string>
     <string name="device_menu_sync_clipboard">Swap clipboard</string>
     <string name="device_menu_edit">Edit device</string>
@@ -49,8 +50,30 @@
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
     <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
     <string name="device_sync_image_pending">Swapped clipboard; desktop returned an image (%1$s).</string>
-    <string name="device_file_transfer_coming_soon">Zero-copy file transfer arrives in the next milestone</string>
     <string name="device_action_failed">Action failed: %1$s</string>
+    <string name="transfer_preparing">Preparing files…</string>
+    <string name="transfer_cancel">Cancel transfer</string>
+    <string name="transfer_sent_dirs">Created folders on %1$s</string>
+    <plurals name="transfer_sent_files_summary">
+        <item quantity="one">Sent %1$d file to %2$s (%3$s · %4$s)</item>
+        <item quantity="other">Sent %1$d files to %2$s (%3$s · %4$s)</item>
+    </plurals>
+    <string name="transfer_cancelled">Cancelled transfer to %1$s</string>
+    <string name="share_select_device_title">Send with WindSend</string>
+    <string name="share_payload_text_label">Shared text</string>
+    <plurals name="share_payload_files_label">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <string name="share_no_devices_title">No paired devices</string>
+    <string name="share_no_devices_body">Open WindSend to pair a desktop peer before sharing.</string>
+    <string name="share_open_app">Open WindSend</string>
+    <string name="share_sending_to">Sending to %1$s…</string>
+    <string name="share_sent_to">Sent to %1$s</string>
+    <string name="share_failed_title">Failed to send to %1$s</string>
+    <string name="share_retry">Retry</string>
+    <string name="share_switch_device">Switch device</string>
+    <string name="share_empty_payload">Nothing shareable was received</string>
     <string name="quick_text_title">Send text to %1$s</string>
     <string name="quick_text_placeholder">Type or paste text to push to desktop clipboard</string>
 

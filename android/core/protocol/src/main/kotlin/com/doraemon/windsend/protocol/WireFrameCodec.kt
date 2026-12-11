@@ -1,8 +1,10 @@
 package com.doraemon.windsend.protocol
 
+import com.doraemon.windsend.protocol.io.PositionedByteSource
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -67,6 +69,60 @@ object WireFrameCodec {
         output.write(encodeRequestHead(head))
         if (body.isNotEmpty()) {
             output.write(body)
+        }
+        output.flush()
+    }
+
+    /**
+     * Streams `[start, end)` directly from [source] into [output] using a caller-owned reusable
+     * [buffer], avoiding full-chunk heap copies and keeping cancellation/progress responsive over
+     * TLS streams where kernel `sendfile` is unavailable.
+     */
+    fun writeRequestHeadAndStreamRange(
+        output: OutputStream,
+        head: RouteRequestHead,
+        source: PositionedByteSource,
+        start: Long,
+        end: Long,
+        buffer: ByteArray,
+        onBytesWritten: (Int) -> Unit = {},
+        checkActive: () -> Unit = {},
+    ) {
+        require(start >= 0L) { "Range start must be non-negative, got $start" }
+        require(end >= start) { "Range end ($end) must be >= start ($start)" }
+        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
+        val expectedBytes = end - start
+        if (head.dataLen != expectedBytes) {
+            throw ProtocolException.Framing(
+                "Request head dataLen (${head.dataLen}) does not match range length ($expectedBytes)",
+            )
+        }
+
+        checkActive()
+        output.write(encodeRequestHead(head))
+
+        var cursor = start
+        while (cursor < end) {
+            checkActive()
+            val toRead = minOf(buffer.size.toLong(), end - cursor).toInt()
+            val slice = ByteBuffer.wrap(buffer, 0, toRead)
+            val bytesRead = try {
+                source.readAt(cursor, slice)
+            } catch (err: IOException) {
+                throw ProtocolException.IoSource(
+                    "Failed reading source at offset $cursor/$end: ${err.message ?: err::class.java.simpleName}",
+                    err,
+                )
+            }
+            if (bytesRead <= 0) {
+                throw ProtocolException.IoSource(
+                    "Unexpected EOF reading source at offset $cursor (expected $end bytes)",
+                )
+            }
+            checkActive()
+            output.write(buffer, 0, bytesRead)
+            cursor += bytesRead
+            onBytesWritten(bytesRead)
         }
         output.flush()
     }

@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
             val settings by graph.settings.collectAsState()
             val startupMetrics by graph.startupMetrics.collectAsState()
             val deviceStoreState by graph.deviceStoreState.collectAsState()
+            val activeTransfers by graph.activeTransfers.collectAsState()
             var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
 
             val systemDark = isSystemInDarkTheme()
@@ -80,6 +81,8 @@ class MainActivity : ComponentActivity() {
                         isDarkTheme = effectiveDark,
                         selectedSeed = settings.colorSeed,
                         deviceStoreState = deviceStoreState,
+                        activeTransfers = activeTransfers,
+                        transferCompletions = graph.transferCompletions,
                         onToggleBrightness = {
                             val next = if (effectiveDark) {
                                 ThemePreference.LIGHT
@@ -101,6 +104,13 @@ class MainActivity : ComponentActivity() {
                         onReadLocalClipboardText = graph.clipboardBridge::readText,
                         onSendTextToDevice = graph::sendTextToDevice,
                         onSyncTextWithDevice = graph::syncTextWithDevice,
+                        onUploadFilesToDevice = { deviceId, uris ->
+                            graph.startFileUpload(deviceId = deviceId, uris = uris)
+                        },
+                        onUploadFolderToDevice = { deviceId, treeUri ->
+                            graph.startFolderUpload(deviceId = deviceId, treeUri = treeUri)
+                        },
+                        onCancelDeviceTransfer = graph::cancelDeviceTransfer,
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(

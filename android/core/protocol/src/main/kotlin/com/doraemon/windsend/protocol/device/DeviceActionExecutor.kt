@@ -33,6 +33,7 @@ class DeviceActionExecutor(
         localDeviceName: String,
         resolveProfile: () -> DeviceProfile?,
         onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
+        shouldRediscover: (ProtocolException) -> Boolean = { it.errorKind.triggersLanRediscovery },
         block: suspend (DeviceProfile) -> T,
     ): T {
         var profile = resolveProfile()
@@ -67,7 +68,7 @@ class DeviceActionExecutor(
                 runtimeState.recordDirectFailure(err.errorKind, clock.epochMillis())
                 val canRediscover = attempt == 0 &&
                     profile.autoSelect &&
-                    err.errorKind.triggersLanRediscovery
+                    shouldRediscover(err)
 
                 if (!canRediscover) {
                     trace.fail(

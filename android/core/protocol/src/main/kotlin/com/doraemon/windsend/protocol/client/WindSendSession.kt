@@ -6,11 +6,15 @@ import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteRequestHead
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.UploadOperationInfo
+import com.doraemon.windsend.protocol.UploadType
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.WireResponseFrame
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
+import com.doraemon.windsend.protocol.io.PositionedByteSource
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -43,6 +47,11 @@ class WindSendSession(
     private val authGenerator: AuthHeaderGenerator,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : Closeable {
+    private val closed = AtomicBoolean(false)
+
+    val isClosed: Boolean
+        get() = closed.get()
+
     val sniHost: String?
         get() = connection.sniHost
 
@@ -185,6 +194,100 @@ class WindSendSession(
     }
 
     /**
+     * Announces an upcoming multi-file/directory upload batch (`uploadType = uploadInfo`) and
+     * creates any empty directories declared in [info] on the remote peer.
+     */
+    suspend fun sendUploadOperationInfo(
+        opId: Long,
+        info: UploadOperationInfo,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ) {
+        validateUnsigned32("opId", opId)
+        val payloadBytes = WireFrameCodec.wireJson.encodeToString(info)
+            .toByteArray(StandardCharsets.UTF_8)
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.PASTE_FILE,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            uploadType = UploadType.UPLOAD_INFO,
+            dataLen = payloadBytes.size.toLong(),
+            opID = opId,
+        )
+        val response = exchange(
+            request = request,
+            body = payloadBytes,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+        )
+        ensureOk(response.head)
+    }
+
+    /**
+     * Streams a single file range `[start, end)` directly from [source] over TLS using a
+     * caller-owned reusable [buffer], matching `windSend-rs/src/route/paste.rs::paste_file_handler`
+     * (including `start == 0 && end == 0` for 0-byte files).
+     */
+    suspend fun uploadFilePart(
+        opId: Long,
+        fileId: Long,
+        relativePath: String,
+        fileSize: Long,
+        start: Long,
+        end: Long,
+        source: PositionedByteSource,
+        buffer: ByteArray,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_TRANSFER_READ_TIMEOUT_MS,
+        onBytesWritten: (Int) -> Unit = {},
+    ) {
+        validateUnsigned32("opId", opId)
+        validateUnsigned32("fileId", fileId)
+        require(relativePath.isNotBlank()) { "relativePath must not be blank" }
+        require(fileSize >= 0L) { "fileSize must be non-negative, got $fileSize" }
+        require(start >= 0L && end >= start && end <= fileSize) {
+            "Invalid part range [$start, $end) for fileSize=$fileSize"
+        }
+        if (fileSize == 0L) {
+            require(start == 0L && end == 0L) { "Empty file must use range [0, 0)" }
+        }
+
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.PASTE_FILE,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            fileID = fileId,
+            fileSize = fileSize,
+            path = relativePath,
+            uploadType = UploadType.FILE,
+            start = start,
+            end = end,
+            dataLen = end - start,
+            opID = opId,
+        )
+
+        val response = runCancellableIo(readTimeoutMs) { checkActive ->
+            WireFrameCodec.writeRequestHeadAndStreamRange(
+                output = connection.output,
+                head = request,
+                source = source,
+                start = start,
+                end = end,
+                buffer = buffer,
+                onBytesWritten = onBytesWritten,
+                checkActive = checkActive,
+            )
+            WireFrameCodec.readResponseFrame(
+                input = connection.input,
+                maxBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+            )
+        }
+        ensureOk(response.head)
+    }
+
+    /**
      * Signals orderly tunnel close (`endConnection`). The server closes the router loop without
      * returning a response frame.
      */
@@ -202,7 +305,9 @@ class WindSendSession(
     }
 
     override fun close() {
-        connection.close()
+        if (closed.compareAndSet(false, true)) {
+            connection.close()
+        }
     }
 
     private suspend fun exchange(
@@ -217,13 +322,23 @@ class WindSendSession(
         }
     }
 
-    private suspend fun <T> runCancellableIo(timeoutMs: Int, block: () -> T): T {
+    private suspend fun <T> runCancellableIo(
+        timeoutMs: Int,
+        block: (checkActive: () -> Unit) -> T,
+    ): T {
         return runCancellableBlockingIo(
             connection = connection,
             timeoutMs = timeoutMs,
             ioDispatcher = ioDispatcher,
+            onCancelledClose = { closed.set(true) },
             block = block,
         )
+    }
+
+    private fun validateUnsigned32(name: String, value: Long) {
+        require(value in 1L..UNSIGNED_32_MAX) {
+            "$name must be a non-zero unsigned 32-bit integer, got $value"
+        }
     }
 
     private fun ensureOk(head: RouteResponseHead) {
@@ -240,6 +355,7 @@ class WindSendSession(
 
     companion object {
         private const val EXPECTED_PONG: String = "pong"
+        private const val UNSIGNED_32_MAX: Long = 0xFFFF_FFFFL
         private val EMPTY_BYTES = ByteArray(0)
     }
 }
@@ -248,15 +364,24 @@ internal suspend fun <T> runCancellableBlockingIo(
     connection: TransportConnection,
     timeoutMs: Int,
     ioDispatcher: CoroutineDispatcher,
-    block: () -> T,
+    onCancelledClose: () -> Unit = {},
+    block: (checkActive: () -> Unit) -> T,
 ): T {
     val completed = AtomicBoolean(false)
+    val cancelled = AtomicBoolean(false)
+    val checkActive: () -> Unit = {
+        if (cancelled.get()) {
+            throw CancellationException("WindSend blocking I/O cancelled")
+        }
+    }
     return coroutineScope {
         val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
                 if (completed.compareAndSet(false, true)) {
+                    cancelled.set(true)
+                    onCancelledClose()
                     runCatching { connection.close() }
                 }
             }
@@ -264,7 +389,7 @@ internal suspend fun <T> runCancellableBlockingIo(
         try {
             withContext(ioDispatcher) {
                 connection.setReadTimeoutMillis(timeoutMs)
-                val result = block()
+                val result = block(checkActive)
                 completed.set(true)
                 result
             }

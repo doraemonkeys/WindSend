@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Card
@@ -34,12 +35,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferFormatting
+import com.doraemon.windsend.transfer.TransferPhase
 
 /**
  * Primary high-frequency interaction surface for a paired desktop peer.
@@ -53,10 +59,13 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 fun DeviceCard(
     device: DeviceProfile,
     isBusy: Boolean,
+    activeTransfer: ActiveTransferState?,
     onToggleExpanded: (Boolean) -> Unit,
     onCopy: () -> Unit,
     onPush: () -> Unit,
     onTransferFile: () -> Unit,
+    onTransferFolder: () -> Unit,
+    onCancelTransfer: () -> Unit,
     onQuickText: () -> Unit,
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
@@ -64,6 +73,8 @@ fun DeviceCard(
     onDelete: () -> Unit,
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val actionsEnabled = !isBusy && activeTransfer == null
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -104,7 +115,7 @@ fun DeviceCard(
                     }
                     IconButton(
                         onClick = onQuickText,
-                        enabled = !isBusy,
+                        enabled = actionsEnabled,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_edit_note),
@@ -127,12 +138,25 @@ fun DeviceCard(
                     expanded = showContextMenu,
                     onDismissRequest = { showContextMenu = false },
                 ) {
+                    if (device.actionPasteFile) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.device_menu_send_folder)) },
+                            leadingIcon = {
+                                Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
+                            },
+                            enabled = actionsEnabled,
+                            onClick = {
+                                showContextMenu = false
+                                onTransferFolder()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.device_menu_test_connection)) },
                         leadingIcon = {
                             Icon(painterResource(R.drawable.ic_radar), contentDescription = null)
                         },
-                        enabled = !isBusy,
+                        enabled = actionsEnabled,
                         onClick = {
                             showContextMenu = false
                             onPing()
@@ -143,7 +167,7 @@ fun DeviceCard(
                         leadingIcon = {
                             Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
                         },
-                        enabled = !isBusy,
+                        enabled = actionsEnabled,
                         onClick = {
                             showContextMenu = false
                             onSyncClipboard()
@@ -168,7 +192,12 @@ fun DeviceCard(
                 }
             }
 
-            if (isBusy) {
+            if (activeTransfer != null) {
+                TransferProgressStrip(
+                    transfer = activeTransfer,
+                    onCancel = onCancelTransfer,
+                )
+            } else if (isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
@@ -179,7 +208,7 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_copy,
                             label = stringResource(R.string.device_action_copy),
-                            enabled = !isBusy,
+                            enabled = actionsEnabled,
                             onClick = onCopy,
                         )
                     }
@@ -187,7 +216,7 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_paste,
                             label = stringResource(R.string.device_action_push),
-                            enabled = !isBusy,
+                            enabled = actionsEnabled,
                             onClick = onPush,
                         )
                     }
@@ -195,11 +224,113 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_file_present,
                             label = stringResource(R.string.device_action_transfer_file),
-                            enabled = !isBusy,
+                            enabled = actionsEnabled,
                             onClick = onTransferFile,
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTransferFolder()
+                            },
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransferProgressStrip(
+    transfer: ActiveTransferState,
+    onCancel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val headline = if (transfer.phase == TransferPhase.PREPARING || transfer.currentFileName.isBlank()) {
+                stringResource(R.string.transfer_preparing)
+            } else {
+                transfer.currentFileName
+            }
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.transfer_cancel),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        val fraction = transfer.progressFraction
+        if (fraction != null) {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+            )
+        }
+
+        if (transfer.phase == TransferPhase.UPLOADING) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val sizeProgress = buildString {
+                    append(TransferFormatting.formatBytes(transfer.transferredBytes))
+                    append(" / ")
+                    append(TransferFormatting.formatBytes(transfer.totalBytes))
+                    if (transfer.totalFiles > 1) {
+                        append(" · ")
+                        append("${transfer.completedFiles}/${transfer.totalFiles}")
+                    }
+                }
+                Text(
+                    text = sizeProgress,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val speedAndPercent = buildString {
+                    append("${TransferFormatting.formatPercent(fraction ?: 0f)}%")
+                    if (transfer.bytesPerSecond > 0L) {
+                        append(" · ")
+                        append(TransferFormatting.formatSpeed(transfer.bytesPerSecond))
+                    }
+                }
+                Text(
+                    text = speedAndPercent,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -212,12 +343,17 @@ private fun DeviceActionRow(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
-            .combinedClickable(enabled = enabled, onClick = onClick)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,

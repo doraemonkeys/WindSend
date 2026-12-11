@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.edit
@@ -11,6 +12,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
+import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.protocol.client.CopyPayload
@@ -24,12 +26,18 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
+import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.transfer.TransferCoordinator
+import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -58,6 +66,7 @@ class AppGraph(
 
     private val diagnosticsDir = File(applicationContext.filesDir, DIAGNOSTICS_DIR)
     private val exportDir = File(applicationContext.cacheDir, DIAGNOSTICS_EXPORT_DIR)
+    private val spoolDir = File(applicationContext.cacheDir, TRANSFER_SPOOL_DIR)
     private val devicesFile = File(applicationContext.filesDir, DEVICES_FILE)
 
     val diagnostics: DiagnosticRecorder = DiagnosticRecorder(
@@ -103,6 +112,27 @@ class AppGraph(
         runtimeRegistry = runtimeRegistry,
         diagnostics = diagnostics,
     )
+    val uploadResolver: ContentUriUploadResolver = ContentUriUploadResolver(
+        context = applicationContext,
+        spoolRootDir = spoolDir,
+        diagnostics = diagnostics,
+    )
+    val fileUploader: FileUploader = FileUploader(diagnostics = diagnostics)
+    val transferCoordinator: TransferCoordinator = TransferCoordinator(
+        scope = backgroundScope,
+        actionExecutor = actionExecutor,
+        uploader = fileUploader,
+        resolveProfile = { deviceId -> deviceRepository.findById(deviceId) },
+        onIpDiscovered = { profile, newIp ->
+            deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
+        },
+        localDeviceNameProvider = { settings.value.localDeviceName },
+        connectorFactory = { profile, localName ->
+            client.directSessionConnector(profile = profile, localDeviceName = localName)
+        },
+    )
+    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = transferCoordinator.activeTransfers
+    val transferCompletions: SharedFlow<TransferCompletionEvent> = transferCoordinator.completionEvents
 
     init {
         hydrateSettingsAsync()
@@ -190,8 +220,37 @@ class AppGraph(
     }
 
     suspend fun deleteDevice(deviceId: String) {
+        transferCoordinator.cancelDeviceTransfer(deviceId)
         deviceRepository.delete(deviceId)
         runtimeRegistry.remove(deviceId)
+    }
+
+    fun startFileUpload(
+        deviceId: String,
+        uris: List<Uri>,
+        emitGlobalCompletionEvent: Boolean = true,
+    ): TransferHandle {
+        return transferCoordinator.startUpload(
+            deviceId = deviceId,
+            resolveBatch = { uploadResolver.resolveFiles(uris) },
+            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+        )
+    }
+
+    fun startFolderUpload(
+        deviceId: String,
+        treeUri: Uri,
+        emitGlobalCompletionEvent: Boolean = true,
+    ): TransferHandle {
+        return transferCoordinator.startUpload(
+            deviceId = deviceId,
+            resolveBatch = { uploadResolver.resolveFolder(treeUri) },
+            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+        )
+    }
+
+    fun cancelDeviceTransfer(deviceId: String) {
+        transferCoordinator.cancelDeviceTransfer(deviceId)
     }
 
     fun toggleDeviceExpanded(deviceId: String, expanded: Boolean) {
@@ -328,6 +387,7 @@ class AppGraph(
         private const val DEVICES_FILE = "devices.json"
         private const val DIAGNOSTICS_DIR = "diagnostics"
         private const val DIAGNOSTICS_EXPORT_DIR = "diagnostics-export"
+        private const val TRANSFER_SPOOL_DIR = "transfer-spool"
         private const val KEY_THEME_PREF = "theme_pref"
         private const val KEY_COLOR_SEED = "color_seed"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"

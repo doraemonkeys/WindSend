@@ -1,5 +1,8 @@
 package com.doraemon.windsend.ui.home
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,10 +36,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +58,12 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.SyncClipboardPayload
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.transfer.TransferFormatting
+import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.ui.theme.AppColorSeed
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -69,6 +79,8 @@ fun HomeScreen(
     isDarkTheme: Boolean,
     selectedSeed: AppColorSeed,
     deviceStoreState: DeviceStoreState,
+    activeTransfers: Map<String, ActiveTransferState>,
+    transferCompletions: SharedFlow<TransferCompletionEvent>,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onOpenSettings: () -> Unit,
@@ -83,6 +95,9 @@ fun HomeScreen(
     onReadLocalClipboardText: () -> String?,
     onSendTextToDevice: suspend (String, String) -> Unit,
     onSyncTextWithDevice: suspend (String, String) -> SyncClipboardPayload,
+    onUploadFilesToDevice: (String, List<Uri>) -> Unit,
+    onUploadFolderToDevice: (String, Uri) -> Unit,
+    onCancelDeviceTransfer: (String) -> Unit,
 ) {
     val resources = LocalResources.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -97,6 +112,61 @@ fun HomeScreen(
     var deletingDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var busyDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isRefreshing by remember { mutableStateOf(false) }
+    // Save across Activity state save/restore while the system document picker is in foreground.
+    var pendingTransferDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val multiFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val targetDeviceId = pendingTransferDeviceId
+        pendingTransferDeviceId = null
+        if (targetDeviceId != null && uris.isNotEmpty()) {
+            onUploadFilesToDevice(targetDeviceId, uris)
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val targetDeviceId = pendingTransferDeviceId
+        pendingTransferDeviceId = null
+        if (targetDeviceId != null && treeUri != null) {
+            onUploadFolderToDevice(targetDeviceId, treeUri)
+        }
+    }
+
+    LaunchedEffect(transferCompletions) {
+        transferCompletions.collect { event ->
+            val message = when (val outcome = event.outcome) {
+                is TransferOutcome.Success -> {
+                    val res = outcome.result
+                    if (res.fileCount == 0 && res.emptyDirCount > 0) {
+                        resources.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                    } else {
+                        resources.getQuantityString(
+                            R.plurals.transfer_sent_files_summary,
+                            res.fileCount,
+                            res.fileCount,
+                            outcome.deviceName,
+                            TransferFormatting.formatBytes(res.totalBytes),
+                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        )
+                    }
+                }
+
+                is TransferOutcome.Cancelled -> resources.getString(
+                    R.string.transfer_cancelled,
+                    outcome.deviceName,
+                )
+
+                is TransferOutcome.Failed -> resources.getString(
+                    R.string.device_action_failed,
+                    outcome.errorMessage,
+                )
+            }
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
@@ -268,6 +338,7 @@ fun HomeScreen(
                             DeviceCard(
                                 device = device,
                                 isBusy = device.id in busyDeviceIds,
+                                activeTransfer = activeTransfers[device.id],
                                 onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
                                 onCopy = {
                                     runDeviceTask(device) {
@@ -310,12 +381,14 @@ fun HomeScreen(
                                     }
                                 },
                                 onTransferFile = {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            resources.getString(R.string.device_file_transfer_coming_soon),
-                                        )
-                                    }
+                                    pendingTransferDeviceId = device.id
+                                    multiFilePicker.launch(arrayOf("*/*"))
                                 },
+                                onTransferFolder = {
+                                    pendingTransferDeviceId = device.id
+                                    folderPicker.launch(null)
+                                },
+                                onCancelTransfer = { onCancelDeviceTransfer(device.id) },
                                 onQuickText = { quickTextTarget = device },
                                 onPing = {
                                     runDeviceTask(device) {

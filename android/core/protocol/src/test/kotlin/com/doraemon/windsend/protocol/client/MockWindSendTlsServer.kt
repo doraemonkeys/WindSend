@@ -7,6 +7,8 @@ import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteRequestHead
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.UploadOperationInfo
+import com.doraemon.windsend.protocol.UploadType
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.HexEncoding
@@ -15,10 +17,13 @@ import kotlinx.serialization.encodeToString
 import java.io.Closeable
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
@@ -47,6 +52,30 @@ internal class MockWindSendTlsServer(
     val clipboardImage = AtomicReference<Pair<String, ByteArray>?>(null)
     val clipboardFiles = AtomicReference<List<RouteTransferInfo>?>(null)
     val rejectNextWithBadRequest = AtomicReference<String?>(null)
+    val receivedOpInfos = ConcurrentHashMap<Long, UploadOperationInfo>()
+    val receivedUploads = ConcurrentHashMap<Long, ReceivedUploadedFile>()
+    val totalConnectionsAccepted = AtomicInteger(0)
+    val endConnectionCount = AtomicInteger(0)
+    val filePartDelayMs = AtomicLong(0L)
+    val dropConnectionOnFilePart = AtomicBoolean(false)
+
+    class ReceivedUploadedFile(
+        val fileId: Long,
+        val opId: Long,
+        val path: String,
+        val expectedSize: Long,
+    ) {
+        val bytes: ByteArray = ByteArray(expectedSize.toInt())
+        val ranges: MutableList<Pair<Long, Long>> = CopyOnWriteArrayList()
+
+        @Synchronized
+        fun writeRange(start: Long, data: ByteArray) {
+            if (data.isNotEmpty()) {
+                System.arraycopy(data, 0, bytes, start.toInt(), data.size)
+            }
+            ranges.add(start to (start + data.size))
+        }
+    }
 
     init {
         executor.submit { acceptLoop() }
@@ -59,6 +88,7 @@ internal class MockWindSendTlsServer(
             } catch (_: Throwable) {
                 break
             }
+            totalConnectionsAccepted.incrementAndGet()
             executor.submit { handleClient(socket) }
         }
     }
@@ -141,9 +171,17 @@ internal class MockWindSendTlsServer(
                             )
                         }
 
+                        RouteAction.PASTE_FILE -> {
+                            val keepAlive = handlePasteFile(head, input, output)
+                            if (!keepAlive) break
+                        }
+
                         RouteAction.SYNC_TEXT -> handleSyncText(head, input, output)
 
-                        RouteAction.END_CONNECTION -> break
+                        RouteAction.END_CONNECTION -> {
+                            endConnectionCount.incrementAndGet()
+                            break
+                        }
 
                         else -> {
                             WireFrameCodec.writeResponseFrame(
@@ -279,6 +317,91 @@ internal class MockWindSendTlsServer(
                 body = prevBytes,
             )
         }
+    }
+
+    private fun handlePasteFile(
+        head: RouteRequestHead,
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+    ): Boolean {
+        if (head.uploadType == UploadType.UPLOAD_INFO) {
+            val payload = WireFrameCodec.readExactBytes(input, head.dataLen.toInt())
+            val opInfo = WireFrameCodec.wireJson.decodeFromString<UploadOperationInfo>(
+                String(payload, StandardCharsets.UTF_8),
+            )
+            val existing = receivedOpInfos.putIfAbsent(head.opID, opInfo)
+            if (existing != null) {
+                WireFrameCodec.writeResponseFrame(
+                    output = output,
+                    head = RouteResponseHead(
+                        code = RouteResponseHead.HTTP_BAD_REQUEST,
+                        msg = "opID: ${head.opID} already exist",
+                    ),
+                )
+                return true
+            }
+            WireFrameCodec.writeResponseFrame(
+                output = output,
+                head = RouteResponseHead(
+                    code = RouteResponseHead.HTTP_OK,
+                    msg = "create dirs success",
+                ),
+            )
+            return true
+        }
+
+        if (head.end <= head.start && !(head.end == 0L && head.start == 0L)) {
+            WireFrameCodec.writeResponseFrame(
+                output = output,
+                head = RouteResponseHead(
+                    code = RouteResponseHead.HTTP_BAD_REQUEST,
+                    msg = "invalid file part, start:${head.start}, end:${head.end}",
+                ),
+            )
+            return true
+        }
+        val expectedLen = head.end - head.start
+        if (head.dataLen != expectedLen) {
+            WireFrameCodec.writeResponseFrame(
+                output = output,
+                head = RouteResponseHead(
+                    code = RouteResponseHead.HTTP_BAD_REQUEST,
+                    msg = "invalid file part dataLen",
+                ),
+            )
+            return true
+        }
+        if (!receivedOpInfos.containsKey(head.opID)) {
+            return false
+        }
+
+        if (dropConnectionOnFilePart.get()) {
+            return false
+        }
+        val delay = filePartDelayMs.get()
+        if (delay > 0L) {
+            Thread.sleep(delay)
+        }
+
+        val partData = WireFrameCodec.readExactBytes(input, expectedLen.toInt())
+        val record = receivedUploads.computeIfAbsent(head.fileID) {
+            ReceivedUploadedFile(
+                fileId = head.fileID,
+                opId = head.opID,
+                path = head.path,
+                expectedSize = head.fileSize,
+            )
+        }
+        record.writeRange(head.start, partData)
+
+        WireFrameCodec.writeResponseFrame(
+            output = output,
+            head = RouteResponseHead(
+                code = RouteResponseHead.HTTP_OK,
+                msg = "file part written successfully, fileID:${head.fileID}, start:${head.start}, end:${head.end}",
+            ),
+        )
+        return true
     }
 
     private fun verifyAuth(head: RouteRequestHead): Boolean {

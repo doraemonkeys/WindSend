@@ -25,11 +25,23 @@
             </intent-filter>
         </activity>
 
-        <!--
-            ShareReceiverActivity (ACTION_SEND / ACTION_SEND_MULTIPLE) will be added as a separate
-            translucent bottom-sheet Activity once transfer execution lands so sharing overlays the
-            calling app without cold-starting MainActivity or polluting the system share sheet early.
-        -->
+        <activity
+            android:name=".share.ShareReceiverActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@style/Theme.WindSend.ShareSheet">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
 
         <provider
             android:name="androidx.core.content.FileProvider"

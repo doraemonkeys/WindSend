@@ -30,6 +30,7 @@
     <string name="device_action_quick_text">快捷输入文本</string>
     <string name="device_action_expand">展开设备操作</string>
     <string name="device_action_collapse">折叠设备操作</string>
+    <string name="device_menu_send_folder">传输文件夹</string>
     <string name="device_menu_test_connection">测试连接（Ping）</string>
     <string name="device_menu_sync_clipboard">交换剪贴板</string>
     <string name="device_menu_edit">编辑设备</string>
@@ -48,8 +49,28 @@
     <string name="device_sync_success_with_text">已与 %1$s 交换：%2$s</string>
     <string name="device_sync_success_empty">已与 %1$s 交换剪贴板</string>
     <string name="device_sync_image_pending">已交换剪贴板，桌面端返回了图片（%1$s）。</string>
-    <string name="device_file_transfer_coming_soon">零拷贝文件传输将在下一里程碑上线</string>
     <string name="device_action_failed">操作失败：%1$s</string>
+    <string name="transfer_preparing">正在准备文件…</string>
+    <string name="transfer_cancel">取消传输</string>
+    <string name="transfer_sent_dirs">已在 %1$s 创建目录</string>
+    <plurals name="transfer_sent_files_summary">
+        <item quantity="other">已发送 %1$d 个文件到 %2$s（%3$s · %4$s）</item>
+    </plurals>
+    <string name="transfer_cancelled">已取消向 %1$s 传输</string>
+    <string name="share_select_device_title">发送到设备</string>
+    <string name="share_payload_text_label">分享文本</string>
+    <plurals name="share_payload_files_label">
+        <item quantity="other">%1$d 个文件</item>
+    </plurals>
+    <string name="share_no_devices_title">尚未配对设备</string>
+    <string name="share_no_devices_body">请先打开 WindSend 配对桌面端设备，然后再分享发送。</string>
+    <string name="share_open_app">打开 WindSend</string>
+    <string name="share_sending_to">正在发送到 %1$s…</string>
+    <string name="share_sent_to">已发送到 %1$s</string>
+    <string name="share_failed_title">发送到 %1$s 失败</string>
+    <string name="share_retry">重试</string>
+    <string name="share_switch_device">切换设备</string>
+    <string name="share_empty_payload">未收到可分享的内容</string>
     <string name="quick_text_title">发送文本到 %1$s</string>
     <string name="quick_text_placeholder">输入或粘贴要推送到桌面剪贴板的文本</string>
 

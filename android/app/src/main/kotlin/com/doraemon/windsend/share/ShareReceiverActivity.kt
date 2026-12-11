@@ -1,0 +1,219 @@
+package com.doraemon.windsend.share
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.lifecycleScope
+import com.doraemon.windsend.MainActivity
+import com.doraemon.windsend.R
+import com.doraemon.windsend.WindSendApplication
+import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.ui.theme.WindSendTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
+ *
+ * High-frequency UX contract:
+ * - Waits for async `DeviceRepository` hydration (~2-5 ms on cold start) so a cold share never
+ *   falsely reports zero paired devices.
+ * - Single configured device -> sends immediately with zero extra taps.
+ * - Multiple devices -> shows an instant Material 3 picker bottom sheet overlaying the calling app.
+ * - Completion shows a crisp Toast and finishes directly back into the calling app; failure keeps
+ *   the sheet open with Retry and Switch Device so users never lose selected files.
+ */
+class ShareReceiverActivity : ComponentActivity() {
+    private lateinit var graph: AppGraph
+    private var payload: SharedPayload = SharedPayload.Empty
+    private val sheetState = mutableStateOf<ShareSheetState>(ShareSheetState.LoadingDevices)
+    private var allDevices: List<DeviceProfile> = emptyList()
+    private var activeSendJob: Job? = null
+    private var activeTransferHandle: TransferHandle? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        graph = (application as WindSendApplication).appGraph
+        payload = ShareIntentParser.parse(intent)
+
+        if (payload == SharedPayload.Empty) {
+            graph.diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.SHARE,
+                event = "share.intent.empty",
+                fields = mapOf("action" to (intent?.action ?: "null")),
+            )
+            Toast.makeText(this, getString(R.string.share_empty_payload), Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
+        val fileCount = (payload as? SharedPayload.Files)?.uris?.size ?: 0
+        val hasText = payload is SharedPayload.TextOnly ||
+            (payload as? SharedPayload.Files)?.companionText != null
+        graph.diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.SHARE,
+            event = "share.intent.received",
+            fields = mapOf(
+                "fileCount" to fileCount.toString(),
+                "hasText" to hasText.toString(),
+            ),
+        )
+
+        lifecycleScope.launch {
+            val ready = graph.deviceStoreState
+                .filterIsInstance<DeviceStoreState.Ready>()
+                .first()
+            allDevices = ready.devices
+            when (ready.devices.size) {
+                0 -> sheetState.value = ShareSheetState.NoDevices
+                1 -> startSending(ready.devices.first())
+                else -> sheetState.value = ShareSheetState.SelectDevice(ready.devices)
+            }
+        }
+
+        setContent {
+            val settings by graph.settings.collectAsState()
+            val activeTransfers by graph.activeTransfers.collectAsState()
+            val currentState = sheetState.value
+            val currentTransfer = (currentState as? ShareSheetState.Sending)?.let {
+                activeTransfers[it.device.id]
+            }
+
+            WindSendTheme(
+                themePreference = settings.themePreference,
+                colorSeed = settings.colorSeed,
+                useDynamicColor = settings.useDynamicColor,
+            ) {
+                BackHandler {
+                    if (currentState is ShareSheetState.Sending) {
+                        cancelAndClose()
+                    } else {
+                        finish()
+                    }
+                }
+
+                ShareSheetContent(
+                    state = currentState,
+                    payload = payload,
+                    activeTransfer = currentTransfer,
+                    onSelectDevice = ::startSending,
+                    onRetry = ::startSending,
+                    onSwitchDevice = { devices ->
+                        sheetState.value = ShareSheetState.SelectDevice(devices)
+                    },
+                    onCancelTransfer = ::cancelAndClose,
+                    onOpenMainApp = {
+                        startActivity(
+                            Intent(this, MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            },
+                        )
+                        finish()
+                    },
+                    onDismiss = { finish() },
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            activeTransferHandle?.cancel()
+            activeSendJob?.cancel()
+        }
+        super.onDestroy()
+    }
+
+    private fun startSending(device: DeviceProfile) {
+        if (activeSendJob?.isActive == true) return
+        sheetState.value = ShareSheetState.Sending(device)
+
+        activeSendJob = lifecycleScope.launch {
+            try {
+                when (val content = payload) {
+                    SharedPayload.Empty -> finish()
+
+                    is SharedPayload.TextOnly -> {
+                        graph.sendTextToDevice(deviceId = device.id, text = content.text)
+                        completeAndFinish(device)
+                    }
+
+                    is SharedPayload.Files -> {
+                        val handle = graph.startFileUpload(
+                            deviceId = device.id,
+                            uris = content.uris,
+                            emitGlobalCompletionEvent = false,
+                        )
+                        activeTransferHandle = handle
+                        when (val outcome = handle.awaitOutcome()) {
+                            is TransferOutcome.Success -> {
+                                val caption = content.companionText
+                                if (!caption.isNullOrBlank()) {
+                                    runCatching {
+                                        graph.sendTextToDevice(deviceId = device.id, text = caption)
+                                    }
+                                }
+                                completeAndFinish(device)
+                            }
+
+                            is TransferOutcome.Cancelled -> finish()
+
+                            is TransferOutcome.Failed -> {
+                                sheetState.value = ShareSheetState.Failed(
+                                    device = device,
+                                    errorMessage = outcome.errorMessage,
+                                    allDevices = allDevices,
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                finish()
+            } catch (err: Throwable) {
+                sheetState.value = ShareSheetState.Failed(
+                    device = device,
+                    errorMessage = err.message ?: err::class.java.simpleName,
+                    allDevices = allDevices,
+                )
+            } finally {
+                activeTransferHandle = null
+            }
+        }
+    }
+
+    private fun completeAndFinish(device: DeviceProfile) {
+        Toast.makeText(
+            applicationContext,
+            getString(R.string.share_sent_to, device.name),
+            Toast.LENGTH_SHORT,
+        ).show()
+        finish()
+    }
+
+    private fun cancelAndClose() {
+        activeTransferHandle?.cancel()
+        activeSendJob?.cancel()
+        finish()
+    }
+}

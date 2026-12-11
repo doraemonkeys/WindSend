@@ -1,0 +1,426 @@
+package com.doraemon.windsend.io
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.protocol.io.FileChannelByteSource
+import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import com.doraemon.windsend.protocol.transfer.UploadPlan
+import com.doraemon.windsend.protocol.transfer.UploadReadMode
+import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Resolved upload payload plus ownership of any rare temporary spool files created for unknown-size
+ * virtual/pipe URIs. Always close after upload (and any retry) completes.
+ */
+class ResolvedUploadBatch(
+    val plan: UploadPlan,
+    private val tempSpoolFiles: List<File> = emptyList(),
+) : Closeable {
+    override fun close() {
+        for (file in tempSpoolFiles) {
+            runCatching { file.delete() }
+        }
+    }
+}
+
+interface UploadBatchResolver {
+    suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch
+
+    suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch
+}
+
+/**
+ * Resolves Android `content://`, `file://`, and SAF document tree URIs into lazy [UploadPlan]
+ * descriptors without copying regular files to app cache or exhausting file descriptors.
+ *
+ * Performance note:
+ * - SAF folder traversal queries `DocumentsContract.buildChildDocumentsUriUsingTree` directly with
+ *   a single 5-column projection (1 Binder IPC per directory), avoiding `DocumentFile.listFiles()`
+ *   which issues 4-6 IPCs per file.
+ * - Unknown-size pipe/virtual URIs (the <1% cloud-provider edge case) spill explicitly to a
+ *   cleaned-up temp file only because `windSend-rs` requires upfront `fileSize`/`dataLen`.
+ */
+class ContentUriUploadResolver(
+    context: Context,
+    private val spoolRootDir: File,
+    private val diagnostics: DiagnosticRecorder,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : UploadBatchResolver {
+    private val contentResolver: ContentResolver = context.contentResolver
+
+    override suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val startNanos = System.nanoTime()
+        val entries = ArrayList<UploadSourceEntry>(uris.size)
+        val tempFiles = mutableListOf<File>()
+
+        try {
+            uris.forEachIndexed { index, uri ->
+                coroutineContext.ensureActive()
+                val meta = queryFileMetadata(uri, fallbackIndex = index + 1)
+                val entry = buildEntryForUri(
+                    uri = uri,
+                    relativePath = meta.displayName,
+                    displayName = meta.displayName,
+                    cursorSize = meta.sizeBytes,
+                    mimeType = meta.mimeType,
+                    isVirtualDocument = false,
+                    probeSeekable = true,
+                    tempFiles = tempFiles,
+                )
+                entries.add(entry)
+            }
+        } catch (err: Throwable) {
+            tempFiles.forEach { runCatching { it.delete() } }
+            throw err
+        }
+
+        val plan = UploadPlan(files = entries)
+        recordResolveComplete(
+            sourceType = "files",
+            plan = plan,
+            startNanos = startNanos,
+        )
+        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+    }
+
+    override suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val startNanos = System.nanoTime()
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = queryRootTreeName(treeUri, rootDocId)
+        val entries = mutableListOf<UploadSourceEntry>()
+        val emptyDirs = mutableListOf<String>()
+        val tempFiles = mutableListOf<File>()
+
+        val queue = ArrayDeque<DirWork>()
+        queue.addLast(DirWork(documentId = rootDocId, relativeDirPath = rootName))
+
+        try {
+            while (queue.isNotEmpty()) {
+                coroutineContext.ensureActive()
+                val current = queue.removeFirst()
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    current.documentId,
+                )
+                var childCount = 0
+                contentResolver.query(childrenUri, TREE_CHILD_PROJECTION, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+
+                    while (cursor.moveToNext()) {
+                        coroutineContext.ensureActive()
+                        if (idIdx < 0) continue
+                        val childDocId = cursor.getString(idIdx) ?: continue
+                        val rawName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                        val mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else null
+                        val flags = if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) cursor.getInt(flagsIdx) else 0
+
+                        childCount++
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val dirName = TransferPathSanitizer.sanitizeFileName(
+                                rawName,
+                                fallback = "folder_$childCount",
+                            )
+                            val childRelativeDir = TransferPathSanitizer.joinRelativePath(
+                                current.relativeDirPath,
+                                dirName,
+                            )
+                            queue.addLast(DirWork(documentId = childDocId, relativeDirPath = childRelativeDir))
+                        } else {
+                            val displayName = resolveDisplayName(
+                                rawName = rawName,
+                                uri = null,
+                                mimeType = mimeType,
+                                fallbackIndex = entries.size + 1,
+                            )
+                            val relativePath = TransferPathSanitizer.joinRelativePath(
+                                current.relativeDirPath,
+                                displayName,
+                            )
+                            val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
+                            val isVirtual = (flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0
+                            // Avoid per-file openFileDescriptor Binder IPCs inside large folders when
+                            // SAF already reports a non-virtual file with an exact byte size.
+                            val needsProbe = isVirtual || size == null || size < 0L
+                            val entry = buildEntryForUri(
+                                uri = childUri,
+                                relativePath = relativePath,
+                                displayName = displayName,
+                                cursorSize = size,
+                                mimeType = mimeType,
+                                isVirtualDocument = isVirtual,
+                                probeSeekable = needsProbe,
+                                tempFiles = tempFiles,
+                            )
+                            entries.add(entry)
+                        }
+                    }
+                }
+                if (childCount == 0) {
+                    emptyDirs.add(current.relativeDirPath)
+                }
+            }
+        } catch (err: Throwable) {
+            tempFiles.forEach { runCatching { it.delete() } }
+            throw err
+        }
+
+        val plan = UploadPlan(files = entries, emptyDirs = emptyDirs)
+        recordResolveComplete(
+            sourceType = "folder",
+            plan = plan,
+            startNanos = startNanos,
+        )
+        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+    }
+
+    private fun buildEntryForUri(
+        uri: Uri,
+        relativePath: String,
+        displayName: String,
+        cursorSize: Long?,
+        mimeType: String?,
+        isVirtualDocument: Boolean,
+        probeSeekable: Boolean,
+        tempFiles: MutableList<File>,
+    ): UploadSourceEntry {
+        if (!probeSeekable && !isVirtualDocument && cursorSize != null && cursorSize >= 0L) {
+            return UploadSourceEntry(
+                relativePath = relativePath,
+                displayName = displayName,
+                sizeBytes = cursorSize,
+                readMode = UploadReadMode.FILE_CHANNEL,
+                openSource = { ContentUriByteSource.openForUpload(contentResolver, uri, cursorSize) },
+            )
+        }
+
+        if (!isVirtualDocument) {
+            val seekableSize = ContentUriByteSource.probeSeekableFileSize(contentResolver, uri)
+            if (seekableSize != null) {
+                return UploadSourceEntry(
+                    relativePath = relativePath,
+                    displayName = displayName,
+                    sizeBytes = seekableSize,
+                    readMode = UploadReadMode.FILE_CHANNEL,
+                    openSource = { ContentUriByteSource.openForUpload(contentResolver, uri, seekableSize) },
+                )
+            }
+            if (cursorSize != null && cursorSize >= 0L) {
+                return UploadSourceEntry(
+                    relativePath = relativePath,
+                    displayName = displayName,
+                    sizeBytes = cursorSize,
+                    readMode = UploadReadMode.SEQUENTIAL_STREAM,
+                    openSource = { ContentUriByteSource.openSequential(contentResolver, uri, cursorSize) },
+                )
+            }
+        }
+
+        // Low-frequency fallback: non-seekable virtual/pipe document without upfront size.
+        val spooled = spoolToTempFile(uri, mimeType, isVirtualDocument)
+        tempFiles.add(spooled.file)
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.STORAGE,
+            event = "transfer.uri.spool_fallback",
+            fields = mapOf(
+                "fileName" to displayName,
+                "sizeBytes" to spooled.sizeBytes.toString(),
+                "virtual" to isVirtualDocument.toString(),
+            ),
+        )
+        return UploadSourceEntry(
+            relativePath = relativePath,
+            displayName = displayName,
+            sizeBytes = spooled.sizeBytes,
+            readMode = UploadReadMode.TEMP_SPOOL,
+            openSource = { FileChannelByteSource.open(spooled.file.toPath()) },
+        )
+    }
+
+    private fun spoolToTempFile(
+        uri: Uri,
+        mimeType: String?,
+        isVirtualDocument: Boolean,
+    ): SpooledFile {
+        if (!spoolRootDir.exists()) {
+            spoolRootDir.mkdirs()
+        }
+        val tempFile = File(spoolRootDir, "spool-${UUID.randomUUID()}.tmp")
+        var total = 0L
+        try {
+            val stream = if (isVirtualDocument) {
+                openVirtualInputStream(uri, mimeType)
+            } else {
+                contentResolver.openInputStream(uri)
+            } ?: throw IOException("Unable to open stream for $uri")
+
+            stream.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buf = ByteArray(SPOOL_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        if (read > 0) {
+                            output.write(buf, 0, read)
+                            total += read
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            return SpooledFile(file = tempFile, sizeBytes = total)
+        } catch (err: Throwable) {
+            runCatching { tempFile.delete() }
+            throw err
+        }
+    }
+
+    private fun openVirtualInputStream(uri: Uri, fallbackMimeType: String?): java.io.InputStream? {
+        val streamTypes = contentResolver.getStreamTypes(uri, "*/*")
+        val targetMime = streamTypes?.firstOrNull() ?: fallbackMimeType ?: "*/*"
+        val afd = contentResolver.openTypedAssetFileDescriptor(uri, targetMime, null)
+        return afd?.createInputStream() ?: contentResolver.openInputStream(uri)
+    }
+
+    private fun queryFileMetadata(uri: Uri, fallbackIndex: Int): QueriedFileMeta {
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val file = uri.path?.let(::File)
+            val name = TransferPathSanitizer.sanitizeFileName(
+                file?.name,
+                fallback = "file_$fallbackIndex",
+            )
+            return QueriedFileMeta(
+                displayName = name,
+                sizeBytes = file?.takeIf { it.isFile }?.length(),
+                mimeType = null,
+            )
+        }
+
+        var rawName: String? = null
+        var sizeBytes: Long? = null
+        runCatching {
+            contentResolver.query(uri, FILE_QUERY_PROJECTION, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) rawName = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val mimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val displayName = resolveDisplayName(
+            rawName = rawName,
+            uri = uri,
+            mimeType = mimeType,
+            fallbackIndex = fallbackIndex,
+        )
+        return QueriedFileMeta(
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            mimeType = mimeType,
+        )
+    }
+
+    private fun queryRootTreeName(treeUri: Uri, rootDocId: String): String {
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val rawName = runCatching {
+            contentResolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        val fallback = rootDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Folder" }
+        return TransferPathSanitizer.sanitizeFileName(rawName ?: fallback, fallback = "Folder")
+    }
+
+    private fun resolveDisplayName(
+        rawName: String?,
+        uri: Uri?,
+        mimeType: String?,
+        fallbackIndex: Int,
+    ): String {
+        val candidate = rawName?.takeIf { it.isNotBlank() }
+            ?: uri?.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+        val base = TransferPathSanitizer.sanitizeFileName(
+            candidate,
+            fallback = "file_$fallbackIndex",
+        )
+        if (base.contains('.') || mimeType.isNullOrBlank()) {
+            return base
+        }
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+        return if (!ext.isNullOrBlank()) "$base.$ext" else base
+    }
+
+    private fun recordResolveComplete(
+        sourceType: String,
+        plan: UploadPlan,
+        startNanos: Long,
+    ) {
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.STORAGE,
+            event = "transfer.resolve.complete",
+            durationMs = elapsedMs,
+            fields = mapOf(
+                "sourceType" to sourceType,
+                "fileCount" to plan.totalFiles.toString(),
+                "emptyDirCount" to plan.emptyDirs.size.toString(),
+                "totalBytes" to plan.totalBytes.toString(),
+                "zeroCopyFiles" to plan.zeroCopyFileCount.toString(),
+                "spoolFallbackFiles" to plan.spoolFallbackFileCount.toString(),
+            ),
+        )
+    }
+
+    private data class DirWork(val documentId: String, val relativeDirPath: String)
+    private data class QueriedFileMeta(val displayName: String, val sizeBytes: Long?, val mimeType: String?)
+    private data class SpooledFile(val file: File, val sizeBytes: Long)
+
+    companion object {
+        private const val SPOOL_BUFFER_BYTES: Int = 64 * 1024
+
+        private val FILE_QUERY_PROJECTION = arrayOf(
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE,
+        )
+
+        private val TREE_CHILD_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_FLAGS,
+        )
+    }
+}

@@ -1,0 +1,293 @@
+package com.doraemon.windsend.transfer
+
+import com.doraemon.windsend.io.ResolvedUploadBatch
+import com.doraemon.windsend.protocol.device.DeviceActionExecutor
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.protocol.transfer.SessionConnector
+import com.doraemon.windsend.protocol.transfer.UploadResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+enum class TransferPhase {
+    PREPARING,
+    UPLOADING,
+}
+
+data class ActiveTransferState(
+    val transferId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val phase: TransferPhase,
+    val transferredBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val completedFiles: Int = 0,
+    val totalFiles: Int = 0,
+    val currentFileName: String = "",
+    val bytesPerSecond: Long = 0L,
+) {
+    val progressFraction: Float?
+        get() = when {
+            phase == TransferPhase.PREPARING -> null
+            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
+            else -> 1f
+        }
+}
+
+sealed interface TransferOutcome {
+    val deviceId: String
+    val deviceName: String
+
+    data class Success(
+        override val deviceId: String,
+        override val deviceName: String,
+        val result: UploadResult,
+    ) : TransferOutcome
+
+    data class Cancelled(
+        override val deviceId: String,
+        override val deviceName: String,
+    ) : TransferOutcome
+
+    data class Failed(
+        override val deviceId: String,
+        override val deviceName: String,
+        val errorMessage: String,
+    ) : TransferOutcome
+}
+
+data class TransferCompletionEvent(
+    val transferId: String,
+    val outcome: TransferOutcome,
+)
+
+class TransferHandle(
+    val transferId: String,
+    private val cancelAction: () -> Unit,
+    private val outcomeDeferred: Deferred<TransferOutcome>,
+) {
+    fun cancel() = cancelAction()
+
+    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
+}
+
+/**
+ * Application-scoped coordinator owning active file upload lifecycles independently of Compose
+ * Activity / navigation scopes.
+ *
+ * Design rationale:
+ * - Transfers survive screen rotation and navigation between Home, Settings, and Diagnostics.
+ * - Both `HomeScreen` and `ShareReceiverActivity` observe the exact same [activeTransfers] stream
+ *   and cancellation handles without duplicating retry or progress state machines.
+ * - Enforces at most one active transfer per target device while allowing transfers to distinct
+ *   devices to run concurrently.
+ */
+class TransferCoordinator(
+    private val scope: CoroutineScope,
+    private val actionExecutor: DeviceActionExecutor,
+    private val uploader: FileUploader,
+    private val resolveProfile: (String) -> DeviceProfile?,
+    private val onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
+    private val localDeviceNameProvider: () -> String,
+    private val connectorFactory: (DeviceProfile, String) -> SessionConnector,
+) {
+    private val _activeTransfers = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
+    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = _activeTransfers.asStateFlow()
+
+    private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
+    val completionEvents: SharedFlow<TransferCompletionEvent> = _completionEvents.asSharedFlow()
+
+    private val lock = Any()
+    private val activeJobsByDevice = ConcurrentHashMap<String, ActiveJobEntry>()
+
+    fun startUpload(
+        deviceId: String,
+        resolveBatch: suspend () -> ResolvedUploadBatch,
+        emitGlobalCompletionEvent: Boolean = true,
+    ): TransferHandle {
+        val initialProfile = resolveProfile(deviceId)
+        val transferId = UUID.randomUUID().toString()
+        val outcomeDeferred = CompletableDeferred<TransferOutcome>()
+
+        if (initialProfile == null) {
+            val missing = TransferOutcome.Failed(
+                deviceId = deviceId,
+                deviceName = deviceId,
+                errorMessage = "Device no longer exists",
+            )
+            outcomeDeferred.complete(missing)
+            return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
+        }
+
+        val initialState = ActiveTransferState(
+            transferId = transferId,
+            deviceId = initialProfile.id,
+            deviceName = initialProfile.name,
+            phase = TransferPhase.PREPARING,
+        )
+
+        var launchedJob: Job? = null
+        val claimed = synchronized(lock) {
+            if (activeJobsByDevice.containsKey(deviceId)) {
+                false
+            } else {
+                val created = scope.launch(start = CoroutineStart.LAZY) {
+                    val outcome = executeUpload(
+                        transferId = transferId,
+                        deviceId = initialProfile.id,
+                        deviceName = initialProfile.name,
+                        resolveBatch = resolveBatch,
+                    )
+                    synchronized(lock) {
+                        if (activeJobsByDevice[deviceId]?.transferId == transferId) {
+                            activeJobsByDevice.remove(deviceId)
+                        }
+                        _activeTransfers.update { current ->
+                            if (current[deviceId]?.transferId == transferId) current - deviceId else current
+                        }
+                    }
+                    outcomeDeferred.complete(outcome)
+                    if (emitGlobalCompletionEvent) {
+                        _completionEvents.tryEmit(
+                            TransferCompletionEvent(transferId = transferId, outcome = outcome),
+                        )
+                    }
+                }
+                activeJobsByDevice[deviceId] = ActiveJobEntry(transferId = transferId, job = created)
+                _activeTransfers.update { it + (deviceId to initialState) }
+                launchedJob = created
+                true
+            }
+        }
+        if (!claimed) {
+            val busy = TransferOutcome.Failed(
+                deviceId = initialProfile.id,
+                deviceName = initialProfile.name,
+                errorMessage = "Another transfer is already running for ${initialProfile.name}",
+            )
+            outcomeDeferred.complete(busy)
+            return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
+        }
+        launchedJob!!.start()
+
+        return TransferHandle(
+            transferId = transferId,
+            cancelAction = { cancelTransfer(transferId) },
+            outcomeDeferred = outcomeDeferred,
+        )
+    }
+
+    fun cancelDeviceTransfer(deviceId: String) {
+        activeJobsByDevice[deviceId]?.job?.cancel(CancellationException("Transfer cancelled by user"))
+    }
+
+    fun cancelTransfer(transferId: String) {
+        val entry = activeJobsByDevice.values.firstOrNull { it.transferId == transferId }
+        entry?.job?.cancel(CancellationException("Transfer cancelled by user"))
+    }
+
+    private suspend fun executeUpload(
+        transferId: String,
+        deviceId: String,
+        deviceName: String,
+        resolveBatch: suspend () -> ResolvedUploadBatch,
+    ): TransferOutcome {
+        return try {
+            resolveBatch().use { batch ->
+                if (batch.plan.isEmpty) {
+                    return TransferOutcome.Failed(
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        errorMessage = "No files or folders available to upload",
+                    )
+                }
+
+                updateTransferState(deviceId, transferId) { state ->
+                    state.copy(
+                        phase = TransferPhase.UPLOADING,
+                        totalBytes = batch.plan.totalBytes,
+                        totalFiles = batch.plan.totalFiles,
+                        currentFileName = batch.plan.files.firstOrNull()?.displayName
+                            ?: batch.plan.emptyDirs.firstOrNull().orEmpty(),
+                    )
+                }
+
+                val localName = localDeviceNameProvider()
+                var opAccepted = false
+                val result = actionExecutor.execute(
+                    deviceId = deviceId,
+                    actionName = "pasteFile",
+                    localDeviceName = localName,
+                    resolveProfile = { resolveProfile(deviceId) },
+                    onIpDiscovered = onIpDiscovered,
+                    // Skip LAN rediscovery if the peer already accepted uploadInfo on this IP;
+                    // mid-stream socket drops mean the link broke, not that the host changed IP.
+                    shouldRediscover = { err -> !opAccepted && err.errorKind.triggersLanRediscovery },
+                ) { currentProfile ->
+                    opAccepted = false
+                    uploader.upload(
+                        plan = batch.plan,
+                        deviceId = currentProfile.id,
+                        connector = connectorFactory(currentProfile, localName),
+                        maxConcurrency = currentProfile.uploadThreads.coerceAtLeast(1),
+                        onOperationAccepted = { opAccepted = true },
+                        onProgress = { snap ->
+                            updateTransferState(deviceId, transferId) { state ->
+                                state.copy(
+                                    phase = TransferPhase.UPLOADING,
+                                    transferredBytes = snap.transferredBytes,
+                                    totalBytes = snap.totalBytes,
+                                    completedFiles = snap.completedFiles,
+                                    totalFiles = snap.totalFiles,
+                                    currentFileName = snap.currentFileName,
+                                    bytesPerSecond = snap.bytesPerSecond,
+                                )
+                            }
+                        },
+                    )
+                }
+                TransferOutcome.Success(deviceId = deviceId, deviceName = deviceName, result = result)
+            }
+        } catch (_: CancellationException) {
+            TransferOutcome.Cancelled(deviceId = deviceId, deviceName = deviceName)
+        } catch (err: Throwable) {
+            TransferOutcome.Failed(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                errorMessage = err.message ?: err::class.java.simpleName,
+            )
+        }
+    }
+
+    private fun updateTransferState(
+        deviceId: String,
+        transferId: String,
+        transform: (ActiveTransferState) -> ActiveTransferState,
+    ) {
+        _activeTransfers.update { current ->
+            val existing = current[deviceId] ?: return@update current
+            if (existing.transferId != transferId) return@update current
+            current + (deviceId to transform(existing))
+        }
+    }
+
+    private data class ActiveJobEntry(
+        val transferId: String,
+        val job: Job,
+    )
+}

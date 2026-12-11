@@ -8,12 +8,14 @@ data class ClientTimeouts(
     val readMs: Int = DEFAULT_READ_TIMEOUT_MS,
     val probeMs: Int = DEFAULT_PROBE_TIMEOUT_MS,
     val matchMs: Int = DEFAULT_MATCH_TIMEOUT_MS,
+    val transferReadMs: Int = DEFAULT_TRANSFER_READ_TIMEOUT_MS,
 ) {
     init {
         require(connectMs > 0) { "connectMs must be > 0, got $connectMs" }
         require(readMs > 0) { "readMs must be > 0, got $readMs" }
         require(probeMs > 0) { "probeMs must be > 0, got $probeMs" }
         require(matchMs > 0) { "matchMs must be > 0, got $matchMs" }
+        require(transferReadMs > 0) { "transferReadMs must be > 0, got $transferReadMs" }
     }
 
     companion object {
@@ -21,6 +23,8 @@ data class ClientTimeouts(
         const val DEFAULT_READ_TIMEOUT_MS: Int = 5_000
         const val DEFAULT_PROBE_TIMEOUT_MS: Int = 1_500
         const val DEFAULT_MATCH_TIMEOUT_MS: Int = 3_000
+        // File chunk ACKs wait for the server to flush multi-megabyte buffers to disk.
+        const val DEFAULT_TRANSFER_READ_TIMEOUT_MS: Int = 60_000
     }
 }
 

@@ -16,6 +16,10 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.ConnectionPreference
+import com.doraemon.windsend.protocol.transfer.OpenedSession
+import com.doraemon.windsend.protocol.transfer.SessionConnector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +149,30 @@ class WindSendClient(
             authGenerator = authGenerator,
             ioDispatcher = ioDispatcher,
         )
+    }
+
+    /**
+     * Builds a direct-TLS [SessionConnector] for pooled multi-worker transfers using the same
+     * pinned CA policy, SNI identity, and auth generator as single-shot RPCs.
+     */
+    fun directSessionConnector(
+        profile: DeviceProfile,
+        localDeviceName: String,
+        connectTimeoutMs: Int = ClientTimeouts.DEFAULT_CONNECT_TIMEOUT_MS,
+    ): SessionConnector = SessionConnector { preference ->
+        if (preference == ConnectionPreference.ONLY_RELAY) {
+            throw ProtocolException.RelayDeviceOffline(
+                "Relay transport is not enabled for ${profile.name}",
+            )
+        }
+        val session = openSession(
+            endpoint = profile.endpoint,
+            secretKeyHex = profile.secretKeyHex,
+            tlsPolicy = profile.tlsPolicy,
+            localDeviceName = localDeviceName,
+            connectTimeoutMs = connectTimeoutMs,
+        )
+        OpenedSession(session = session, mode = ConnectionMode.DIRECT)
     }
 
     suspend fun ping(
