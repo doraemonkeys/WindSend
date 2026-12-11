@@ -17,6 +17,7 @@ import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.transfer.TransferForegroundService
@@ -47,7 +48,8 @@ class ShareReceiverActivity : ComponentActivity() {
     private val sheetState = mutableStateOf<ShareSheetState>(ShareSheetState.LoadingDevices)
     private var allDevices: List<DeviceProfile> = emptyList()
     private var activeSendJob: Job? = null
-    private var activeTransferHandle: TransferHandle? = null
+    // Observable state so the "Background" button appears immediately without a Compose race.
+    private val activeTransferHandle = mutableStateOf<TransferHandle?>(null)
     private var activeSendingDevice: DeviceProfile? = null
     private var handedOffToBackground: Boolean = false
 
@@ -121,60 +123,66 @@ class ShareReceiverActivity : ComponentActivity() {
             }
             val canContinueInBackground = payload is SharedPayload.Files &&
                 currentState is ShareSheetState.Sending &&
-                activeTransferHandle != null
+                activeTransferHandle.value != null
 
-            WindSendTheme(
-                themePreference = settings.themePreference,
-                colorSeed = settings.colorSeed,
-                useDynamicColor = settings.useDynamicColor,
-            ) {
-                BackHandler {
-                    if (currentState is ShareSheetState.Sending) {
-                        cancelAndClose()
-                    } else {
-                        finish()
+            ProvideAppLocale(language = settings.appLanguage) {
+                WindSendTheme(
+                    themePreference = settings.themePreference,
+                    colorSeed = settings.colorSeed,
+                    useDynamicColor = settings.useDynamicColor,
+                ) {
+                    BackHandler {
+                        if (currentState is ShareSheetState.Sending) {
+                            cancelAndClose()
+                        } else {
+                            finish()
+                        }
                     }
-                }
 
-                ShareSheetContent(
-                    state = currentState,
-                    payload = payload,
-                    activeTransfer = currentTransfer,
-                    onSelectDevice = ::startSending,
-                    onRetry = ::startSending,
-                    onSwitchDevice = { devices ->
-                        sheetState.value = ShareSheetState.SelectDevice(devices)
-                    },
-                    onContinueInBackground = if (canContinueInBackground) {
-                        ::continueInBackgroundAndClose
-                    } else {
-                        null
-                    },
-                    onCancelTransfer = ::cancelAndClose,
-                    onOpenMainApp = {
-                        startActivity(
-                            Intent(this, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            },
-                        )
-                        finish()
-                    },
-                    onDismiss = { finish() },
-                )
+                    ShareSheetContent(
+                        state = currentState,
+                        payload = payload,
+                        activeTransfer = currentTransfer,
+                        onSelectDevice = ::startSending,
+                        onRetry = ::startSending,
+                        onSwitchDevice = { devices ->
+                            sheetState.value = ShareSheetState.SelectDevice(devices)
+                        },
+                        onContinueInBackground = if (canContinueInBackground) {
+                            ::continueInBackgroundAndClose
+                        } else {
+                            null
+                        },
+                        onCancelTransfer = ::cancelAndClose,
+                        onOpenMainApp = {
+                            startActivity(
+                                Intent(this, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                },
+                            )
+                            finish()
+                        },
+                        onDismiss = { finish() },
+                    )
+                }
             }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (::graph.isInitialized) {
+        if (!::graph.isInitialized) return
+        // If the user presses Home or switches apps mid-upload, seamlessly transfer content://
+        // read permissions to TransferForegroundService and hand off completion notifications so
+        // lazy multi-file uploads never hit SecurityException or finish silently.
+        if (!handoffActiveShareToBackground(reason = "share_user_leave_handoff", showToast = false)) {
             graph.transferForegroundController.onUserLeavingForeground()
         }
     }
 
     override fun onDestroy() {
         if (isFinishing && !handedOffToBackground) {
-            activeTransferHandle?.cancel()
+            activeTransferHandle.value?.cancel()
             activeSendJob?.cancel()
         }
         super.onDestroy()
@@ -203,7 +211,7 @@ class ShareReceiverActivity : ComponentActivity() {
                             uris = content.uris,
                             emitGlobalCompletionEvent = false,
                         )
-                        activeTransferHandle = handle
+                        activeTransferHandle.value = handle
                         when (val outcome = handle.awaitOutcome()) {
                             is TransferOutcome.Success -> {
                                 val caption = content.companionText
@@ -242,7 +250,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 }
             } finally {
                 if (!handedOffToBackground) {
-                    activeTransferHandle = null
+                    activeTransferHandle.value = null
                     activeSendingDevice = null
                 }
             }
@@ -250,14 +258,19 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun continueInBackgroundAndClose() {
-        val handle = activeTransferHandle ?: return
-        val device = activeSendingDevice ?: return
-        val filesPayload = payload as? SharedPayload.Files ?: return
+        handoffActiveShareToBackground(reason = "share_background_handoff", showToast = true)
+    }
+
+    private fun handoffActiveShareToBackground(reason: String, showToast: Boolean): Boolean {
+        if (handedOffToBackground) return true
+        val handle = activeTransferHandle.value ?: return false
+        val device = activeSendingDevice ?: return false
+        val filesPayload = payload as? SharedPayload.Files ?: return false
 
         handedOffToBackground = true
         // Transfer temporary URI read permissions to TransferForegroundService immediately while
-        // this Activity is still resumed so finish() never drops content:// grants.
-        graph.transferForegroundController.promoteForBackgroundHandoff {
+        // this Activity is still leaving foreground so finish() never revokes content:// grants.
+        graph.transferForegroundController.promoteForBackgroundHandoff(reason = reason) {
             TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
         }
         graph.trackBackgroundShareUpload(
@@ -266,14 +279,17 @@ class ShareReceiverActivity : ComponentActivity() {
             deviceName = device.name,
             companionText = filesPayload.companionText,
         )
-        activeTransferHandle = null
+        activeTransferHandle.value = null
         activeSendJob?.cancel()
-        Toast.makeText(
-            applicationContext,
-            getString(R.string.share_continuing_in_background, device.name),
-            Toast.LENGTH_SHORT,
-        ).show()
+        if (showToast) {
+            Toast.makeText(
+                applicationContext,
+                getString(R.string.share_continuing_in_background, device.name),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
         finish()
+        return true
     }
 
     private fun completeAndFinish(device: DeviceProfile) {
@@ -287,7 +303,7 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun cancelAndClose() {
         handedOffToBackground = false
-        activeTransferHandle?.cancel()
+        activeTransferHandle.value?.cancel()
         activeSendJob?.cancel()
         finish()
     }

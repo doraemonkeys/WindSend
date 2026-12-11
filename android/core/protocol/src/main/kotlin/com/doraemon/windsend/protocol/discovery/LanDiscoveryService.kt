@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -151,7 +152,9 @@ class LanDiscoveryService(
         port: Int,
         probeTimeoutMs: Int,
     ): MatchOutcome {
-        val localIps = networkProvider.localPrivateIpv4Addresses()
+        val localIps = withContext(scanDispatcher) {
+            networkProvider.localPrivateIpv4Addresses()
+        }
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.discover.start",
@@ -216,7 +219,9 @@ class LanDiscoveryService(
         localDeviceName: String,
         probeTimeoutMs: Int,
     ): String? {
-        val localIps = networkProvider.localPrivateIpv4Addresses()
+        val localIps = withContext(scanDispatcher) {
+            networkProvider.localPrivateIpv4Addresses()
+        }
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.find_server.start",

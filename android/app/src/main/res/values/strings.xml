@@ -21,6 +21,13 @@
     <string name="home_empty_body">Tap + to pair a desktop WindSend peer via LAN Quick Pair, direct IP, or manual setup.</string>
     <string name="home_about_title">WindSend Native</string>
     <string name="home_about_body">Version %1$s\nPackage: %2$s\n\nNative Kotlin client built for fast cold start, zero-copy file streaming, and structured diagnostics.</string>
+    <string name="about_link_github_title">GitHub</string>
+    <string name="about_link_github_subtitle">Source code and issue tracker</string>
+    <string name="about_link_releases_title">Releases</string>
+    <string name="about_link_releases_subtitle">Download latest desktop and mobile builds</string>
+    <string name="about_link_donate_title">Donate</string>
+    <string name="about_link_donate_subtitle">Support ongoing WindSend development</string>
+    <string name="about_open_url_failed">No browser available to open this link</string>
 
     <!-- Device Card & Actions -->
     <string name="device_action_copy">Copy</string>
@@ -159,13 +166,17 @@
     <string name="cert_detail_sni_selected">Selected SNI: %1$s</string>
 
     <string name="device_sort_title">Sort Devices</string>
-    <string name="device_sort_hint">Order devices as shown on the home screen and share sheet. The top device is used by default for pull-to-refresh clipboard sync.</string>
+    <string name="device_sort_hint">Drag the handle or use arrows to reorder devices on the home screen and share sheet. The top device is used by default for pull-to-refresh clipboard sync.</string>
+    <string name="device_sort_drag_handle">Drag to reorder</string>
     <string name="device_sort_move_up">Move up</string>
     <string name="device_sort_move_down">Move down</string>
 
     <!-- Add / Edit Device -->
     <string name="add_device_title">Add Device</string>
     <string name="add_device_submit">Add Device</string>
+    <string name="add_device_update_submit">Update Device</string>
+    <string name="pairing_update_existing_title">Update existing \"%1$s\"</string>
+    <string name="pairing_update_existing_subtitle">Refresh IP, secret key, and CA certificate while keeping relay and card settings</string>
     <string name="pairing_mode_auto">Auto</string>
     <string name="pairing_mode_direct">Direct</string>
     <string name="pairing_mode_manual">Manual</string>
@@ -215,6 +226,10 @@
     <string name="settings_transfer_notifications">Background transfer notifications</string>
     <string name="settings_transfer_notifications_disabled">Off · Tap to show background progress and completion alerts</string>
     <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">Follow system</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_chinese">简体中文</string>
     <string name="settings_follow_system_theme">Follow system theme</string>
     <string name="settings_dynamic_color">Dynamic color (Material You)</string>
     <string name="settings_dynamic_color_subtitle">Adapt accents to device wallpaper</string>

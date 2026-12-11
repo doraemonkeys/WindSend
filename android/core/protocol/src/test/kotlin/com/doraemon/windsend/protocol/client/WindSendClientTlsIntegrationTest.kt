@@ -12,6 +12,10 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
+import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
+import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
+import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -19,6 +23,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class WindSendClientTlsIntegrationTest {
     @Test
@@ -231,4 +237,58 @@ class WindSendClientTlsIntegrationTest {
                 assertTrue(rejected.message!!.contains("clipboard is empty"))
             }
         }
+
+    @Test
+    fun `never closes TLS sockets on caller main thread during match, ping, or rpc teardown`() {
+        val fakeMainThread = AtomicReference<Thread?>(null)
+        val fakeMainExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "fake-android-main").also { fakeMainThread.set(it) }
+        }
+        val fakeMainDispatcher = fakeMainExecutor.asCoroutineDispatcher()
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "main-guard.internal")
+
+        try {
+            MockWindSendTlsServer(certPair = certPair).use { server ->
+                val realConnector = JvmTlsSocketConnector()
+                val guardedFactory = object : TlsConnectionFactory {
+                    override suspend fun connect(
+                        endpoint: DeviceEndpoint,
+                        trustPolicy: TlsTrustPolicy,
+                        connectTimeoutMs: Int,
+                    ): TransportConnection {
+                        val delegate = realConnector.connect(endpoint, trustPolicy, connectTimeoutMs)
+                        return object : TransportConnection by delegate {
+                            override fun close() {
+                                if (Thread.currentThread() === fakeMainThread.get()) {
+                                    throw IllegalStateException("Simulated NetworkOnMainThreadException on close()")
+                                }
+                                delegate.close()
+                            }
+                        }
+                    }
+                }
+                val client = WindSendClient(guardedFactory, DiagnosticRecorder())
+                val endpoint = DeviceEndpoint("127.0.0.1", server.port)
+
+                runBlocking(fakeMainDispatcher) {
+                    val match = client.match(endpoint, "Pixel-MainGuard")
+                    val profile = DeviceProfile(
+                        id = "dev-main-guard",
+                        name = match.deviceName,
+                        ip = endpoint.host,
+                        port = endpoint.port,
+                        secretKeyHex = match.secretKeyHex,
+                        trustedCertificatePem = match.caCertificatePem,
+                    )
+                    client.ping(profile, "Pixel-MainGuard", endpointOverride = endpoint)
+                    client.ping(profile, "Pixel-MainGuard")
+                    val copied = client.copy(profile, "Pixel-MainGuard")
+                    assertTrue(copied is CopyPayload.Text)
+                }
+            }
+        } finally {
+            fakeMainDispatcher.close()
+            fakeMainExecutor.shutdownNow()
+        }
+    }
 }

@@ -98,27 +98,58 @@ class TransferForegroundController(
     }
 
     /**
-     * Immediately promotes [TransferForegroundService] with an explicit promotion action (such as
-     * `retainSharedUriPermissions`) before `ShareReceiverActivity` finishes.
+     * Immediately promotes (or refreshes) [TransferForegroundService] with an explicit promotion
+     * action (such as `retainSharedUriPermissions`) before `ShareReceiverActivity` leaves foreground
+     * or finishes.
+     *
+     * Runs [promoteAction] even if the service is already active so temporary `content://` read
+     * grants are always delivered to the running service before the share Activity closes.
      */
-    fun promoteForBackgroundHandoff(promoteAction: () -> Boolean): Boolean {
-        synchronized(lock) {
+    fun promoteForBackgroundHandoff(
+        reason: String = "share_background_handoff",
+        promoteAction: () -> Boolean,
+    ): Boolean {
+        val wasAlreadyActive = synchronized(lock) {
             pendingGraceJob?.cancel()
             pendingGraceJob = null
+            fgsActive
         }
         val started = runCatching { promoteAction() }.getOrDefault(false)
-        if (started) {
-            synchronized(lock) {
-                fgsActive = true
-            }
+        if (!started) {
             diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
+                level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.promoted",
-                fields = mapOf("reason" to "share_background_handoff"),
+                event = "transfer_fgs.handoff_failed",
+                fields = mapOf(
+                    "reason" to reason,
+                    "alreadyActive" to wasAlreadyActive.toString(),
+                ),
             )
+            return false
         }
-        return started
+        val shouldStopImmediately = synchronized(lock) {
+            if (latestActive.isEmpty()) {
+                fgsActive = false
+                true
+            } else {
+                fgsActive = true
+                false
+            }
+        }
+        if (shouldStopImmediately) {
+            runCatching { stopForegroundService() }
+            return false
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.TRANSFER,
+            event = "transfer_fgs.promoted",
+            fields = mapOf(
+                "reason" to reason,
+                "alreadyActive" to wasAlreadyActive.toString(),
+            ),
+        )
+        return true
     }
 
     /**

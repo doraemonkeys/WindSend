@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.io.DownloadStorageStore
+import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncPolicy
@@ -74,6 +75,7 @@ fun SettingsScreen(
     onImageSaveTreeChanged: (Uri?) -> Unit,
     onPullSyncTargetChanged: (PullSyncPolicy, String?) -> Unit,
     onEnableTransferNotifications: () -> Unit,
+    onLanguageChanged: (AppLanguage) -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
@@ -84,6 +86,7 @@ fun SettingsScreen(
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
     var showPullSyncDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember {
         mutableStateOf(TransferNotificationManager.hasNotificationPermission(context))
     }
@@ -245,6 +248,23 @@ fun SettingsScreen(
 
             SectionTitle(stringResource(R.string.settings_section_appearance))
             Card(modifier = Modifier.fillMaxWidth()) {
+                val languageLabel = when (settings.appLanguage) {
+                    AppLanguage.FOLLOW_SYSTEM -> stringResource(R.string.settings_language_system)
+                    AppLanguage.ENGLISH -> stringResource(R.string.settings_language_english)
+                    AppLanguage.CHINESE -> stringResource(R.string.settings_language_chinese)
+                }
+                ListItem(
+                    modifier = Modifier.clickable { showLanguageDialog = true },
+                    headlineContent = { Text(stringResource(R.string.settings_language)) },
+                    supportingContent = { Text(languageLabel) },
+                    leadingContent = {
+                        Icon(painterResource(R.drawable.ic_language), contentDescription = null)
+                    },
+                    trailingContent = {
+                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                    },
+                )
+                HorizontalDivider()
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.settings_follow_system_theme)) },
                     leadingContent = {
@@ -328,22 +348,39 @@ fun SettingsScreen(
                         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                     },
                 )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
-                    HorizontalDivider()
-                    ListItem(
-                        modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
-                        headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
-                        supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                }
             }
         }
+    }
+
+    if (showLanguageDialog) {
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            title = { Text(stringResource(R.string.settings_language)) },
+            text = {
+                Column {
+                    val options = listOf(
+                        AppLanguage.FOLLOW_SYSTEM to R.string.settings_language_system,
+                        AppLanguage.ENGLISH to R.string.settings_language_english,
+                        AppLanguage.CHINESE to R.string.settings_language_chinese,
+                    )
+                    options.forEach { (option, labelRes) ->
+                        PullSyncRadioRow(
+                            label = stringResource(labelRes),
+                            selected = settings.appLanguage == option,
+                            onSelect = {
+                                showLanguageDialog = false
+                                onLanguageChanged(option)
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguageDialog = false }) {
+                    Text(stringResource(R.string.common_close))
+                }
+            },
+        )
     }
 
     if (showPullSyncDialog) {

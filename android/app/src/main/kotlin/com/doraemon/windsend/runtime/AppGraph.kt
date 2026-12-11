@@ -216,6 +216,7 @@ class AppGraph(
         networkEnvironment = networkMonitor,
         runtimeRegistry = runtimeRegistry,
         isAppForeground = { foregroundTracker.isAnyActivityForeground },
+        isTransferActive = { activeTransfers.value.isNotEmpty() },
         resolvePrimaryDevice = {
             val devices = deviceRepository.currentDevices()
             settings.value.resolvePullSyncTarget(devices) ?: devices.firstOrNull()
@@ -244,10 +245,22 @@ class AppGraph(
     val transferCompletions: SharedFlow<TransferCompletionEvent> = transferCoordinator.completionEvents
 
     init {
-        backgroundScope.launch {
-            settingsStore.hydrate()
-            networkMonitor.registerAsync()
+        // Hydrate devices.json concurrently on its own coroutine so Home cards and cold
+        // ShareReceiverActivity never wait behind SharedPreferences XML reads or ConnectivityManager
+        // Binder IPCs.
+        val devicesHydration = backgroundScope.launch {
             deviceRepository.hydrate()
+        }
+        val settingsHydration = backgroundScope.launch {
+            settingsStore.hydrate()
+        }
+        val networkRegistration = backgroundScope.launch {
+            networkMonitor.registerAsync()
+        }
+        backgroundScope.launch {
+            devicesHydration.join()
+            settingsHydration.join()
+            networkRegistration.join()
             startupReady.complete(Unit)
         }
         backgroundScope.launch {
@@ -348,6 +361,16 @@ class AppGraph(
                         fileSaveTreeUri = current.fileSaveTreeUri,
                         imageSaveTreeUri = current.imageSaveTreeUri,
                     )
+                    diagnostics.record(
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.SHARE,
+                        event = "share.background_handoff.complete",
+                        deviceId = deviceId,
+                        fields = mapOf(
+                            "notified" to notified.toString(),
+                            "hadCompanionText" to (!companionText.isNullOrBlank()).toString(),
+                        ),
+                    )
                     if (!notified) {
                         withContext(Dispatchers.Main.immediate) {
                             Toast.makeText(
@@ -367,6 +390,16 @@ class AppGraph(
                         fileSaveTreeUri = current.fileSaveTreeUri,
                         imageSaveTreeUri = current.imageSaveTreeUri,
                     )
+                    diagnostics.record(
+                        level = DiagnosticLevel.WARN,
+                        stage = DiagnosticStage.SHARE,
+                        event = "share.background_handoff.failed",
+                        deviceId = deviceId,
+                        fields = mapOf(
+                            "notified" to notified.toString(),
+                            "error" to outcome.errorMessage,
+                        ),
+                    )
                     if (!notified) {
                         withContext(Dispatchers.Main.immediate) {
                             Toast.makeText(
@@ -378,7 +411,14 @@ class AppGraph(
                     }
                 }
 
-                is TransferOutcome.Cancelled -> Unit
+                is TransferOutcome.Cancelled -> {
+                    diagnostics.record(
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.SHARE,
+                        event = "share.background_handoff.cancelled",
+                        deviceId = deviceId,
+                    )
+                }
             }
         }
     }

@@ -21,6 +21,13 @@
     <string name="home_empty_body">点击右下角 +，通过局域网自动发现、指定地址或手动配置配对桌面端 WindSend。</string>
     <string name="home_about_title">WindSend 原生版</string>
     <string name="home_about_body">版本 %1$s\n包名：%2$s\n\n面向极速冷启、零拷贝直读传输与结构化可观测性打造的原生 Kotlin 客户端。</string>
+    <string name="about_link_github_title">GitHub</string>
+    <string name="about_link_github_subtitle">开源仓库与问题反馈</string>
+    <string name="about_link_releases_title">Releases</string>
+    <string name="about_link_releases_subtitle">下载最新版桌面端与移动端</string>
+    <string name="about_link_donate_title">赞助支持</string>
+    <string name="about_link_donate_subtitle">支持 WindSend 持续开发</string>
+    <string name="about_open_url_failed">未找到可打开此链接的浏览器</string>
 
     <!-- Device Card & Actions -->
     <string name="device_action_copy">复制</string>
@@ -154,13 +161,17 @@
     <string name="cert_detail_sni_selected">已选用 SNI：%1$s</string>
 
     <string name="device_sort_title">设备排序</string>
-    <string name="device_sort_hint">调整首页和系统分享面板中的设备显示顺序。默认下拉同步将使用排在首位的设备。</string>
+    <string name="device_sort_hint">按住右侧手柄拖拽或点击箭头调整首页与系统分享面板中的设备顺序。默认下拉同步将使用排在首位的设备。</string>
+    <string name="device_sort_drag_handle">按住拖拽排序</string>
     <string name="device_sort_move_up">上移</string>
     <string name="device_sort_move_down">下移</string>
 
     <!-- Add / Edit Device -->
     <string name="add_device_title">添加设备</string>
     <string name="add_device_submit">添加设备</string>
+    <string name="add_device_update_submit">更新设备</string>
+    <string name="pairing_update_existing_title">更新已有设备“%1$s”</string>
+    <string name="pairing_update_existing_subtitle">原地刷新 IP、密钥与 CA 证书，保留中继和卡片配置</string>
     <string name="pairing_mode_auto">自动发现</string>
     <string name="pairing_mode_direct">指定地址</string>
     <string name="pairing_mode_manual">手动配置</string>
@@ -210,6 +221,10 @@
     <string name="settings_transfer_notifications">后台传输通知</string>
     <string name="settings_transfer_notifications_disabled">未开启 · 点击开启以查看后台进度条与完成提醒</string>
     <string name="settings_section_appearance">外观</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_chinese">简体中文</string>
     <string name="settings_follow_system_theme">跟随系统主题</string>
     <string name="settings_dynamic_color">动态取色（Material You）</string>
     <string name="settings_dynamic_color_subtitle">根据系统壁纸自动调整主题色</string>

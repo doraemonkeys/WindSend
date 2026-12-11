@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -182,7 +183,9 @@ class RelayConnector(
                         handshakeTimeoutMs = remainingForTlsMs.coerceAtLeast(MIN_TLS_UPGRADE_TIMEOUT_MS),
                     )
                 } catch (err: Throwable) {
-                    runCatching { rawSocket.close() }
+                    withContext(NonCancellable + ioDispatcher) {
+                        runCatching { rawSocket.close() }
+                    }
                     throw err
                 }
                 trace.complete(
@@ -236,19 +239,19 @@ class RelayConnector(
         val activeSocket = AtomicReference<Closeable?>(null)
         val handedOff = AtomicBoolean(false)
 
-        return coroutineScope {
-            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (handedOff.compareAndSet(false, true)) {
-                        runCatching { activeSocket.getAndSet(null)?.close() }
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (handedOff.compareAndSet(false, true)) {
+                            runCatching { activeSocket.getAndSet(null)?.close() }
+                        }
                     }
                 }
-            }
 
-            try {
-                withContext(ioDispatcher) {
+                try {
                     val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
                     val socket = Socket()
                     activeSocket.set(socket)
@@ -313,13 +316,13 @@ class RelayConnector(
                         runCatching { socket.close() }
                         throw err
                     }
+                } catch (err: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    if (err is CancellationException || err is ProtocolException) throw err
+                    throw mapRelayError(relayEndpoint, err)
+                } finally {
+                    cancelWatcher.cancel()
                 }
-            } catch (err: Throwable) {
-                currentCoroutineContext().ensureActive()
-                if (err is CancellationException || err is ProtocolException) throw err
-                throw mapRelayError(relayEndpoint, err)
-            } finally {
-                cancelWatcher.cancel()
             }
         }
     }
@@ -332,19 +335,19 @@ class RelayConnector(
         val activeSocket = AtomicReference<Closeable?>(null)
         val completed = AtomicBoolean(false)
 
-        return coroutineScope {
-            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (completed.compareAndSet(false, true)) {
-                        runCatching { activeSocket.getAndSet(null)?.close() }
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (completed.compareAndSet(false, true)) {
+                            runCatching { activeSocket.getAndSet(null)?.close() }
+                        }
                     }
                 }
-            }
 
-            try {
-                withContext(ioDispatcher) {
+                try {
                     val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
                     val socket = Socket()
                     activeSocket.set(socket)
@@ -355,13 +358,13 @@ class RelayConnector(
                         completed.set(true)
                         out
                     }
+                } catch (err: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    if (err is CancellationException || err is ProtocolException) throw err
+                    throw mapRelayError(endpoint, err)
+                } finally {
+                    cancelWatcher.cancel()
                 }
-            } catch (err: Throwable) {
-                currentCoroutineContext().ensureActive()
-                if (err is CancellationException || err is ProtocolException) throw err
-                throw mapRelayError(endpoint, err)
-            } finally {
-                cancelWatcher.cancel()
             }
         }
     }

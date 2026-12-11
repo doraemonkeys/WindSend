@@ -28,6 +28,8 @@ import com.doraemon.windsend.protocol.transfer.SessionConnector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.security.cert.X509Certificate
 import java.time.Clock
 
@@ -91,16 +93,22 @@ class WindSendClient(
                 fields = mapOf("peerCertCount" to connection.peerCertificates.size.toString()),
             )
 
-            val response = connection.use { conn ->
+            val response = try {
                 val request = RouteRequestHead(
                     action = RouteAction.MATCH,
                     deviceName = localDeviceName,
                     timeIp = MATCH_PLACEHOLDER_TIME_IP,
                     aad = "",
                 )
-                runCancellableBlockingIo(conn, timeoutMs, ioDispatcher) {
-                    WireFrameCodec.writeRequestFrame(conn.output, request)
-                    WireFrameCodec.readResponseFrame(conn.input, WireFrameCodec.MAX_CONTROL_BODY_BYTES)
+                runCancellableBlockingIo(connection, timeoutMs, ioDispatcher) {
+                    WireFrameCodec.writeRequestFrame(connection.output, request)
+                    WireFrameCodec.readResponseFrame(connection.input, WireFrameCodec.MAX_CONTROL_BODY_BYTES)
+                }
+            } finally {
+                // SSLSocket.close() writes TLS close_notify; keep it strictly off the caller's
+                // dispatcher (e.g. Android Main) to prevent NetworkOnMainThreadException.
+                withContext(NonCancellable + ioDispatcher) {
+                    runCatching { connection.close() }
                 }
             }
 
@@ -208,7 +216,13 @@ class WindSendClient(
                 localDeviceName = localDeviceName,
                 connectTimeoutMs = timeoutMs,
             )
-            session.use { it.ping(readTimeoutMs = timeoutMs) }
+            try {
+                session.ping(readTimeoutMs = timeoutMs)
+            } finally {
+                withContext(NonCancellable + ioDispatcher) {
+                    runCatching { session.close() }
+                }
+            }
             return
         }
 
@@ -405,7 +419,9 @@ class WindSendClient(
                 )
                 result
             } finally {
-                runCatching { opened.session.close() }
+                withContext(NonCancellable + ioDispatcher) {
+                    runCatching { opened.session.close() }
+                }
             }
         } catch (err: CancellationException) {
             throw err

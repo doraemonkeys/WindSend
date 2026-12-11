@@ -101,34 +101,34 @@ class JvmTlsSocketConnector(
         val activeSocket = AtomicReference<Closeable?>(null)
         val completed = AtomicBoolean(false)
 
-        return coroutineScope {
-            // Closing the active socket synchronously on coroutine cancellation guarantees that
-            // losing LAN discovery probes unblock immediately instead of leaking sockets until timeout.
-            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (completed.compareAndSet(false, true)) {
-                        runCatching { activeSocket.getAndSet(null)?.close() }
+        // Enter ioDispatcher before spawning the UNDISPATCHED cancellation watcher so socket close
+        // on coroutine cancellation never runs on Android's Main thread.
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (completed.compareAndSet(false, true)) {
+                            runCatching { activeSocket.getAndSet(null)?.close() }
+                        }
                     }
                 }
-            }
 
-            try {
-                withContext(ioDispatcher) {
+                try {
                     val conn = connectBlocking(endpoint, trustPolicy, connectTimeoutMs, activeSocket)
                     if (!completed.compareAndSet(false, true)) {
                         runCatching { conn.close() }
                         throw CancellationException("TLS connection cancelled during completion")
                     }
                     conn
+                } catch (err: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    if (err is CancellationException || err is ProtocolException) throw err
+                    throw mapTransportError(endpoint, err)
+                } finally {
+                    cancelWatcher.cancel()
                 }
-            } catch (err: Throwable) {
-                currentCoroutineContext().ensureActive()
-                if (err is CancellationException || err is ProtocolException) throw err
-                throw mapTransportError(endpoint, err)
-            } finally {
-                cancelWatcher.cancel()
             }
         }
     }
@@ -143,19 +143,19 @@ class JvmTlsSocketConnector(
         val activeSocket = AtomicReference<Closeable?>(socket)
         val completed = AtomicBoolean(false)
 
-        return coroutineScope {
-            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (completed.compareAndSet(false, true)) {
-                        runCatching { activeSocket.getAndSet(null)?.close() }
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (completed.compareAndSet(false, true)) {
+                            runCatching { activeSocket.getAndSet(null)?.close() }
+                        }
                     }
                 }
-            }
 
-            try {
-                withContext(ioDispatcher) {
+                try {
                     val compiled = getOrCompilePinnedTls(trustPolicy.caCertificatePem)
                     val conn = wrapSocketWithTls(
                         tcpSocket = socket,
@@ -170,13 +170,13 @@ class JvmTlsSocketConnector(
                         throw CancellationException("TLS upgrade cancelled during completion")
                     }
                     conn
+                } catch (err: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    if (err is CancellationException || err is ProtocolException) throw err
+                    throw mapTransportError(peerLabel, err)
+                } finally {
+                    cancelWatcher.cancel()
                 }
-            } catch (err: Throwable) {
-                currentCoroutineContext().ensureActive()
-                if (err is CancellationException || err is ProtocolException) throw err
-                throw mapTransportError(peerLabel, err)
-            } finally {
-                cancelWatcher.cancel()
             }
         }
     }

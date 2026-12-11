@@ -30,6 +30,13 @@ android {
         buildConfig = true
     }
 
+    bundle {
+        language {
+            // Keep EN + ZH string tables bundled so in-app language switching works offline.
+            enableSplit = false
+        }
+    }
+
     lint {
         // Keep lint explicit via `./gradlew lint`; Windows cache cleanup can hit transient locks during release packaging.
         checkReleaseBuilds = false

@@ -4,6 +4,8 @@ import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.WindSendSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +60,7 @@ class SessionPool(
     private val maxDirectConnections: Int,
     private val maxRelayConnections: Int = DEFAULT_MAX_RELAY_CONNECTIONS,
     private val relayEndTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     init {
         require(maxDirectConnections > 0) {
@@ -379,7 +382,9 @@ class SessionPool(
                 opened.session.endConnection(writeTimeoutMs = relayEndTimeoutMs)
             }
         }
-        runCatching { opened.session.close() }
+        withContext(NonCancellable + ioDispatcher) {
+            runCatching { opened.session.close() }
+        }
     }
 
     private sealed interface AcquireAction {

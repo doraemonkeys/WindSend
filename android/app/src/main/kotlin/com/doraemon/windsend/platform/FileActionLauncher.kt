@@ -17,6 +17,17 @@ import androidx.core.net.toUri
  * present a clean non-crashing hint.
  */
 object FileActionLauncher {
+    fun openUrl(context: Context, url: String): Boolean {
+        if (url.isBlank()) return false
+        val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun openFile(context: Context, uri: Uri, mimeType: String): Boolean {
         val effectiveMime = mimeType.ifBlank { "*/*" }
         val intent = Intent(Intent.ACTION_VIEW).apply {

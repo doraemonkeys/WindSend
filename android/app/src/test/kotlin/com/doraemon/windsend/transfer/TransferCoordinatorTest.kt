@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -112,7 +113,16 @@ class TransferCoordinatorTest {
                 },
             )
 
-            // Same device must reject concurrent overlapping upload or download cleanly.
+            // Same device must reject concurrent overlapping upload or download cleanly AND emit
+            // a global completion event so fire-and-forget callers surface user feedback.
+            val emittedEvents = mutableListOf<TransferCompletionEvent>()
+            val collector = scope.launch {
+                coordinator.completionEvents.collect { event ->
+                    synchronized(emittedEvents) { emittedEvents.add(event) }
+                }
+            }
+            delay(20L)
+
             val busyUpload = coordinator.startUpload(
                 deviceId = "dev-1",
                 resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
@@ -125,6 +135,12 @@ class TransferCoordinatorTest {
             ).awaitOutcome()
             assertTrue(busyDownload is TransferOutcome.Failed)
             assertEquals(TransferDirection.DOWNLOAD, busyDownload.direction)
+            delay(20L)
+            val failedEventCount = synchronized(emittedEvents) {
+                emittedEvents.count { it.outcome is TransferOutcome.Failed }
+            }
+            assertEquals(2, failedEventCount)
+            collector.cancel()
             assertTrue(coordinator.activeTransfers.value.containsKey("dev-1"))
 
             firstHandle.cancel()

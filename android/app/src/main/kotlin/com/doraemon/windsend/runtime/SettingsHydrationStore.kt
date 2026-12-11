@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -29,6 +30,8 @@ data class AppUiSettings(
     val pullSyncPolicy: PullSyncPolicy = PullSyncPolicy.FIRST_DEVICE,
     val pullSyncDeviceId: String? = null,
     val notificationPermissionPrompted: Boolean = false,
+    // Used on API 26-32; on API 33+ platform LocaleManager is the source of truth.
+    val appLanguage: AppLanguage = AppLanguage.FOLLOW_SYSTEM,
 ) {
     fun resolvePullSyncTarget(devices: List<DeviceProfile>): DeviceProfile? {
         return when (pullSyncPolicy) {
@@ -56,6 +59,7 @@ enum class SettingField {
     IMAGE_SAVE_TREE_URI,
     PULL_SYNC_TARGET,
     NOTIFICATION_PERMISSION_PROMPTED,
+    APP_LANGUAGE,
 }
 
 /**
@@ -88,6 +92,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         pullSyncPolicy: PullSyncPolicy? = null,
         pullSyncDeviceId: String? = null,
         notificationPermissionPrompted: Boolean? = null,
+        appLanguage: AppLanguage? = null,
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
@@ -146,6 +151,11 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     current.notificationPermissionPrompted
                 } else {
                     notificationPermissionPrompted ?: current.notificationPermissionPrompted
+                },
+                appLanguage = if (SettingField.APP_LANGUAGE in dirtyFields) {
+                    current.appLanguage
+                } else {
+                    appLanguage ?: current.appLanguage
                 },
             )
             _settings.value = merged

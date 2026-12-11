@@ -168,6 +168,50 @@ class LanPrewarmCoordinatorTest {
         }
     }
 
+    @Test
+    fun skipsPrewarmAndRediscoveryWhenTransferIsActive() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val pingCalls = AtomicInteger(0)
+        val rediscoverCalls = AtomicInteger(0)
+        var transferActive = true
+        val profile = sampleProfile(autoSelect = true, onlyUseRelay = false)
+
+        try {
+            val coordinator = LanPrewarmCoordinator(
+                scope = scope,
+                diagnostics = DiagnosticRecorder(),
+                networkEnvironment = NetworkEnvironmentProvider {
+                    NetworkSnapshot(generation = 5L, hasLanTransport = true)
+                },
+                runtimeRegistry = DeviceRuntimeRegistry(),
+                isAppForeground = { true },
+                isTransferActive = { transferActive },
+                resolvePrimaryDevice = { profile },
+                directPing = { _, _, _ ->
+                    pingCalls.incrementAndGet()
+                    // Simulate a transfer starting while the short direct ping was in flight.
+                    transferActive = true
+                    throw ProtocolException.Timeout("probe timed out")
+                },
+                backgroundRediscover = {
+                    rediscoverCalls.incrementAndGet()
+                    "192.168.1.99"
+                },
+            )
+
+            assertFalse(coordinator.triggerIfEligible("while_transfer_active"))
+            assertEquals(0, pingCalls.get())
+
+            transferActive = false
+            assertTrue(coordinator.triggerIfEligible("idle_then_transfer_starts"))
+            delay(50L)
+            assertEquals(1, pingCalls.get())
+            assertEquals(0, rediscoverCalls.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun sampleProfile(autoSelect: Boolean, onlyUseRelay: Boolean): DeviceProfile {
         return DeviceProfile(
             id = "dev-primary",

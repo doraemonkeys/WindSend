@@ -156,9 +156,10 @@ class TransferForegroundControllerTest {
     }
 
     @Test
-    fun userLeavingForegroundAndBackgroundHandoffPromoteImmediately() = runBlocking {
+    fun userLeavingForegroundAndBackgroundHandoffPromoteAndRefreshUriGrants() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val starts = AtomicInteger(0)
+        val stops = AtomicInteger(0)
         val handoffStarts = AtomicInteger(0)
 
         try {
@@ -167,7 +168,7 @@ class TransferForegroundControllerTest {
                 foregroundState = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = false),
                 diagnostics = DiagnosticRecorder(),
                 startForegroundService = { starts.incrementAndGet(); true },
-                stopForegroundService = {},
+                stopForegroundService = { stops.incrementAndGet() },
                 shortTransferGraceMs = 5_000L,
             )
 
@@ -179,14 +180,26 @@ class TransferForegroundControllerTest {
             assertEquals(1, starts.get())
             assertTrue(controller.isForegroundServiceActive)
 
-            controller.onActiveTransfersChanged(emptyMap())
-            val handedOff = controller.promoteForBackgroundHandoff {
+            // Even when FGS is already active (e.g. >4 MiB share upload), background handoff must
+            // still invoke promoteAction so temporary content:// read grants reach the service.
+            val handedOffWhileActive = controller.promoteForBackgroundHandoff(reason = "share_user_leave_handoff") {
                 handoffStarts.incrementAndGet()
                 true
             }
-            assertTrue(handedOff)
+            assertTrue(handedOffWhileActive)
             assertEquals(1, handoffStarts.get())
             assertTrue(controller.isForegroundServiceActive)
+
+            // Once transfers drain, a late handoff must stop immediately and never leak fgsActive=true.
+            controller.onActiveTransfersChanged(emptyMap())
+            assertFalse(controller.isForegroundServiceActive)
+            val lateHandoff = controller.promoteForBackgroundHandoff {
+                handoffStarts.incrementAndGet()
+                true
+            }
+            assertFalse(lateHandoff)
+            assertFalse(controller.isForegroundServiceActive)
+            assertEquals(2, stops.get())
         } finally {
             scope.cancel()
         }

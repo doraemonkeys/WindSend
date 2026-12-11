@@ -50,7 +50,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.platform.FileActionLauncher
@@ -90,7 +89,12 @@ fun HomeScreen(
     onOpenTextComposer: (String) -> Unit,
     onDiscoverDevice: suspend () -> MatchOutcome,
     onPairDeviceAt: suspend (DeviceEndpoint) -> MatchOutcome,
-    onCreateFromMatch: (MatchOutcome, Boolean) -> DeviceProfile,
+    onCreateFromMatch: (
+        outcome: MatchOutcome,
+        autoSelect: Boolean,
+        customName: String?,
+        updateExistingDevice: DeviceProfile?,
+    ) -> DeviceProfile,
     onSaveDevice: suspend (DeviceProfile) -> Unit,
     onDeleteDevice: suspend (String) -> Unit,
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
@@ -451,23 +455,19 @@ fun HomeScreen(
     }
 
     if (showAboutDialog) {
-        AlertDialog(
-            onDismissRequest = { showAboutDialog = false },
-            title = { Text(stringResource(R.string.home_about_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.home_about_body,
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.APPLICATION_ID,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) {
-                    Text(stringResource(R.string.common_close))
+        AboutDialog(
+            onOpenUrl = { url ->
+                if (!FileActionLauncher.openUrl(context, url)) {
+                    postFeedback(
+                        ActionFeedback(
+                            id = 0L,
+                            message = resources.getString(R.string.about_open_url_failed),
+                            isError = true,
+                        ),
+                    )
                 }
             },
+            onDismiss = { showAboutDialog = false },
         )
     }
 }

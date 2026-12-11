@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import androidx.core.net.toUri
+import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
@@ -107,10 +108,29 @@ class DeviceOperations(
         )
     }
 
-    fun createProfileFromMatch(outcome: MatchOutcome, autoSelect: Boolean): DeviceProfile {
+    fun createProfileFromMatch(
+        outcome: MatchOutcome,
+        autoSelect: Boolean,
+        customName: String? = null,
+        updateExistingDevice: DeviceProfile? = null,
+    ): DeviceProfile {
+        if (updateExistingDevice != null) {
+            val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: updateExistingDevice.name
+            return updateExistingDevice.copy(
+                name = resolvedName,
+                ip = outcome.endpoint.host,
+                port = outcome.endpoint.port,
+                secretKeyHex = outcome.secretKeyHex,
+                trustedCertificatePem = outcome.caCertificatePem,
+                autoSelect = autoSelect,
+            )
+        }
+        val existingNames = deviceRepository.currentDevices().map { it.name }
+        val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DeviceNameResolver.nextAvailableName(outcome.deviceName, existingNames)
         return DeviceProfile(
             id = UUID.randomUUID().toString(),
-            name = outcome.deviceName,
+            name = resolvedName,
             ip = outcome.endpoint.host,
             port = outcome.endpoint.port,
             secretKeyHex = outcome.secretKeyHex,

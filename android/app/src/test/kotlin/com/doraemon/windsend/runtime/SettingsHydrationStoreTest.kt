@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -27,6 +28,7 @@ class SettingsHydrationStoreTest {
         store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = "MyPhone") }
         store.mutate(SettingField.FILE_SAVE_TREE_URI) { it.copy(fileSaveTreeUri = null) }
         store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) { it.copy(notificationPermissionPrompted = true) }
+        store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = AppLanguage.CHINESE) }
 
         val merged = store.applyHydrated(
             themePreference = ThemePreference.LIGHT,
@@ -37,6 +39,7 @@ class SettingsHydrationStoreTest {
             fileSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FCustom",
             imageSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
             notificationPermissionPrompted = false,
+            appLanguage = AppLanguage.ENGLISH,
         )
 
         assertEquals(ThemePreference.DARK, merged.themePreference)
@@ -50,6 +53,7 @@ class SettingsHydrationStoreTest {
         assertTrue(merged.useDynamicColor)
         assertEquals(DiagnosticLevel.WARN, merged.diagnosticMinLevel)
         assertTrue(merged.notificationPermissionPrompted)
+        assertEquals(AppLanguage.CHINESE, merged.appLanguage)
     }
 
     @Test

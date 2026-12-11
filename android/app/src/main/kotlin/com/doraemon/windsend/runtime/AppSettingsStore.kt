@@ -9,6 +9,8 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +56,11 @@ class AppSettingsStore(
             ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
         val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
         val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
+        val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
+        val effectiveLanguage = AppLocaleManager.currentLanguage(
+            context = applicationContext,
+            fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
+        )
 
         val merged = store.applyHydrated(
             themePreference = theme,
@@ -66,6 +73,7 @@ class AppSettingsStore(
             pullSyncPolicy = pullSyncPolicy,
             pullSyncDeviceId = pullSyncDeviceId,
             notificationPermissionPrompted = notificationPrompted,
+            appLanguage = effectiveLanguage,
         )
         diagnostics.minLevel = merged.diagnosticMinLevel
     }
@@ -75,6 +83,34 @@ class AppSettingsStore(
             it.copy(notificationPermissionPrompted = true)
         }
         persistSettingAsync(KEY_NOTIFICATION_PROMPTED, "true")
+    }
+
+    fun syncPlatformLanguage() {
+        val current = settings.value.appLanguage
+        val platformLanguage = AppLocaleManager.currentLanguage(
+            context = applicationContext,
+            fallbackStored = current,
+        )
+        if (platformLanguage != current) {
+            store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = platformLanguage) }
+        }
+    }
+
+    fun updateAppLanguage(language: AppLanguage) {
+        store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = language) }
+        val handledByPlatform = AppLocaleManager.applyPlatformLocale(applicationContext, language)
+        if (!handledByPlatform) {
+            persistNullableSettingAsync(KEY_APP_LANGUAGE, language.languageTag)
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.UI,
+            event = "ui.language.changed",
+            fields = mapOf(
+                "language" to (language.languageTag ?: "system"),
+                "platformLocaleManager" to handledByPlatform.toString(),
+            ),
+        )
     }
 
     fun updateThemePreference(preference: ThemePreference) {
@@ -204,5 +240,6 @@ class AppSettingsStore(
         private const val KEY_PULL_SYNC_POLICY = "pull_sync_policy"
         private const val KEY_PULL_SYNC_DEVICE_ID = "pull_sync_device_id"
         private const val KEY_NOTIFICATION_PROMPTED = "notification_permission_prompted"
+        private const val KEY_APP_LANGUAGE = "app_language"
     }
 }

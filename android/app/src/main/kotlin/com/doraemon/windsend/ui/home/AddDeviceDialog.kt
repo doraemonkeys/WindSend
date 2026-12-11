@@ -23,6 +23,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -74,7 +76,12 @@ fun AddDeviceDialog(
     existingDevices: List<DeviceProfile>,
     onDiscover: suspend () -> MatchOutcome,
     onPairAt: suspend (DeviceEndpoint) -> MatchOutcome,
-    onCreateFromMatch: (MatchOutcome, Boolean) -> DeviceProfile,
+    onCreateFromMatch: (
+        outcome: MatchOutcome,
+        autoSelect: Boolean,
+        customName: String?,
+        updateExistingDevice: DeviceProfile?,
+    ) -> DeviceProfile,
     onSaveProfile: (DeviceProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -86,6 +93,8 @@ fun AddDeviceDialog(
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
     var deviceName by remember { mutableStateOf("") }
+    var pairedDeviceName by remember { mutableStateOf("") }
+    var updateExistingOnMatch by remember { mutableStateOf(false) }
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf(DeviceEndpoint.DEFAULT_PORT.toString()) }
     var secretKey by remember { mutableStateOf("") }
@@ -100,14 +109,26 @@ fun AddDeviceDialog(
 
     val isPairing = attempt is PairingAttempt.Running
     val readyOutcome = (attempt as? PairingAttempt.Ready)?.outcome
+    val matchingExistingDevice = remember(readyOutcome, existingDevices) {
+        val rawName = readyOutcome?.deviceName?.trim() ?: return@remember null
+        existingDevices.firstOrNull { it.name.trim() == rawName }
+    }
     val canSubmit = !isPairing && (mode == PairingMode.MANUAL || readyOutcome != null)
+
+    fun applyReadyOutcome(outcome: MatchOutcome) {
+        val existingNames = existingDevices.map { it.name }
+        pairedDeviceName = DeviceNameResolver.nextAvailableName(outcome.deviceName, existingNames)
+        updateExistingOnMatch = false
+        validationError = null
+        attempt = PairingAttempt.Ready(outcome)
+    }
 
     fun startDiscovery() {
         activeJob?.cancel()
         attempt = PairingAttempt.Running(targetAuthority = null)
         activeJob = scope.launch {
             try {
-                attempt = PairingAttempt.Ready(onDiscover())
+                applyReadyOutcome(onDiscover())
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
@@ -132,7 +153,7 @@ fun AddDeviceDialog(
         attempt = PairingAttempt.Running(targetAuthority = endpoint.authority)
         activeJob = scope.launch {
             try {
-                attempt = PairingAttempt.Ready(onPairAt(endpoint))
+                applyReadyOutcome(onPairAt(endpoint))
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
@@ -144,7 +165,23 @@ fun AddDeviceDialog(
     fun submit() {
         if (mode != PairingMode.MANUAL) {
             val outcome = readyOutcome ?: return
-            onSaveProfile(onCreateFromMatch(outcome, autoSelect))
+            val existingTarget = if (updateExistingOnMatch) matchingExistingDevice else null
+            if (existingTarget != null) {
+                validationError = null
+                onSaveProfile(onCreateFromMatch(outcome, autoSelect, existingTarget.name, existingTarget))
+                return
+            }
+            val cleanName = pairedDeviceName.trim()
+            if (cleanName.isEmpty()) {
+                validationError = resources.getString(R.string.pairing_err_name_empty)
+                return
+            }
+            if (existingDevices.any { it.name.trim() == cleanName }) {
+                validationError = resources.getString(R.string.pairing_err_name_duplicate)
+                return
+            }
+            validationError = null
+            onSaveProfile(onCreateFromMatch(outcome, autoSelect, cleanName, null))
             return
         }
         validateManualDevice(
@@ -326,6 +363,49 @@ fun AddDeviceDialog(
                 if (mode != PairingMode.MANUAL) {
                     PairingFeedbackCard(attempt = attempt)
                     if (readyOutcome != null) {
+                        if (matchingExistingDevice != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.pairing_update_existing_title,
+                                            matchingExistingDevice.name,
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.pairing_update_existing_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = updateExistingOnMatch,
+                                    enabled = !isPairing,
+                                    onCheckedChange = { checked ->
+                                        updateExistingOnMatch = checked
+                                        validationError = null
+                                    },
+                                )
+                            }
+                        }
+                        if (!updateExistingOnMatch || matchingExistingDevice == null) {
+                            OutlinedTextField(
+                                value = pairedDeviceName,
+                                onValueChange = {
+                                    pairedDeviceName = it
+                                    validationError = null
+                                },
+                                enabled = !isPairing,
+                                singleLine = true,
+                                label = { Text(stringResource(R.string.pairing_field_name)) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         AutoSelectSwitchRow(
                             checked = autoSelect,
                             enabled = !isPairing,
@@ -350,7 +430,12 @@ fun AddDeviceDialog(
                 onClick = ::submit,
                 enabled = canSubmit,
             ) {
-                Text(stringResource(R.string.add_device_submit))
+                val submitRes = if (mode != PairingMode.MANUAL && updateExistingOnMatch && matchingExistingDevice != null) {
+                    R.string.add_device_update_submit
+                } else {
+                    R.string.add_device_submit
+                }
+                Text(stringResource(submitRes))
             }
         },
     )

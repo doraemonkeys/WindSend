@@ -75,7 +75,10 @@ fun DeviceCard(
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-    val actionsEnabled = !isBusy && activeTransfer == null
+    // Keep lightweight clipboard actions responsive while a background file transfer runs;
+    // only gate overlapping file/folder transfers to respect per-device transfer exclusivity.
+    val clipboardActionsEnabled = !isBusy
+    val transferActionsEnabled = !isBusy && activeTransfer == null
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -131,7 +134,7 @@ fun DeviceCard(
                     }
                     IconButton(
                         onClick = onQuickText,
-                        enabled = actionsEnabled,
+                        enabled = clipboardActionsEnabled,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_edit_note),
@@ -160,7 +163,7 @@ fun DeviceCard(
                             leadingIcon = {
                                 Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
                             },
-                            enabled = actionsEnabled,
+                            enabled = transferActionsEnabled,
                             onClick = {
                                 showContextMenu = false
                                 onTransferFolder()
@@ -172,7 +175,7 @@ fun DeviceCard(
                         leadingIcon = {
                             Icon(painterResource(R.drawable.ic_radar), contentDescription = null)
                         },
-                        enabled = actionsEnabled,
+                        enabled = clipboardActionsEnabled,
                         onClick = {
                             showContextMenu = false
                             onPing()
@@ -183,7 +186,7 @@ fun DeviceCard(
                         leadingIcon = {
                             Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
                         },
-                        enabled = actionsEnabled,
+                        enabled = clipboardActionsEnabled,
                         onClick = {
                             showContextMenu = false
                             onSyncClipboard()
@@ -224,7 +227,7 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_copy,
                             label = stringResource(R.string.device_action_copy),
-                            enabled = actionsEnabled,
+                            enabled = clipboardActionsEnabled,
                             onClick = onCopy,
                         )
                     }
@@ -232,7 +235,7 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_paste,
                             label = stringResource(R.string.device_action_push),
-                            enabled = actionsEnabled,
+                            enabled = clipboardActionsEnabled,
                             onClick = onPush,
                         )
                     }
@@ -240,7 +243,7 @@ fun DeviceCard(
                         DeviceActionRow(
                             iconRes = R.drawable.ic_file_present,
                             label = stringResource(R.string.device_action_transfer_file),
-                            enabled = actionsEnabled,
+                            enabled = transferActionsEnabled,
                             onClick = onTransferFile,
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)

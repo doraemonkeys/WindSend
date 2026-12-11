@@ -237,6 +237,11 @@ class TransferCoordinator(
                 errorMessage = "Device no longer exists",
             )
             outcomeDeferred.complete(missing)
+            if (emitGlobalCompletionEvent) {
+                _completionEvents.tryEmit(
+                    TransferCompletionEvent(transferId = transferId, outcome = missing),
+                )
+            }
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
 
@@ -296,6 +301,11 @@ class TransferCoordinator(
                 errorMessage = "Another transfer is already running for ${initialProfile.name}",
             )
             outcomeDeferred.complete(busy)
+            if (emitGlobalCompletionEvent) {
+                _completionEvents.tryEmit(
+                    TransferCompletionEvent(transferId = transferId, outcome = busy),
+                )
+            }
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
         snapshotAfterClaim?.let { snapshot ->

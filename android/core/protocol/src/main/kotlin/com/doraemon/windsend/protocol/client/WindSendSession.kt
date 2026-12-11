@@ -452,31 +452,33 @@ internal suspend fun <T> runCancellableBlockingIo(
             throw CancellationException("WindSend blocking I/O cancelled")
         }
     }
-    return coroutineScope {
-        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                if (completed.compareAndSet(false, true)) {
-                    cancelled.set(true)
-                    onCancelledClose()
-                    runCatching { connection.close() }
+    // Enter ioDispatcher before spawning the UNDISPATCHED cancellation watcher so closing the
+    // SSLSocket on coroutine cancellation never runs on Android's Main thread.
+    return withContext(ioDispatcher) {
+        coroutineScope {
+            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (completed.compareAndSet(false, true)) {
+                        cancelled.set(true)
+                        onCancelledClose()
+                        runCatching { connection.close() }
+                    }
                 }
             }
-        }
-        try {
-            withContext(ioDispatcher) {
+            try {
                 connection.setReadTimeoutMillis(timeoutMs)
                 val result = block(checkActive)
                 completed.set(true)
                 result
+            } catch (err: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (err is CancellationException || err is ProtocolException) throw err
+                throw mapSessionIoError(err)
+            } finally {
+                cancelWatcher.cancel()
             }
-        } catch (err: Throwable) {
-            currentCoroutineContext().ensureActive()
-            if (err is CancellationException || err is ProtocolException) throw err
-            throw mapSessionIoError(err)
-        } finally {
-            cancelWatcher.cancel()
         }
     }
 }
@@ -498,6 +500,9 @@ internal fun mapSessionIoError(err: Throwable): ProtocolException {
             err,
         )
 
-        else -> ProtocolException.NetworkUnreachable("Unexpected I/O failure", err)
+        else -> ProtocolException.NetworkUnreachable(
+            "Unexpected I/O failure (${err::class.java.name}: ${err.message ?: "no message"})",
+            err,
+        )
     }
 }

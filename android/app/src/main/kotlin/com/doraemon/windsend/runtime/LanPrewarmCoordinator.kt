@@ -38,6 +38,7 @@ class LanPrewarmCoordinator(
     private val resolvePrimaryDevice: () -> DeviceProfile?,
     private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int) -> Unit,
     private val backgroundRediscover: suspend (DeviceProfile) -> String?,
+    private val isTransferActive: () -> Boolean = { false },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val pingTimeoutMs: Int = DEFAULT_PING_TIMEOUT_MS,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
@@ -48,7 +49,7 @@ class LanPrewarmCoordinator(
     private var inFlightJob: Job? = null
 
     fun triggerIfEligible(reason: String): Boolean {
-        if (!isAppForeground()) return false
+        if (!isAppForeground() || isTransferActive()) return false
         val network = networkEnvironment.snapshot()
         if (!network.hasLanTransport) return false
 
@@ -125,7 +126,7 @@ class LanPrewarmCoordinator(
                 return
             }
             val currentNet = networkEnvironment.snapshot()
-            if (!isAppForeground() || !currentNet.hasLanTransport || currentNet.generation != networkGeneration) {
+            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != networkGeneration) {
                 return
             }
 
