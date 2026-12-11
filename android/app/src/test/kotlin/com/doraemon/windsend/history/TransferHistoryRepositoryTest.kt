@@ -185,10 +185,12 @@ class TransferHistoryRepositoryTest {
             val clearedUnpinned = repo.clearHistory(includePinned = false)
             assertEquals(2, clearedUnpinned)
             assertEquals(1, repo.queryPage(HistoryQuery()).items.size)
+            assertNotNull(repo.getEntryById(pinnedId))
 
             val clearedAll = repo.clearHistory(includePinned = true)
             assertEquals(1, clearedAll)
             assertEquals(0, repo.queryPage(HistoryQuery()).items.size)
+            assertEquals(null, repo.getEntryById(pinnedId))
             assertEquals(0, spillDir.listFiles()?.size ?: 0)
         } finally {
             scope.cancel()

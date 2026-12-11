@@ -28,9 +28,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,33 +42,25 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import com.doraemon.windsend.R
-import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryDateGrouper
 import com.doraemon.windsend.history.HistoryDirectionFilter
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryPeerOption
-import com.doraemon.windsend.history.HistoryQuery
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.history.HistoryTabFilter
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
-import com.doraemon.windsend.platform.FileActionLauncher
-import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.ui.home.ActionFeedback
-import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +70,7 @@ fun HistoryScreen(
     devices: List<DeviceProfile>,
     nextDiagnosticOpId: () -> String,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    onRecordLoadFailure: (err: Throwable) -> Unit,
     onCopyText: (String) -> Unit,
     onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
@@ -94,21 +89,25 @@ fun HistoryScreen(
     val devicesById = remember(devices) { devices.associateBy { it.id } }
     val changeVersion by repository.changeVersion.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(HistoryTabFilter.ALL) }
-    var directionFilter by remember { mutableStateOf(HistoryDirectionFilter.ALL) }
-    var peerFilterId by remember { mutableStateOf<String?>(null) }
-    var searchActive by remember { mutableStateOf(false) }
-    var rawSearchQuery by remember { mutableStateOf("") }
-    var debouncedSearchQuery by remember { mutableStateOf("") }
+    // Persist active filters across configuration changes and Diagnostics round-trips.
+    var selectedTab by rememberSaveable { mutableStateOf(HistoryTabFilter.ALL) }
+    var directionFilter by rememberSaveable { mutableStateOf(HistoryDirectionFilter.ALL) }
+    var peerFilterId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var rawSearchQuery by rememberSaveable { mutableStateOf("") }
+    var debouncedSearchQuery by rememberSaveable { mutableStateOf("") }
+    var pinnedExpanded by rememberSaveable { mutableStateOf(true) }
 
     var entries by remember { mutableStateOf<List<TransferHistoryEntry>>(emptyList()) }
     var distinctPeers by remember { mutableStateOf<List<HistoryPeerOption>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var isInitialLoading by remember { mutableStateOf(true) }
+    var initialLoadCompleted by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
-    var pinnedExpanded by remember { mutableStateOf(true) }
     var manualRefreshTick by remember { mutableIntStateOf(0) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
     var showCleanupDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
@@ -116,6 +115,64 @@ fun HistoryScreen(
     var previewImageItem by remember { mutableStateOf<HistoryFileItem?>(null) }
     var deletingEntry by remember { mutableStateOf<TransferHistoryEntry?>(null) }
     var resendingEntry by remember { mutableStateOf<TransferHistoryEntry?>(null) }
+
+    var modalFeedbackSeq by remember { mutableLongStateOf(0L) }
+    var detailModalFeedback by remember { mutableStateOf<InlineModalFeedback?>(null) }
+    var previewModalFeedback by remember { mutableStateOf<InlineModalFeedback?>(null) }
+
+    val currentFilter = HistoryFilterState(
+        tab = selectedTab,
+        direction = directionFilter,
+        peerDeviceId = peerFilterId,
+        searchQuery = debouncedSearchQuery,
+    )
+    var lastFilter by remember { mutableStateOf(currentFilter) }
+    var lastManualRefreshTick by remember { mutableIntStateOf(0) }
+
+    fun postToastMessage(message: String, isError: Boolean = false) {
+        onPostFeedback(ActionFeedback(id = 0L, message = message, isError = isError))
+    }
+
+    fun postDetailFeedback(message: String, isError: Boolean = false) {
+        modalFeedbackSeq += 1L
+        detailModalFeedback = InlineModalFeedback(id = modalFeedbackSeq, message = message, isError = isError)
+    }
+
+    fun postPreviewFeedback(message: String, isError: Boolean = false) {
+        modalFeedbackSeq += 1L
+        previewModalFeedback = InlineModalFeedback(id = modalFeedbackSeq, message = message, isError = isError)
+    }
+
+    val actions = HistoryActionCoordinator(
+        context = context,
+        resources = resources,
+        scope = scope,
+        repository = repository,
+        settings = settings,
+        nextDiagnosticOpId = nextDiagnosticOpId,
+        onRecordActionFailure = onRecordActionFailure,
+        onCopyText = onCopyText,
+        onCopyImage = onCopyImage,
+        onSendTextToDevice = onSendTextToDevice,
+        onUploadFilesToDevice = onUploadFilesToDevice,
+        onPostFeedback = onPostFeedback,
+        onOpenImagePreview = { imageItem ->
+            previewModalFeedback = null
+            previewImageItem = imageItem
+        },
+        onOpenEntryDetail = { target ->
+            detailModalFeedback = null
+            detailEntry = target
+        },
+    )
+
+    fun handleRequestResend(entry: TransferHistoryEntry) {
+        if (devices.isEmpty()) {
+            postToastMessage(resources.getString(R.string.history_resend_no_devices), isError = true)
+            return
+        }
+        resendingEntry = entry
+    }
 
     BackHandler(enabled = searchActive) {
         searchActive = false
@@ -138,41 +195,53 @@ fun HistoryScreen(
         }
     }
 
-    fun currentQuery(offset: Int): HistoryQuery = HistoryQuery(
-        tab = selectedTab,
-        direction = directionFilter,
-        peerDeviceId = peerFilterId,
-        searchQuery = debouncedSearchQuery,
-        limit = HistoryQuery.DEFAULT_PAGE_SIZE,
-        offset = offset,
-    )
-
-    var lastFilterKey by remember {
-        mutableStateOf(listOf<Any?>(selectedTab, directionFilter, peerFilterId, debouncedSearchQuery))
-    }
-
-    LaunchedEffect(selectedTab, directionFilter, peerFilterId, debouncedSearchQuery, changeVersion, manualRefreshTick) {
-        val currentFilterKey = listOf<Any?>(selectedTab, directionFilter, peerFilterId, debouncedSearchQuery)
-        val filterChanged = currentFilterKey != lastFilterKey
-        lastFilterKey = currentFilterKey
-        val showPullSpinner = manualRefreshTick > 0 && !isInitialLoading && !filterChanged
-        if (showPullSpinner) isRefreshing = true
-        val fetchLimit = if (filterChanged) {
-            HistoryQuery.DEFAULT_PAGE_SIZE
-        } else {
-            entries.size.coerceAtLeast(HistoryQuery.DEFAULT_PAGE_SIZE)
+    LaunchedEffect(currentFilter, changeVersion, manualRefreshTick, retryTick) {
+        val trigger = HistoryReloadPlanner.classifyTrigger(
+            isInitialLoad = !initialLoadCompleted,
+            previousFilter = lastFilter,
+            currentFilter = currentFilter,
+            previousManualRefreshTick = lastManualRefreshTick,
+            currentManualRefreshTick = manualRefreshTick,
+        )
+        lastManualRefreshTick = manualRefreshTick
+        if (HistoryReloadPlanner.shouldShowPullSpinner(trigger)) {
+            isRefreshing = true
         }
+        val fetchLimit = HistoryReloadPlanner.computeFetchLimit(trigger, entries.size)
         try {
-            val page = repository.queryPage(currentQuery(offset = 0).copy(limit = fetchLimit))
             val peers = repository.getDistinctPeers()
+            distinctPeers = peers
+            val reconciledPeerId = HistoryReloadPlanner.reconcilePeerFilter(currentFilter.peerDeviceId, peers)
+            val effectiveFilter = if (reconciledPeerId != currentFilter.peerDeviceId) {
+                peerFilterId = reconciledPeerId
+                currentFilter.copy(peerDeviceId = reconciledPeerId)
+            } else {
+                currentFilter
+            }
+            lastFilter = effectiveFilter
+
+            val page = repository.queryPage(effectiveFilter.toQuery(offset = 0, limit = fetchLimit))
             entries = page.items
             hasMore = page.hasMore
-            distinctPeers = peers
-            if (filterChanged && listState.firstVisibleItemIndex > 0) {
+            loadFailed = false
+            initialLoadCompleted = true
+            if (trigger == HistoryLoadTrigger.FILTER_CHANGE && listState.firstVisibleItemIndex > 0) {
                 listState.scrollToItem(0)
             }
             detailEntry?.let { open ->
-                detailEntry = page.items.firstOrNull { it.id == open.id } ?: detailEntry
+                val updated = page.items.firstOrNull { it.id == open.id }
+                    ?: repository.getEntryById(open.id)
+                if (updated == null) detailModalFeedback = null
+                detailEntry = updated
+            }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            onRecordLoadFailure(err)
+            if (entries.isEmpty()) {
+                loadFailed = true
+            } else {
+                postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
             }
         } finally {
             isInitialLoading = false
@@ -194,160 +263,18 @@ fun HistoryScreen(
         if (!shouldLoadMore || !hasMore || isLoadingMore || isInitialLoading) return@LaunchedEffect
         isLoadingMore = true
         try {
-            val nextPage = repository.queryPage(currentQuery(offset = entries.size))
+            val nextPage = repository.queryPage(currentFilter.toQuery(offset = entries.size))
             val existingIds = entries.mapTo(HashSet(entries.size)) { it.id }
             val appended = nextPage.items.filterNot { it.id in existingIds }
             entries = entries + appended
             hasMore = nextPage.hasMore
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            onRecordLoadFailure(err)
+            postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
         } finally {
             isLoadingMore = false
-        }
-    }
-
-    fun postToastMessage(message: String, isError: Boolean = false, opId: String? = null) {
-        onPostFeedback(ActionFeedback(id = 0L, message = message, isError = isError, diagnosticOpId = opId))
-    }
-
-    fun openFileItem(item: HistoryFileItem) {
-        if (item.isDirectory) return
-        if (item.isImage) {
-            previewImageItem = item
-            return
-        }
-        scope.launch {
-            val uriString = item.locationUri
-            if (!HistoryThumbnailLoader.isUriReadable(context, uriString) || uriString == null) {
-                postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                return@launch
-            }
-            val mime = item.mimeType ?: FileActionLauncher.mimeTypeForFileName(item.name)
-            if (!FileActionLauncher.openFile(context, uriString.toUri(), mime)) {
-                postToastMessage(resources.getString(R.string.feedback_open_failed), isError = true)
-            }
-        }
-    }
-
-    fun handlePrimaryAction(entry: TransferHistoryEntry) {
-        when (entry.contentType) {
-            HistoryContentType.TEXT -> scope.launch {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    postToastMessage(resources.getString(R.string.history_text_unavailable), isError = true)
-                } else {
-                    onCopyText(text)
-                    postToastMessage(resources.getString(R.string.history_copied_text))
-                }
-            }
-
-            HistoryContentType.IMAGE -> {
-                val imageItem = entry.filesPayload.firstItem
-                if (imageItem != null && imageItem.hasUsableUri) {
-                    previewImageItem = imageItem
-                } else {
-                    postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                }
-            }
-
-            HistoryContentType.FILE -> {
-                val fileItem = entry.filesPayload.firstItem
-                if (fileItem != null) {
-                    openFileItem(fileItem)
-                } else {
-                    postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                }
-            }
-
-            HistoryContentType.BATCH -> {
-                val isImages = entry.filesPayload.imagesOnly
-                val customTree = if (isImages) settings.imageSaveTreeUri else settings.fileSaveTreeUri
-                if (!FileActionLauncher.openSavedDirectory(context, customTree, isImages)) {
-                    postToastMessage(resources.getString(R.string.feedback_open_failed), isError = true)
-                }
-            }
-        }
-    }
-
-    fun handleShare(entry: TransferHistoryEntry) {
-        val chooserTitle = resources.getString(R.string.feedback_share_chooser)
-        if (entry.contentType == HistoryContentType.TEXT) {
-            scope.launch {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    postToastMessage(resources.getString(R.string.history_text_unavailable), isError = true)
-                } else if (!FileActionLauncher.shareText(context, text, chooserTitle)) {
-                    postToastMessage(resources.getString(R.string.feedback_share_failed), isError = true)
-                }
-            }
-            return
-        }
-        scope.launch {
-            val accessible = entry.filesPayload.items.filter { item ->
-                !item.isDirectory && HistoryThumbnailLoader.isUriReadable(context, item.locationUri)
-            }
-            if (accessible.isEmpty()) {
-                postToastMessage(resources.getString(R.string.history_share_no_files), isError = true)
-                return@launch
-            }
-            val uris = accessible.mapNotNull { it.locationUri?.toUri() }
-            val mime = when {
-                accessible.size == 1 -> accessible.first().mimeType
-                    ?: FileActionLauncher.mimeTypeForFileName(accessible.first().name)
-                accessible.all { it.isImage } -> "image/*"
-                else -> "*/*"
-            }
-            if (!FileActionLauncher.shareFiles(context, uris, mime, chooserTitle)) {
-                postToastMessage(resources.getString(R.string.feedback_share_failed), isError = true)
-            }
-        }
-    }
-
-    fun handleRequestResend(entry: TransferHistoryEntry) {
-        if (devices.isEmpty()) {
-            postToastMessage(resources.getString(R.string.history_resend_no_devices), isError = true)
-            return
-        }
-        resendingEntry = entry
-    }
-
-    fun executeResend(entry: TransferHistoryEntry, targetDevice: DeviceProfile) {
-        if (entry.contentType == HistoryContentType.TEXT) {
-            val opId = nextDiagnosticOpId()
-            scope.launch(DiagnosticOperationContext(opId)) {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    postToastMessage(resources.getString(R.string.history_text_unavailable), isError = true)
-                    return@launch
-                }
-                try {
-                    onSendTextToDevice(targetDevice.id, text)
-                    postToastMessage(resources.getString(R.string.history_resend_sent, targetDevice.name))
-                } catch (err: CancellationException) {
-                    throw err
-                } catch (err: Throwable) {
-                    if (err !is ProtocolException) {
-                        onRecordActionFailure(targetDevice.id, opId, err)
-                    }
-                    onPostFeedback(HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId))
-                }
-            }
-            return
-        }
-        scope.launch {
-            val accessible = entry.filesPayload.items.filter { item ->
-                !item.isDirectory && HistoryThumbnailLoader.isUriReadable(context, item.locationUri)
-            }
-            if (accessible.isEmpty()) {
-                postToastMessage(resources.getString(R.string.history_resend_files_unavailable), isError = true)
-                return@launch
-            }
-            val uris = accessible.mapNotNull { it.locationUri?.toUri() }
-            val access = if (accessible.all { it.uriAccess == HistoryUriAccess.PERSISTENT }) {
-                HistoryUriAccess.PERSISTENT
-            } else {
-                HistoryUriAccess.TEMPORARY
-            }
-            onUploadFilesToDevice(targetDevice.id, uris, access)
-            postToastMessage(resources.getString(R.string.history_resend_upload_started, targetDevice.name))
         }
     }
 
@@ -355,10 +282,6 @@ fun HistoryScreen(
     val unpinnedSections = remember(entries) {
         HistoryDateGrouper.group(entries.filterNot { it.isPinned })
     }
-    val hasActiveFilter = selectedTab != HistoryTabFilter.ALL ||
-        directionFilter != HistoryDirectionFilter.ALL ||
-        peerFilterId != null ||
-        debouncedSearchQuery.isNotEmpty()
 
     Scaffold(
         topBar = {
@@ -422,8 +345,20 @@ fun HistoryScreen(
                     CircularProgressIndicator()
                 }
 
+                loadFailed && entries.isEmpty() -> HistoryErrorCanvas(
+                    onRetry = {
+                        loadFailed = false
+                        isInitialLoading = true
+                        initialLoadCompleted = false
+                        retryTick++
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = innerPadding.calculateBottomPadding()),
+                )
+
                 entries.isEmpty() -> HistoryEmptyCanvas(
-                    filtered = hasActiveFilter,
+                    filtered = currentFilter.hasActiveFilter,
                     onResetFilters = {
                         selectedTab = HistoryTabFilter.ALL
                         directionFilter = HistoryDirectionFilter.ALL
@@ -459,22 +394,30 @@ fun HistoryScreen(
                                     count = pinnedEntries.size,
                                     expanded = pinnedExpanded,
                                     onToggle = { pinnedExpanded = !pinnedExpanded },
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
                             if (pinnedExpanded) {
-                                items(items = pinnedEntries, key = { "pinned_${it.id}" }) { entry ->
+                                // Share a single key namespace across pinned and unpinned sections
+                                // so Compose animates cards smoothly across sections on pin/unpin.
+                                items(items = pinnedEntries, key = { "entry_${it.id}" }) { entry ->
                                     CenteredHistoryItem(
                                         entry = entry,
                                         peerDisplayName = entry.resolvePeerDisplayName(devicesById),
-                                        onPrimaryAction = ::handlePrimaryAction,
-                                        onOpenDetail = { detailEntry = it },
-                                        onOpenFileItem = ::openFileItem,
-                                        onShare = ::handleShare,
+                                        onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
+                                        onOpenDetail = {
+                                            detailModalFeedback = null
+                                            detailEntry = it
+                                        },
+                                        onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
+                                        onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
+                                        onShare = { actions.shareEntry(it, ::postToastMessage) },
                                         onResend = ::handleRequestResend,
                                         onTogglePin = { item ->
                                             scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                         },
                                         onRequestDelete = { deletingEntry = it },
+                                        modifier = Modifier.animateItem(),
                                     )
                                 }
                             }
@@ -482,21 +425,29 @@ fun HistoryScreen(
 
                         unpinnedSections.forEach { section ->
                             item(key = "date_${section.bucket}") {
-                                DateSectionHeader(title = formatHistoryDateBucket(resources, section.bucket))
+                                DateSectionHeader(
+                                    title = formatHistoryDateBucket(resources, section.bucket),
+                                    modifier = Modifier.animateItem(),
+                                )
                             }
-                            items(items = section.items, key = { "item_${it.id}" }) { entry ->
+                            items(items = section.items, key = { "entry_${it.id}" }) { entry ->
                                 CenteredHistoryItem(
                                     entry = entry,
                                     peerDisplayName = entry.resolvePeerDisplayName(devicesById),
-                                    onPrimaryAction = ::handlePrimaryAction,
-                                    onOpenDetail = { detailEntry = it },
-                                    onOpenFileItem = ::openFileItem,
-                                    onShare = ::handleShare,
+                                    onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
+                                    onOpenDetail = {
+                                        detailModalFeedback = null
+                                        detailEntry = it
+                                    },
+                                    onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
+                                    onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
+                                    onShare = { actions.shareEntry(it, ::postToastMessage) },
                                     onResend = ::handleRequestResend,
                                     onTogglePin = { item ->
                                         scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                     },
                                     onRequestDelete = { deletingEntry = it },
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
                         }
@@ -534,71 +485,43 @@ fun HistoryScreen(
         HistoryDetailSheet(
             entry = entry,
             peerDisplayName = entry.resolvePeerDisplayName(devicesById),
+            inlineFeedback = detailModalFeedback,
+            onDismissInlineFeedback = { detailModalFeedback = null },
             onLoadFullText = repository::loadFullText,
             onPrimaryAction = { target ->
-                handlePrimaryAction(target)
-                if (target.contentType == HistoryContentType.TEXT) detailEntry = null
+                if (target.contentType == HistoryContentType.TEXT) {
+                    detailModalFeedback = null
+                    detailEntry = null
+                    actions.performPrimaryAction(target, ::postToastMessage)
+                } else {
+                    actions.performPrimaryAction(target, ::postDetailFeedback)
+                }
             },
-            onOpenFileItem = ::openFileItem,
-            onShare = ::handleShare,
+            onOpenFileItem = { item -> actions.openFileItem(item, ::postDetailFeedback) },
+            onShare = { target -> actions.shareEntry(target, ::postDetailFeedback) },
             onResend = ::handleRequestResend,
             onTogglePin = { target -> scope.launch { repository.setPinned(target.id, !target.isPinned) } },
             onDelete = { target -> deletingEntry = target },
             onOpenDiagnostics = onOpenDiagnostics,
-            onDismiss = { detailEntry = null },
+            onDismiss = {
+                detailModalFeedback = null
+                detailEntry = null
+            },
         )
     }
 
     previewImageItem?.let { imageFile ->
         HistoryImagePreviewDialog(
             file = imageFile,
-            onCopyImage = {
-                scope.launch {
-                    val uriString = imageFile.locationUri
-                    if (!HistoryThumbnailLoader.isUriReadable(context, uriString) || uriString == null) {
-                        postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                        return@launch
-                    }
-                    val mime = imageFile.mimeType ?: FileActionLauncher.mimeTypeForFileName(imageFile.name)
-                    val copied = withContext(Dispatchers.IO) {
-                        onCopyImage(uriString.toUri(), imageFile.name, mime)
-                    }
-                    postToastMessage(
-                        message = resources.getString(
-                            if (copied) R.string.history_copied_image else R.string.history_copy_image_failed,
-                        ),
-                        isError = !copied,
-                    )
-                }
+            inlineFeedback = previewModalFeedback,
+            onDismissInlineFeedback = { previewModalFeedback = null },
+            onCopyImage = { actions.copyPreviewImage(imageFile, ::postPreviewFeedback) },
+            onShare = { actions.sharePreviewImage(imageFile, ::postPreviewFeedback) },
+            onOpenExternally = { actions.openExternalFile(imageFile, ::postPreviewFeedback) },
+            onDismiss = {
+                previewModalFeedback = null
+                previewImageItem = null
             },
-            onShare = {
-                scope.launch {
-                    val uriString = imageFile.locationUri
-                    if (!HistoryThumbnailLoader.isUriReadable(context, uriString) || uriString == null) {
-                        postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                        return@launch
-                    }
-                    val mime = imageFile.mimeType ?: FileActionLauncher.mimeTypeForFileName(imageFile.name)
-                    val chooserTitle = resources.getString(R.string.feedback_share_chooser)
-                    if (!FileActionLauncher.shareFiles(context, listOf(uriString.toUri()), mime, chooserTitle)) {
-                        postToastMessage(resources.getString(R.string.feedback_share_failed), isError = true)
-                    }
-                }
-            },
-            onOpenExternally = {
-                scope.launch {
-                    val uriString = imageFile.locationUri
-                    if (!HistoryThumbnailLoader.isUriReadable(context, uriString) || uriString == null) {
-                        postToastMessage(resources.getString(R.string.history_file_unavailable), isError = true)
-                        return@launch
-                    }
-                    val mime = imageFile.mimeType ?: FileActionLauncher.mimeTypeForFileName(imageFile.name)
-                    if (!FileActionLauncher.openFile(context, uriString.toUri(), mime)) {
-                        postToastMessage(resources.getString(R.string.feedback_open_failed), isError = true)
-                    }
-                }
-            },
-            onDismiss = { previewImageItem = null },
         )
     }
 
@@ -606,7 +529,10 @@ fun HistoryScreen(
         HistoryDeleteConfirmDialog(
             onConfirm = {
                 deletingEntry = null
-                if (detailEntry?.id == target.id) detailEntry = null
+                if (detailEntry?.id == target.id) {
+                    detailModalFeedback = null
+                    detailEntry = null
+                }
                 scope.launch { repository.deleteEntry(target.id) }
             },
             onDismiss = { deletingEntry = null },
@@ -625,7 +551,7 @@ fun HistoryScreen(
             contentSummary = summary,
             onSelectDevice = { chosen ->
                 resendingEntry = null
-                executeResend(target, chosen)
+                actions.resendToDevice(target, chosen, ::postToastMessage)
             },
             onDismiss = { resendingEntry = null },
         )
@@ -683,18 +609,21 @@ private fun CenteredHistoryItem(
     peerDisplayName: String,
     onPrimaryAction: (TransferHistoryEntry) -> Unit,
     onOpenDetail: (TransferHistoryEntry) -> Unit,
+    onOpenSavedFolder: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
     onShare: (TransferHistoryEntry) -> Unit,
     onResend: (TransferHistoryEntry) -> Unit,
     onTogglePin: (TransferHistoryEntry) -> Unit,
     onRequestDelete: (TransferHistoryEntry) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         HistoryItemCard(
             entry = entry,
             peerDisplayName = peerDisplayName,
             onPrimaryAction = onPrimaryAction,
             onOpenDetail = onOpenDetail,
+            onOpenSavedFolder = onOpenSavedFolder,
             onOpenFileItem = onOpenFileItem,
             onShare = onShare,
             onResend = onResend,

@@ -1,0 +1,183 @@
+package com.doraemon.windsend.ui.history
+
+import com.doraemon.windsend.history.HistoryContentType
+import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryDirectionFilter
+import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryFilesPayload
+import com.doraemon.windsend.history.HistoryPeerOption
+import com.doraemon.windsend.history.HistoryQuery
+import com.doraemon.windsend.history.HistoryTabFilter
+import com.doraemon.windsend.history.TransferHistoryEntry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryUiPolicyTest {
+    @Test
+    fun reloadPlannerTriggersPullSpinnerStrictlyOnManualRefreshIncrement() {
+        val defaultFilter = HistoryFilterState()
+        val textFilter = defaultFilter.copy(tab = HistoryTabFilter.TEXT)
+
+        val initial = HistoryReloadPlanner.classifyTrigger(
+            isInitialLoad = true,
+            previousFilter = defaultFilter,
+            currentFilter = defaultFilter,
+            previousManualRefreshTick = 0,
+            currentManualRefreshTick = 0,
+        )
+        assertEquals(HistoryLoadTrigger.INITIAL, initial)
+        assertFalse(HistoryReloadPlanner.shouldShowPullSpinner(initial))
+
+        // First pull-to-refresh shows spinner and resets page fetch depth to default page size.
+        val firstPull = HistoryReloadPlanner.classifyTrigger(
+            isInitialLoad = false,
+            previousFilter = defaultFilter,
+            currentFilter = defaultFilter,
+            previousManualRefreshTick = 0,
+            currentManualRefreshTick = 1,
+        )
+        assertEquals(HistoryLoadTrigger.MANUAL_REFRESH, firstPull)
+        assertTrue(HistoryReloadPlanner.shouldShowPullSpinner(firstPull))
+        assertEquals(HistoryQuery.DEFAULT_PAGE_SIZE, HistoryReloadPlanner.computeFetchLimit(firstPull, loadedEntryCount = 90))
+
+        // Subsequent pin/delete/background insert with unchanged manualRefreshTick (= 1) must NOT flash spinner.
+        val repoUpdateAfterPull = HistoryReloadPlanner.classifyTrigger(
+            isInitialLoad = false,
+            previousFilter = defaultFilter,
+            currentFilter = defaultFilter,
+            previousManualRefreshTick = 1,
+            currentManualRefreshTick = 1,
+        )
+        assertEquals(HistoryLoadTrigger.REPOSITORY_CHANGE, repoUpdateAfterPull)
+        assertFalse(HistoryReloadPlanner.shouldShowPullSpinner(repoUpdateAfterPull))
+        assertEquals(90, HistoryReloadPlanner.computeFetchLimit(repoUpdateAfterPull, loadedEntryCount = 90))
+
+        // Filter change after a prior manual refresh resets fetch limit and must NOT flash spinner.
+        val filterSwitch = HistoryReloadPlanner.classifyTrigger(
+            isInitialLoad = false,
+            previousFilter = defaultFilter,
+            currentFilter = textFilter,
+            previousManualRefreshTick = 1,
+            currentManualRefreshTick = 1,
+        )
+        assertEquals(HistoryLoadTrigger.FILTER_CHANGE, filterSwitch)
+        assertFalse(HistoryReloadPlanner.shouldShowPullSpinner(filterSwitch))
+        assertEquals(HistoryQuery.DEFAULT_PAGE_SIZE, HistoryReloadPlanner.computeFetchLimit(filterSwitch, loadedEntryCount = 90))
+    }
+
+    @Test
+    fun reconcilePeerFilterDropsDeletedPeersAndKeepsActiveOnes() {
+        val peers = listOf(
+            HistoryPeerOption(deviceId = "dev-a", snapshotName = "MacBook"),
+            HistoryPeerOption(deviceId = "dev-b", snapshotName = "Windows"),
+        )
+        assertNull(HistoryReloadPlanner.reconcilePeerFilter(null, peers))
+        assertEquals("dev-b", HistoryReloadPlanner.reconcilePeerFilter("dev-b", peers))
+        assertNull(HistoryReloadPlanner.reconcilePeerFilter("dev-deleted", peers))
+        assertNull(HistoryReloadPlanner.reconcilePeerFilter("dev-a", emptyList()))
+    }
+
+    @Test
+    fun actionPolicyDifferentiatesIncomingAndOutgoingBatchesWithoutDuplicateResend() {
+        val filePayload = HistoryFilesPayload(
+            items = listOf(
+                HistoryFileItem(name = "a.pdf", sizeBytes = 100L),
+                HistoryFileItem(name = "b.pdf", sizeBytes = 200L),
+            ),
+            totalBytes = 300L,
+        )
+        val dirOnlyPayload = HistoryFilesPayload(
+            items = listOf(HistoryFileItem(name = "EmptyDir", isDirectory = true)),
+            totalBytes = 0L,
+        )
+
+        val incomingBatch = sampleEntry(
+            contentType = HistoryContentType.BATCH,
+            direction = HistoryDirection.INCOMING,
+            payload = filePayload,
+        )
+        val incomingPlan = HistoryActionPolicy.detailActionPlan(incomingBatch)
+        assertEquals(HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER, incomingPlan.primaryAction)
+        assertTrue(incomingPlan.showSeparateResendButton)
+        assertTrue(incomingPlan.supportsShare)
+        assertTrue(HistoryActionPolicy.supportsOpenSavedFolder(incomingBatch))
+
+        val outgoingBatch = sampleEntry(
+            contentType = HistoryContentType.BATCH,
+            direction = HistoryDirection.OUTGOING,
+            payload = filePayload,
+        )
+        val outgoingPlan = HistoryActionPolicy.detailActionPlan(outgoingBatch)
+        assertEquals(HistoryDetailPrimaryAction.RESEND_TO_DEVICE, outgoingPlan.primaryAction)
+        assertFalse("Outgoing batch must not duplicate resend button", outgoingPlan.showSeparateResendButton)
+        assertTrue(outgoingPlan.supportsShare)
+        assertFalse(HistoryActionPolicy.supportsOpenSavedFolder(outgoingBatch))
+
+        val emptyDirBatch = sampleEntry(
+            contentType = HistoryContentType.BATCH,
+            direction = HistoryDirection.OUTGOING,
+            payload = dirOnlyPayload,
+        )
+        assertFalse(HistoryActionPolicy.detailActionPlan(emptyDirBatch).supportsShare)
+        assertFalse(HistoryActionPolicy.supportsSystemShare(emptyDirBatch))
+
+        val textPlan = HistoryActionPolicy.detailActionPlan(
+            sampleEntry(contentType = HistoryContentType.TEXT, direction = HistoryDirection.OUTGOING),
+        )
+        assertEquals(HistoryDetailPrimaryAction.COPY_TEXT, textPlan.primaryAction)
+        assertTrue(textPlan.showSeparateResendButton)
+        assertTrue(textPlan.supportsShare)
+    }
+
+    @Test
+    fun thumbnailCacheKeySeparatesListAndDetailResolutionBuckets() {
+        val uri = "content://media/external/images/42"
+        val listKey = HistoryThumbnailLoader.cacheKey(uri, HistoryThumbnailLoader.DEFAULT_THUMB_PX)
+        val detailKey = HistoryThumbnailLoader.cacheKey(uri, HistoryThumbnailLoader.DETAIL_PREVIEW_PX)
+        assertNotEquals(listKey, detailKey)
+    }
+
+    @Test
+    fun filterStateReportsActiveStatusAndBuildsQuery() {
+        val base = HistoryFilterState()
+        assertFalse(base.hasActiveFilter)
+
+        val filtered = base.copy(
+            tab = HistoryTabFilter.FILES,
+            direction = HistoryDirectionFilter.OUTGOING,
+            peerDeviceId = "dev-1",
+            searchQuery = "report",
+        )
+        assertTrue(filtered.hasActiveFilter)
+        val query = filtered.toQuery(offset = 30, limit = 60)
+        assertEquals(HistoryTabFilter.FILES, query.tab)
+        assertEquals(HistoryDirectionFilter.OUTGOING, query.direction)
+        assertEquals("dev-1", query.peerDeviceId)
+        assertEquals("report", query.searchQuery)
+        assertEquals(30, query.offset)
+        assertEquals(60, query.limit)
+    }
+
+    private fun sampleEntry(
+        contentType: HistoryContentType,
+        direction: HistoryDirection,
+        payload: HistoryFilesPayload = HistoryFilesPayload.EMPTY,
+    ): TransferHistoryEntry {
+        return TransferHistoryEntry(
+            id = 1L,
+            createdAtEpochMs = 1_700_000_000_000L,
+            direction = direction,
+            contentType = contentType,
+            peerDeviceId = "dev-1",
+            peerDeviceName = "Desktop",
+            dataSizeBytes = payload.totalBytes,
+            isPinned = false,
+            textPreview = if (contentType == HistoryContentType.TEXT) "hello" else null,
+            filesPayload = payload,
+        )
+    }
+}

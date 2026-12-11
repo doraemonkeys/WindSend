@@ -23,7 +23,8 @@ import kotlinx.coroutines.withContext
  */
 internal object HistoryThumbnailLoader {
     private const val CACHE_MAX_KIB: Int = 4 * 1024
-    private const val DEFAULT_THUMB_PX: Int = 192
+    internal const val DEFAULT_THUMB_PX: Int = 192
+    internal const val DETAIL_PREVIEW_PX: Int = 640
     private const val DEFAULT_PREVIEW_MAX_EDGE_PX: Int = 2048
 
     private val thumbnailCache = object : LruCache<String, Bitmap>(CACHE_MAX_KIB) {
@@ -32,8 +33,25 @@ internal object HistoryThumbnailLoader {
         }
     }
 
-    fun getCachedThumbnail(uriString: String): ImageBitmap? {
-        return thumbnailCache.get(uriString)?.asImageBitmap()
+    internal fun cacheKey(uriString: String, targetPx: Int): String = "$uriString@$targetPx"
+
+    fun getCachedThumbnail(
+        uriString: String,
+        targetPx: Int = DEFAULT_THUMB_PX,
+    ): ImageBitmap? {
+        return thumbnailCache.get(cacheKey(uriString, targetPx))?.asImageBitmap()
+    }
+
+    /**
+     * Returns an exact-size cached bitmap when available, falling back to a lower-res list
+     * thumbnail so detail views render an immediate frame while decoding higher resolution.
+     */
+    fun getBestCachedThumbnail(
+        uriString: String,
+        targetPx: Int,
+    ): ImageBitmap? {
+        return getCachedThumbnail(uriString, targetPx)
+            ?: if (targetPx != DEFAULT_THUMB_PX) getCachedThumbnail(uriString, DEFAULT_THUMB_PX) else null
     }
 
     suspend fun loadThumbnail(
@@ -41,11 +59,12 @@ internal object HistoryThumbnailLoader {
         uriString: String,
         targetPx: Int = DEFAULT_THUMB_PX,
     ): ImageBitmap? {
-        thumbnailCache.get(uriString)?.let { return it.asImageBitmap() }
+        val key = cacheKey(uriString, targetPx)
+        thumbnailCache.get(key)?.let { return it.asImageBitmap() }
         val decoded = withContext(Dispatchers.IO) {
             decodeThumbnailBitmap(context, uriString, targetPx)
         } ?: return null
-        thumbnailCache.put(uriString, decoded)
+        thumbnailCache.put(key, decoded)
         return decoded.asImageBitmap()
     }
 

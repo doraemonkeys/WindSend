@@ -263,6 +263,11 @@ class SqliteTransferHistoryStore(
     }
 
     override fun deleteExpired(cutoffEpochMs: Long): HistoryDeletionBatch = withWritableDatabase { db ->
+        // Probe indexed rows before opening a write transaction so no-op piggybacked auto-cleanups
+        // perform zero disk writes on high-frequency hot paths.
+        if (!hasExpiredUnpinnedRows(db, cutoffEpochMs)) {
+            return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
+        }
         db.beginTransaction()
         try {
             val where = "$COL_IS_PINNED = 0 AND $COL_CREATED_AT_MS < ?"
@@ -278,6 +283,10 @@ class SqliteTransferHistoryStore(
 
     override fun deleteExcess(maxUnpinnedCount: Int): HistoryDeletionBatch = withWritableDatabase { db ->
         val safeLimit = maxUnpinnedCount.coerceAtLeast(0)
+        // Skip write transaction entirely when unpinned count is already within retention limits.
+        if (queryUnpinnedCount(db) <= safeLimit) {
+            return@withWritableDatabase HistoryDeletionBatch(0, emptyList())
+        }
         db.beginTransaction()
         try {
             val currentCount = queryUnpinnedCount(db)
@@ -353,6 +362,13 @@ class SqliteTransferHistoryStore(
         pinnedIds.forEachIndexed { idx, rowId ->
             val values = ContentValues().apply { put(COL_PIN_ORDER, (idx + 1).toDouble()) }
             db.update(TABLE_HISTORY, values, "$COL_ID = ?", arrayOf(rowId.toString()))
+        }
+    }
+
+    private fun hasExpiredUnpinnedRows(db: SQLiteDatabase, cutoffEpochMs: Long): Boolean {
+        val sql = "SELECT 1 FROM $TABLE_HISTORY WHERE $COL_IS_PINNED = 0 AND $COL_CREATED_AT_MS < ? LIMIT 1"
+        return db.rawQuery(sql, arrayOf(cutoffEpochMs.toString())).use { cursor ->
+            cursor.moveToFirst()
         }
     }
 

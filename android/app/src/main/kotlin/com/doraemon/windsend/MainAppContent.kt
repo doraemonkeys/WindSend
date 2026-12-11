@@ -270,6 +270,9 @@ internal fun MainAppContent(
                         onRecordActionFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
                         },
+                        onRecordLoadFailure = { err ->
+                            recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = null, err = err)
+                        },
                         onCopyText = { text ->
                             graph.clipboardBridge.writeText("WindSend", text)
                         },
@@ -438,16 +441,16 @@ internal fun MainAppContent(
 private fun recordUiFailure(
     graph: AppGraph,
     event: String,
-    deviceId: String,
-    opId: String,
+    deviceId: String?,
+    opId: String?,
     err: Throwable,
 ) {
     graph.diagnostics.record(
         level = DiagnosticLevel.ERROR,
         stage = DiagnosticStage.UI,
         event = event,
-        opId = opId,
-        deviceId = deviceId,
+        opId = opId?.takeIf { it.isNotBlank() },
+        deviceId = deviceId?.takeIf { it.isNotBlank() },
         errorKind = UserErrorMessageMapper.classifyErrorKind(err),
         fields = mapOf(
             "errorType" to err::class.java.simpleName,

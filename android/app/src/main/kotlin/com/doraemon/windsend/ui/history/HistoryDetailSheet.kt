@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -72,6 +73,8 @@ import java.text.NumberFormat
 internal fun HistoryDetailSheet(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
+    inlineFeedback: InlineModalFeedback?,
+    onDismissInlineFeedback: () -> Unit,
     onLoadFullText: suspend (TransferHistoryEntry) -> String?,
     onPrimaryAction: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
@@ -82,7 +85,11 @@ internal fun HistoryDetailSheet(
     onOpenDiagnostics: ((String) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
+    val resources = LocalResources.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val actionPlan = remember(entry.contentType, entry.direction, entry.filesPayload.totalFileCount) {
+        HistoryActionPolicy.detailActionPlan(entry)
+    }
     var fullText by remember(entry.id) { mutableStateOf(entry.inlineText ?: entry.textPreview) }
     var loadingText by remember(entry.id) {
         mutableStateOf(entry.contentType == HistoryContentType.TEXT && !entry.previewContainsFullText && entry.inlineText == null)
@@ -152,7 +159,7 @@ internal fun HistoryDetailSheet(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = formatHistoryFullTimestamp(entry.createdAtEpochMs),
+                            text = formatHistoryFullTimestamp(resources, entry.createdAtEpochMs),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -269,24 +276,39 @@ internal fun HistoryDetailSheet(
                     }
                 }
 
+                InlineModalFeedbackBanner(
+                    feedback = inlineFeedback,
+                    onDismiss = onDismissInlineFeedback,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val primaryLabelRes = when (entry.contentType) {
-                        HistoryContentType.TEXT -> R.string.history_action_copy
-                        HistoryContentType.IMAGE -> R.string.history_action_preview
-                        HistoryContentType.FILE -> R.string.history_action_open
-                        HistoryContentType.BATCH -> R.string.history_action_open_folder
+                    val primaryLabelRes = when (actionPlan.primaryAction) {
+                        HistoryDetailPrimaryAction.COPY_TEXT -> R.string.history_action_copy
+                        HistoryDetailPrimaryAction.PREVIEW_IMAGE -> R.string.history_action_preview
+                        HistoryDetailPrimaryAction.OPEN_FILE -> R.string.history_action_open
+                        HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER -> R.string.history_action_open_folder
+                        HistoryDetailPrimaryAction.RESEND_TO_DEVICE -> R.string.history_action_resend
                     }
-                    val primaryIconRes = when (entry.contentType) {
-                        HistoryContentType.TEXT -> R.drawable.ic_content_copy
-                        HistoryContentType.IMAGE -> R.drawable.ic_image
-                        HistoryContentType.FILE -> R.drawable.ic_open_in_new
-                        HistoryContentType.BATCH -> R.drawable.ic_folder
+                    val primaryIconRes = when (actionPlan.primaryAction) {
+                        HistoryDetailPrimaryAction.COPY_TEXT -> R.drawable.ic_content_copy
+                        HistoryDetailPrimaryAction.PREVIEW_IMAGE -> R.drawable.ic_image
+                        HistoryDetailPrimaryAction.OPEN_FILE -> R.drawable.ic_open_in_new
+                        HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER -> R.drawable.ic_folder
+                        HistoryDetailPrimaryAction.RESEND_TO_DEVICE -> R.drawable.ic_send
                     }
                     Button(
-                        onClick = { onPrimaryAction(entry) },
+                        onClick = {
+                            if (actionPlan.primaryAction == HistoryDetailPrimaryAction.RESEND_TO_DEVICE) {
+                                onDismiss()
+                                onResend(entry)
+                            } else {
+                                onPrimaryAction(entry)
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
@@ -297,39 +319,47 @@ internal fun HistoryDetailSheet(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(primaryLabelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(
-                        onClick = { onShare(entry) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (actionPlan.supportsShare) {
+                        OutlinedButton(
+                            onClick = { onShare(entry) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = if (actionPlan.showSeparateResendButton) {
+                        Arrangement.spacedBy(10.dp)
+                    } else {
+                        Arrangement.End
+                    },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onResend(entry)
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_send),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (actionPlan.showSeparateResendButton) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onResend(entry)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_send),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     TextButton(
                         onClick = {
@@ -428,11 +458,23 @@ private fun DetailImageBody(
 ) {
     val context = LocalContext.current
     val uriString = file?.takeIf { it.hasUsableUri }?.locationUri
-    var previewBitmap by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
+    var previewBitmap by remember(uriString) {
+        mutableStateOf<ImageBitmap?>(
+            uriString?.let {
+                HistoryThumbnailLoader.getBestCachedThumbnail(it, HistoryThumbnailLoader.DETAIL_PREVIEW_PX)
+            },
+        )
+    }
 
     LaunchedEffect(uriString) {
         if (uriString != null) {
-            previewBitmap = HistoryThumbnailLoader.loadThumbnail(context, uriString, targetPx = 640)
+            HistoryThumbnailLoader.loadThumbnail(
+                context = context,
+                uriString = uriString,
+                targetPx = HistoryThumbnailLoader.DETAIL_PREVIEW_PX,
+            )?.let { loaded ->
+                previewBitmap = loaded
+            }
         }
     }
 

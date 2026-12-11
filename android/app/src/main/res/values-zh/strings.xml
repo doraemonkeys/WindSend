@@ -8,6 +8,7 @@
     <string name="common_delete">删除</string>
     <string name="common_send">发送</string>
     <string name="common_clear">清空</string>
+    <string name="common_retry">重试</string>
 
     <!-- Home -->
     <string name="home_title">风传</string>
@@ -295,6 +296,9 @@
     <string name="history_empty_body">复制或推送文本、收发图片与文件后会自动记录在此处。</string>
     <string name="history_filtered_empty_title">未找到匹配记录</string>
     <string name="history_filtered_empty_body">尝试更换关键词或重置当前筛选条件。</string>
+    <string name="history_load_failed_title">无法加载传输历史</string>
+    <string name="history_load_failed_body">请检查存储状态后重试。</string>
+    <string name="history_load_failed_toast">刷新传输历史失败</string>
     <string name="history_end_of_list">已显示全部记录</string>
     <string name="history_action_copy">复制</string>
     <string name="history_action_open">打开</string>

@@ -304,16 +304,6 @@ fun HomeScreen(
                             onDismissRequest = { showOverflowMenu = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_menu_history)) },
-                                leadingIcon = {
-                                    Icon(painterResource(R.drawable.ic_history), contentDescription = null)
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenHistory()
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.home_menu_settings)) },
                                 leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                                 onClick = {
@@ -333,6 +323,16 @@ fun HomeScreen(
                                     },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.home_menu_history)) },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_history), contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenHistory()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.home_menu_about)) },
                                 leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },

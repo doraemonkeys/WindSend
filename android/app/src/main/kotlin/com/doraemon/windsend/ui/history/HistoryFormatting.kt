@@ -86,17 +86,23 @@ internal fun formatRetentionCount(resources: Resources, count: Int): String {
     }
 }
 
-internal fun formatHistoryTime(epochMs: Long): String {
-    return TIME_HM_FORMATTER.format(Instant.ofEpochMilli(epochMs))
+internal fun formatHistoryTime(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    return TIME_HM_FORMATTER.withZone(zoneId).format(Instant.ofEpochMilli(epochMs))
 }
 
-internal fun formatHistoryFullTimestamp(epochMs: Long): String {
-    return FULL_TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(epochMs))
+internal fun formatHistoryFullTimestamp(
+    resources: Resources,
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    val locale = resources.configuration.locales[0] ?: Locale.getDefault()
+    return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.MEDIUM)
+        .withLocale(locale)
+        .withZone(zoneId)
+        .format(Instant.ofEpochMilli(epochMs))
 }
 
-private val TIME_HM_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
-
-private val FULL_TIMESTAMP_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.MEDIUM)
-        .withZone(ZoneId.systemDefault())
+private val TIME_HM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

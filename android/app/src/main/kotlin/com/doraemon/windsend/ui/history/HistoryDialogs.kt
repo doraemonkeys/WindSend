@@ -1,5 +1,8 @@
 package com.doraemon.windsend.ui.history
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,8 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,8 +66,58 @@ import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.protocol.device.DeviceProfile
 
 @Composable
+internal fun InlineModalFeedbackBanner(
+    feedback: InlineModalFeedback?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LaunchedEffect(feedback?.id) {
+        if (feedback != null) {
+            delay(MODAL_FEEDBACK_DURATION_MS)
+            onDismiss()
+        }
+    }
+    AnimatedVisibility(
+        visible = feedback != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier,
+    ) {
+        feedback?.let { current ->
+            val containerColor = if (current.isError) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.inverseSurface
+            }
+            val contentColor = if (current.isError) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.inverseOnSurface
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = containerColor,
+                contentColor = contentColor,
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
+            ) {
+                Text(
+                    text = current.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun HistoryImagePreviewDialog(
     file: HistoryFileItem,
+    inlineFeedback: InlineModalFeedback?,
+    onDismissInlineFeedback: () -> Unit,
     onCopyImage: () -> Unit,
     onShare: () -> Unit,
     onOpenExternally: () -> Unit,
@@ -87,12 +142,15 @@ internal fun HistoryImagePreviewDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f)),
+                .background(Color.Black),
         ) {
             Box(
                 modifier = Modifier
@@ -182,28 +240,41 @@ internal fun HistoryImagePreviewDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onCopyImage) {
+                val actionsAvailable = !loading && bitmap != null
+                val actionTint = Color.White.copy(alpha = if (actionsAvailable) 1f else 0.35f)
+                IconButton(onClick = onCopyImage, enabled = actionsAvailable) {
                     Icon(
                         painter = painterResource(R.drawable.ic_content_copy),
                         contentDescription = stringResource(R.string.history_action_copy),
-                        tint = Color.White,
+                        tint = actionTint,
                     )
                 }
-                IconButton(onClick = onShare) {
+                IconButton(onClick = onShare, enabled = actionsAvailable) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
                         contentDescription = stringResource(R.string.history_action_share),
-                        tint = Color.White,
+                        tint = actionTint,
                     )
                 }
-                IconButton(onClick = onOpenExternally) {
+                IconButton(onClick = onOpenExternally, enabled = actionsAvailable) {
                     Icon(
                         painter = painterResource(R.drawable.ic_open_in_new),
                         contentDescription = stringResource(R.string.history_action_open),
-                        tint = Color.White,
+                        tint = actionTint,
                     )
                 }
             }
+
+            // Render below the top bar inside the dialog window so fullscreen preview never hides
+            // confirmations behind its overlay or collides with Android 13+ bottom clipboard popups.
+            InlineModalFeedbackBanner(
+                feedback = inlineFeedback,
+                onDismiss = onDismissInlineFeedback,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 68.dp, start = 16.dp, end = 16.dp),
+            )
         }
     }
 }
@@ -386,3 +457,5 @@ internal fun HistoryClearConfirmDialog(
         },
     )
 }
+
+private const val MODAL_FEEDBACK_DURATION_MS: Long = 2_400L

@@ -8,6 +8,7 @@
     <string name="common_delete">Delete</string>
     <string name="common_send">Send</string>
     <string name="common_clear">Clear</string>
+    <string name="common_retry">Retry</string>
 
     <!-- Home -->
     <string name="home_title">WindSend</string>
@@ -305,6 +306,9 @@
     <string name="history_empty_body">Copied text, received images, and file transfers will appear here automatically.</string>
     <string name="history_filtered_empty_title">No matching records</string>
     <string name="history_filtered_empty_body">Try another keyword or reset active filters.</string>
+    <string name="history_load_failed_title">Could not load transfer history</string>
+    <string name="history_load_failed_body">Check storage availability and try again.</string>
+    <string name="history_load_failed_toast">Failed to refresh transfer history</string>
     <string name="history_end_of_list">All records shown</string>
     <string name="history_action_copy">Copy</string>
     <string name="history_action_open">Open</string>

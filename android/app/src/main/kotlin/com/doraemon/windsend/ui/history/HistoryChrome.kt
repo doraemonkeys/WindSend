@@ -27,7 +27,9 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -323,13 +325,14 @@ internal fun PinnedSectionHeader(
     count: Int,
     expanded: Boolean,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 180),
         label = "pinnedSectionChevron",
     )
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Row(
             modifier = Modifier
                 .centeredMaxContentWidth()
@@ -364,8 +367,11 @@ internal fun PinnedSectionHeader(
 }
 
 @Composable
-internal fun DateSectionHeader(title: String) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+internal fun DateSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
@@ -417,6 +423,42 @@ internal fun HistoryEmptyCanvas(
 }
 
 @Composable
+internal fun HistoryErrorCanvas(
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_history),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+            modifier = Modifier.size(56.dp),
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.history_load_failed_title),
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.history_load_failed_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(onClick = onRetry) {
+            Text(stringResource(R.string.common_retry))
+        }
+    }
+}
+
+@Composable
 internal fun HistoryThumbnailBox(
     file: HistoryFileItem?,
     modifier: Modifier = Modifier,
@@ -424,12 +466,18 @@ internal fun HistoryThumbnailBox(
     val context = LocalContext.current
     val uriString = file?.takeIf { it.hasUsableUri }?.locationUri
     var bitmap by remember(uriString) {
-        mutableStateOf<ImageBitmap?>(uriString?.let(HistoryThumbnailLoader::getCachedThumbnail))
+        mutableStateOf<ImageBitmap?>(
+            uriString?.let { HistoryThumbnailLoader.getCachedThumbnail(it, HistoryThumbnailLoader.DEFAULT_THUMB_PX) },
+        )
     }
 
     LaunchedEffect(uriString) {
         if (uriString != null && bitmap == null) {
-            bitmap = HistoryThumbnailLoader.loadThumbnail(context, uriString)
+            bitmap = HistoryThumbnailLoader.loadThumbnail(
+                context = context,
+                uriString = uriString,
+                targetPx = HistoryThumbnailLoader.DEFAULT_THUMB_PX,
+            )
         }
     }
 
@@ -508,6 +556,7 @@ internal fun CardTrailingControls(
     onShowMenuChanged: (Boolean) -> Unit,
     onOpenDetail: () -> Unit,
     onPrimaryAction: () -> Unit,
+    onOpenSavedFolder: (() -> Unit)? = null,
     onShare: () -> Unit,
     onResend: () -> Unit,
     onTogglePin: () -> Unit,
@@ -516,7 +565,7 @@ internal fun CardTrailingControls(
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(
             onClick = onTogglePin,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(40.dp),
         ) {
             Icon(
                 painter = painterResource(
@@ -536,7 +585,7 @@ internal fun CardTrailingControls(
         Box {
             IconButton(
                 onClick = { onShowMenuChanged(true) },
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.MoreVert,
@@ -579,14 +628,26 @@ internal fun CardTrailingControls(
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.history_action_share)) },
-                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                    onClick = {
-                        onShowMenuChanged(false)
-                        onShare()
-                    },
-                )
+                if (HistoryActionPolicy.supportsOpenSavedFolder(entry) && onOpenSavedFolder != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_action_open_folder)) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null) },
+                        onClick = {
+                            onShowMenuChanged(false)
+                            onOpenSavedFolder()
+                        },
+                    )
+                }
+                if (HistoryActionPolicy.supportsSystemShare(entry)) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_action_share)) },
+                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                        onClick = {
+                            onShowMenuChanged(false)
+                            onShare()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.history_action_resend)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },

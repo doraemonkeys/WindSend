@@ -207,6 +207,10 @@ class TransferHistoryRepository(
         store.getDistinctPeers()
     }
 
+    suspend fun getEntryById(id: Long): TransferHistoryEntry? = withContext(ioDispatcher) {
+        store.getById(id)
+    }
+
     suspend fun loadFullText(entry: TransferHistoryEntry): String? {
         if (entry.contentType != HistoryContentType.TEXT) return null
         entry.inlineText?.let { return it }
