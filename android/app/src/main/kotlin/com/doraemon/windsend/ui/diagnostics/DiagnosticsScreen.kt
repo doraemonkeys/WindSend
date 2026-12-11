@@ -80,9 +80,33 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class DiagnosticLogSource {
+internal enum class DiagnosticLogSource {
     CURRENT_SESSION,
     DISK_HISTORY,
+}
+
+/**
+ * Selects the initial diagnostics source for a deep-linked [initialQuery]:
+ * stays on the zero-I/O in-memory buffer when the current process still holds matching events, and
+ * automatically falls back to rotated disk JSONL history when a failure notification is tapped
+ * after process death.
+ */
+internal fun resolveInitialDiagnosticSource(
+    initialQuery: String,
+    currentSessionEvents: List<DiagnosticEvent>,
+): DiagnosticLogSource {
+    if (initialQuery.isBlank()) return DiagnosticLogSource.CURRENT_SESSION
+    val hasInMemoryMatch = DiagnosticRecorder.filterEvents(
+        events = currentSessionEvents,
+        minLevel = DiagnosticLevel.TRACE,
+        stage = null,
+        query = initialQuery,
+    ).isNotEmpty()
+    return if (hasInMemoryMatch) {
+        DiagnosticLogSource.CURRENT_SESSION
+    } else {
+        DiagnosticLogSource.DISK_HISTORY
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +115,7 @@ fun DiagnosticsScreen(
     recorder: DiagnosticRecorder,
     startupMetrics: StartupMetrics,
     initialQuery: String = "",
+    deepLinkToken: Long = 0L,
     onBack: () -> Unit,
     onCopyEvent: (String) -> Unit,
     onExportBundle: suspend () -> Result<Unit>,
@@ -101,17 +126,28 @@ fun DiagnosticsScreen(
     val scope = rememberCoroutineScope()
 
     var refreshTick by remember { mutableIntStateOf(0) }
-    var sourceMode by remember { mutableStateOf(DiagnosticLogSource.CURRENT_SESSION) }
+    var sourceMode by remember {
+        mutableStateOf(
+            resolveInitialDiagnosticSource(
+                initialQuery = initialQuery,
+                currentSessionEvents = recorder.recentEvents(),
+            ),
+        )
+    }
     var searchQuery by remember { mutableStateOf(initialQuery) }
     var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
     var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialQuery) {
+    LaunchedEffect(initialQuery, deepLinkToken) {
         if (initialQuery.isNotBlank()) {
             searchQuery = initialQuery
             minLevelFilter = DiagnosticLevel.TRACE
             stageFilter = null
+            sourceMode = resolveInitialDiagnosticSource(
+                initialQuery = initialQuery,
+                currentSessionEvents = recorder.recentEvents(),
+            )
             refreshTick++
         }
     }

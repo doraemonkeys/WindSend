@@ -1,12 +1,17 @@
 package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.discovery.DiscoveryException
+import com.doraemon.windsend.ui.diagnostics.DiagnosticLogSource
+import com.doraemon.windsend.ui.diagnostics.resolveInitialDiagnosticSource
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -112,6 +117,48 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(
             DiagnosticErrorKind.UNKNOWN,
             UserErrorMessageMapper.classifyErrorKind(IllegalStateException("boom")),
+        )
+    }
+
+    @Test
+    fun routesFailedNotificationToDiagnosticsWhenOpIdPresentAndFallsBackToMainAppWhenBlank() {
+        assertEquals(
+            FailureNotificationTarget.Diagnostics("op-42"),
+            TransferNotificationManager.resolveFailureNotificationTarget("  op-42  "),
+        )
+        assertEquals(
+            FailureNotificationTarget.MainApp,
+            TransferNotificationManager.resolveFailureNotificationTarget(null),
+        )
+        assertEquals(
+            FailureNotificationTarget.MainApp,
+            TransferNotificationManager.resolveFailureNotificationTarget("   "),
+        )
+    }
+
+    @Test
+    fun selectsCurrentSessionWhenDeepLinkOpIdIsInMemoryAndDiskHistoryAfterProcessDeath() {
+        val inMemory = listOf(
+            DiagnosticEvent(
+                tsEpochMs = 1_000L,
+                level = DiagnosticLevel.ERROR,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer.upload.failed",
+                opId = "op-warm-1",
+            ),
+        )
+
+        assertEquals(
+            DiagnosticLogSource.CURRENT_SESSION,
+            resolveInitialDiagnosticSource(initialQuery = "", currentSessionEvents = emptyList()),
+        )
+        assertEquals(
+            DiagnosticLogSource.CURRENT_SESSION,
+            resolveInitialDiagnosticSource(initialQuery = "op-warm-1", currentSessionEvents = inMemory),
+        )
+        assertEquals(
+            DiagnosticLogSource.DISK_HISTORY,
+            resolveInitialDiagnosticSource(initialQuery = "op-before-death-9", currentSessionEvents = inMemory),
         )
     }
 

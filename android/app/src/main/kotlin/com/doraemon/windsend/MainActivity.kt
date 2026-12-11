@@ -79,9 +79,15 @@ internal fun extractDiagnosticsQuery(intent: Intent?): String? {
     return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
+private data class PendingDiagnosticsDeepLink(
+    val query: String,
+    val token: Long,
+)
+
 class MainActivity : ComponentActivity() {
     private lateinit var appGraph: AppGraph
-    private val pendingDiagnosticsQuery = mutableStateOf<String?>(null)
+    private var diagnosticsDeepLinkSeq: Long = 0L
+    private val pendingDiagnosticsDeepLink = mutableStateOf<PendingDiagnosticsDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -166,11 +172,15 @@ class MainActivity : ComponentActivity() {
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingTransferCompletions by graph.pendingForegroundTransferCompletions.collectAsState()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
-            val deepLinkQuery = pendingDiagnosticsQuery.value
-            LaunchedEffect(deepLinkQuery) {
-                val query = deepLinkQuery ?: return@LaunchedEffect
-                route = AppRoute.Diagnostics(initialQuery = query, returnRoute = AppRoute.Home)
-                pendingDiagnosticsQuery.value = null
+            val deepLink = pendingDiagnosticsDeepLink.value
+            LaunchedEffect(deepLink) {
+                val target = deepLink ?: return@LaunchedEffect
+                route = AppRoute.Diagnostics(
+                    initialQuery = target.query,
+                    returnRoute = AppRoute.Home,
+                    deepLinkToken = target.token,
+                )
+                pendingDiagnosticsDeepLink.value = null
             }
             var feedbackSeq by remember { mutableLongStateOf(0L) }
             var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
@@ -386,6 +396,7 @@ class MainActivity : ComponentActivity() {
                                         recorder = graph.diagnostics,
                                         startupMetrics = startupMetrics,
                                         initialQuery = current.initialQuery,
+                                        deepLinkToken = current.deepLinkToken,
                                         onBack = { route = current.parent() },
                                         onCopyEvent = { text ->
                                             graph.clipboardBridge.writeText("WindSend Diagnostics", text)
@@ -573,7 +584,11 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeDiagnosticsIntent(sourceIntent: Intent?) {
         val query = extractDiagnosticsQuery(sourceIntent) ?: return
-        pendingDiagnosticsQuery.value = query
+        diagnosticsDeepLinkSeq += 1L
+        pendingDiagnosticsDeepLink.value = PendingDiagnosticsDeepLink(
+            query = query,
+            token = diagnosticsDeepLinkSeq,
+        )
         sourceIntent?.removeExtra(EXTRA_DIAGNOSTICS_QUERY)
     }
 

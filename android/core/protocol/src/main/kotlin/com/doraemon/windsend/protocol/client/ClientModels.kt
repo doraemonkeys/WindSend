@@ -29,6 +29,9 @@ data class ClientTimeouts(
         const val DEFAULT_READ_TIMEOUT_MS: Int = 5_000
         // Desktop PNG encoding of 4K screenshots + LAN transfer can exceed 5s; connectMs stays 2s.
         const val DEFAULT_CLIPBOARD_READ_TIMEOUT_MS: Int = 15_000
+        // Fast TCP SYN reachability window for LAN /24 sweeps; generous for ARP + Wi-Fi PSM wakeup.
+        const val DEFAULT_LAN_TCP_PROBE_TIMEOUT_MS: Int = 600
+        // Full TLS + encrypted ping/match budget after TCP reachability is confirmed.
         const val DEFAULT_PROBE_TIMEOUT_MS: Int = 1_500
         const val DEFAULT_MATCH_TIMEOUT_MS: Int = 3_000
         // File chunk ACKs wait for the server to flush multi-megabyte buffers to disk.

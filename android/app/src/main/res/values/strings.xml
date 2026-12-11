@@ -10,6 +10,7 @@
     <string name="common_clear">Clear</string>
 
     <!-- Home -->
+    <string name="home_title">WindSend</string>
     <string name="home_toggle_brightness">Toggle theme brightness</string>
     <string name="home_select_color">Select theme color</string>
     <string name="home_more_options">More options</string>
@@ -32,7 +33,7 @@
     <!-- Device Card & Actions -->
     <string name="device_action_copy">Copy</string>
     <string name="device_action_push">Push</string>
-    <string name="device_action_transfer_file">Transfer File</string>
+    <string name="device_action_transfer_file">Files</string>
     <string name="device_action_quick_text">Quick text input</string>
     <string name="device_action_expand">Expand device actions</string>
     <string name="device_action_collapse">Collapse device actions</string>
@@ -184,8 +185,8 @@
     <string name="pairing_mode_auto">Auto</string>
     <string name="pairing_mode_direct">Direct</string>
     <string name="pairing_mode_manual">Manual</string>
-    <string name="pairing_notice_title">Enable \"Allow to be searched\" on desktop WindSend</string>
-    <string name="pairing_notice_hint">Desktop Quick Pair automatically turns off after one successful match.</string>
+    <string name="pairing_notice_title">Enable \"Quick Pair\" on desktop</string>
+    <string name="pairing_notice_hint">Turn it on in the desktop tray menu; it closes automatically after one match.</string>
     <string name="pairing_start_discovery">Start LAN Discovery</string>
     <string name="pairing_connect_fetch">Connect &amp; Fetch Credentials</string>
     <string name="pairing_scanning">Scanning local network…</string>
@@ -203,8 +204,8 @@
     <string name="pairing_auto_select_ip">Auto-discover IP on LAN changes</string>
     <string name="pairing_err_no_network">No private Wi-Fi/LAN network available.</string>
     <string name="pairing_err_no_device">No pairable WindSend desktop found on LAN.</string>
-    <string name="pairing_err_found_but_disabled">Found a WindSend desktop on LAN, but \"Allow to be searched\" is turned off.</string>
-    <string name="pairing_err_rejected">Desktop rejected pairing. Enable \"Allow to be searched\" and try again.</string>
+    <string name="pairing_err_found_but_disabled">Found a WindSend desktop on LAN, but \"Quick Pair\" is turned off.</string>
+    <string name="pairing_err_rejected">Desktop rejected pairing. Enable \"Quick Pair\" and try again.</string>
     <string name="pairing_err_connection">Could not reach %1$s. Check IP, port, and firewall.</string>
     <string name="pairing_err_protocol">Invalid credentials or certificate from %1$s.</string>
     <string name="pairing_err_name_empty">Device name cannot be empty</string>
@@ -288,7 +289,7 @@
     <string name="err_timeout">Connection timed out. Check network and try again.</string>
     <string name="err_tls_handshake">TLS certificate verification failed. Re-pair or check the trusted CA certificate.</string>
     <string name="err_auth_unauthorized">Authentication failed. Check the secret key and device clock.</string>
-    <string name="err_pairing_rejected">Pairing rejected. Enable \"Allow to be searched\" on desktop.</string>
+    <string name="err_pairing_rejected">Pairing rejected. Enable \"Quick Pair\" in desktop tray menu.</string>
     <string name="err_relay_device_busy">Relay channel is busy. Try again in a moment.</string>
     <string name="err_relay_device_offline">Device is offline on the relay server.</string>
     <string name="err_relay_auth_failed">Invalid relay secret key.</string>

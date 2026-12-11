@@ -12,6 +12,7 @@ internal sealed interface AppRoute {
     data class Diagnostics(
         val initialQuery: String = "",
         val returnRoute: AppRoute = Settings,
+        val deepLinkToken: Long = 0L,
     ) : AppRoute
 
     data object DeviceSort : AppRoute

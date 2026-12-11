@@ -24,6 +24,16 @@ import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
+ * Pure routing target for background transfer failure notifications so deep-link selection stays
+ * unit-testable without Android framework mocks.
+ */
+internal sealed interface FailureNotificationTarget {
+    data class Diagnostics(val opId: String) : FailureNotificationTarget
+
+    data object MainApp : FailureNotificationTarget
+}
+
+/**
  * Builds ongoing foreground progress notifications and background-only completion/failure alerts.
  *
  * Notification channels are created lazily on first real transfer so cold startup pays zero
@@ -278,7 +288,7 @@ object TransferNotificationManager {
                 Triple(
                     context.getString(titleRes, outcome.deviceName),
                     UserErrorMessageMapper.formatTransferFailure(context.resources, outcome),
-                    createOpenMainAppPendingIntent(context, requestCode),
+                    createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
                 )
             }
 
@@ -301,13 +311,43 @@ object TransferNotificationManager {
         }.getOrDefault(false)
     }
 
+    internal fun resolveFailureNotificationTarget(diagnosticOpId: String?): FailureNotificationTarget {
+        val opId = diagnosticOpId?.trim()?.takeIf { it.isNotEmpty() }
+        return if (opId != null) {
+            FailureNotificationTarget.Diagnostics(opId)
+        } else {
+            FailureNotificationTarget.MainApp
+        }
+    }
+
+    private fun createFailureTapPendingIntent(
+        context: Context,
+        requestCode: Int,
+        diagnosticOpId: String?,
+    ): PendingIntent {
+        val intent = when (val target = resolveFailureNotificationTarget(diagnosticOpId)) {
+            is FailureNotificationTarget.Diagnostics -> MainActivity.createDiagnosticsIntent(context, target.opId)
+            FailureNotificationTarget.MainApp -> createOpenMainAppIntent(context)
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun createOpenMainAppIntent(context: Context): Intent {
+        return Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+    }
+
     private fun createOpenMainAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
         return PendingIntent.getActivity(
             context,
             requestCode,
-            Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            },
+            createOpenMainAppIntent(context),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }

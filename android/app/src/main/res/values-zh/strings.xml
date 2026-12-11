@@ -10,6 +10,7 @@
     <string name="common_clear">清空</string>
 
     <!-- Home -->
+    <string name="home_title">风传</string>
     <string name="home_toggle_brightness">切换浅色/深色模式</string>
     <string name="home_select_color">选择主题色</string>
     <string name="home_more_options">更多选项</string>
@@ -32,7 +33,7 @@
     <!-- Device Card & Actions -->
     <string name="device_action_copy">复制</string>
     <string name="device_action_push">推送</string>
-    <string name="device_action_transfer_file">传输文件</string>
+    <string name="device_action_transfer_file">文件</string>
     <string name="device_action_quick_text">快捷输入文本</string>
     <string name="device_action_expand">展开设备操作</string>
     <string name="device_action_collapse">折叠设备操作</string>
@@ -179,8 +180,8 @@
     <string name="pairing_mode_auto">自动发现</string>
     <string name="pairing_mode_direct">指定地址</string>
     <string name="pairing_mode_manual">手动配置</string>
-    <string name="pairing_notice_title">请先在桌面端开启“允许被搜索”</string>
-    <string name="pairing_notice_hint">桌面端快速配对在成功一次后会自动关闭。</string>
+    <string name="pairing_notice_title">请先在桌面端开启“快速配对”</string>
+    <string name="pairing_notice_hint">在电脑托盘菜单中开启，成功配对一次后会自动关闭。</string>
     <string name="pairing_start_discovery">开始局域网发现</string>
     <string name="pairing_connect_fetch">连接并获取凭据</string>
     <string name="pairing_scanning">正在扫描局域网设备…</string>
@@ -198,8 +199,8 @@
     <string name="pairing_auto_select_ip">局域网 IP 变化时自动寻址</string>
     <string name="pairing_err_no_network">当前没有可用的局域网 Wi-Fi/以太网连接。</string>
     <string name="pairing_err_no_device">局域网内未发现可配对的桌面端 WindSend。</string>
-    <string name="pairing_err_found_but_disabled">已发现局域网内的 WindSend，但桌面端未开启“允许被搜索”。</string>
-    <string name="pairing_err_rejected">桌面端拒绝配对，请确认已开启“允许被搜索”后重试。</string>
+    <string name="pairing_err_found_but_disabled">已发现局域网内的 WindSend，但桌面端未开启“快速配对”。</string>
+    <string name="pairing_err_rejected">桌面端拒绝配对，请确认已开启“快速配对”后重试。</string>
     <string name="pairing_err_connection">无法连接到 %1$s，请检查 IP、端口与防火墙。</string>
     <string name="pairing_err_protocol">来自 %1$s 的配对凭据或证书无效。</string>
     <string name="pairing_err_name_empty">设备名称不能为空</string>
@@ -280,7 +281,7 @@
     <string name="err_timeout">连接超时，请检查网络后重试</string>
     <string name="err_tls_handshake">TLS 证书校验失败，请重新配对或检查受信任 CA 证书</string>
     <string name="err_auth_unauthorized">身份认证失败，请检查设备密钥与系统时间</string>
-    <string name="err_pairing_rejected">配对被拒绝，请在桌面端开启“允许被搜索”</string>
+    <string name="err_pairing_rejected">配对被拒绝，请在桌面端托盘菜单中开启“快速配对”</string>
     <string name="err_relay_device_busy">中继通道正忙，请稍后重试</string>
     <string name="err_relay_device_offline">目标设备在中继服务器上离线</string>
     <string name="err_relay_auth_failed">中继密钥无效</string>

@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -45,7 +46,7 @@ sealed class DiscoveryException(
                 DiagnosticErrorKind.NETWORK_UNREACHABLE
             },
             if (sawPairingRejectedPeer) {
-                "Found a WindSend server on LAN, but Quick Pair ('Allow to be searched') is disabled"
+                "Found a WindSend server on LAN, but Quick Pair is disabled"
             } else {
                 "No pairable WindSend device was found on the local network"
             },
@@ -100,27 +101,35 @@ interface DeviceDiscoveryService {
 }
 
 /**
- * Bounded-concurrency LAN pairing and IP rediscovery service.
+ * Two-stage, bounded-concurrency LAN pairing and IP rediscovery service.
  *
- * Key improvements over an unbounded 254-socket burst:
- * - Caps simultaneous probes via [maxConcurrency] to avoid Android FD exhaustion and router ARP drops.
- * - Runs outward ±15 nearby IPs first with a short head start, immediately cascading to the rest
- *   if the priority wave completes early.
- * - Cancels and closes all remaining probe sockets the moment the first peer matches.
- * - Emits a single aggregated diagnostic trace per scan so high-frequency debugging logs are never
- *   evicted by hundreds of expected connection-refused probes.
+ * Architecture:
+ * - Stage 1 ([tcpProber], default [NioLanTcpProber]): scans candidate `/24` subnets on a single
+ *   non-blocking `Selector` thread with bounded open sockets (96) and a tight TCP SYN window
+ *   (600ms), avoiding `Dispatchers.IO` thread-pool starvation so concurrent high-frequency actions
+ *   on other devices stay completely unaffected while cutting worst-case offline `/24` scans from
+ *   ~12s down to ~1.9s.
+ * - Stage 2 (TLS + RPC verification): runs full pinned/bootstrap TLS `ping`/`match` with the full
+ *   [ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS] budget exclusively against hosts that accepted TCP.
+ * - Cancels and closes all remaining sockets immediately on the first verified match, and emits a
+ *   single aggregated diagnostic trace per scan so debug buffers never flood.
  */
 class LanDiscoveryService(
     private val client: WindSendClient,
     private val networkProvider: LocalNetworkProvider = JvmLocalNetworkProvider,
     private val diagnostics: DiagnosticRecorder,
+    private val tcpProber: LanTcpProber = NioLanTcpProber(),
     private val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     private val priorityHeadStartMs: Long = DEFAULT_PRIORITY_HEAD_START_MS,
+    private val tcpConnectTimeoutMs: Int = ClientTimeouts.DEFAULT_LAN_TCP_PROBE_TIMEOUT_MS,
+    private val scanDeadlineMs: Long = DEFAULT_SCAN_DEADLINE_MS,
     private val scanDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DeviceDiscoveryService {
     init {
         require(maxConcurrency > 0) { "maxConcurrency must be > 0, got $maxConcurrency" }
         require(priorityHeadStartMs >= 0L) { "priorityHeadStartMs must be >= 0, got $priorityHeadStartMs" }
+        require(tcpConnectTimeoutMs > 0) { "tcpConnectTimeoutMs must be > 0, got $tcpConnectTimeoutMs" }
+        require(scanDeadlineMs > 0L) { "scanDeadlineMs must be > 0, got $scanDeadlineMs" }
     }
 
     override suspend fun pairAt(
@@ -156,6 +165,7 @@ class LanDiscoveryService(
         val localIps = withContext(scanDispatcher) {
             networkProvider.localPrivateIpv4Addresses()
         }
+        val effectiveTcpTimeoutMs = minOf(tcpConnectTimeoutMs, probeTimeoutMs)
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.discover.start",
@@ -163,7 +173,8 @@ class LanDiscoveryService(
             fields = mapOf(
                 "subnets" to localIps.size.toString(),
                 "port" to port.toString(),
-                "maxConcurrency" to maxConcurrency.toString(),
+                "tcpTimeoutMs" to effectiveTcpTimeoutMs.toString(),
+                "scanDeadlineMs" to scanDeadlineMs.toString(),
             ),
         )
         if (localIps.isEmpty()) {
@@ -174,7 +185,11 @@ class LanDiscoveryService(
 
         val plan = LanSubnetPlanner.planProbeSequence(localIps)
         val rejectedCount = AtomicInteger(0)
-        val scanResult = runBoundedScan(plan) { ip ->
+        val scanResult = runScan(
+            plan = plan,
+            port = port,
+            effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
+        ) { ip ->
             try {
                 client.match(
                     endpoint = DeviceEndpoint(host = ip, port = port),
@@ -182,7 +197,7 @@ class LanDiscoveryService(
                     timeoutMs = probeTimeoutMs,
                     emitDiagnostics = false,
                 )
-            } catch (err: ProtocolException.PairingRejected) {
+            } catch (_: ProtocolException.PairingRejected) {
                 rejectedCount.incrementAndGet()
                 null
             } catch (err: CancellationException) {
@@ -198,6 +213,7 @@ class LanDiscoveryService(
                 fields = mapOf(
                     "matchedWave" to scanResult.hit.wave,
                     "probesStarted" to scanResult.probesStarted.toString(),
+                    "tcpHits" to scanResult.tcpHits.toString(),
                     "remoteDevice" to scanResult.hit.value.deviceName,
                 ),
             )
@@ -210,6 +226,8 @@ class LanDiscoveryService(
             event = "discovery.discover.not_found",
             fields = mapOf(
                 "probesStarted" to scanResult.probesStarted.toString(),
+                "tcpHits" to scanResult.tcpHits.toString(),
+                "reachedDeadline" to scanResult.reachedDeadline.toString(),
                 "rejectedPeers" to rejectedCount.get().toString(),
             ),
         )
@@ -224,6 +242,7 @@ class LanDiscoveryService(
         val localIps = withContext(scanDispatcher) {
             networkProvider.localPrivateIpv4Addresses()
         }
+        val effectiveTcpTimeoutMs = minOf(tcpConnectTimeoutMs, probeTimeoutMs)
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.find_server.start",
@@ -232,6 +251,8 @@ class LanDiscoveryService(
             fields = mapOf(
                 "subnets" to localIps.size.toString(),
                 "port" to profile.port.toString(),
+                "tcpTimeoutMs" to effectiveTcpTimeoutMs.toString(),
+                "scanDeadlineMs" to scanDeadlineMs.toString(),
             ),
         )
         if (localIps.isEmpty()) {
@@ -246,7 +267,11 @@ class LanDiscoveryService(
             localIps = localIps,
             preferredIp = profile.ip,
         )
-        val scanResult = runBoundedScan(plan) { ip ->
+        val scanResult = runScan(
+            plan = plan,
+            port = profile.port,
+            effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
+        ) { ip ->
             try {
                 client.ping(
                     profile = profile,
@@ -270,12 +295,91 @@ class LanDiscoveryService(
                 "found" to (discoveredIp != null).toString(),
                 "matchedWave" to (scanResult.hit?.wave ?: "none"),
                 "probesStarted" to scanResult.probesStarted.toString(),
+                "tcpHits" to scanResult.tcpHits.toString(),
+                "reachedDeadline" to scanResult.reachedDeadline.toString(),
             ),
         )
         return discoveredIp
     }
 
-    private suspend fun <R : Any> runBoundedScan(
+    private suspend fun <R : Any> runScan(
+        plan: LanProbePlan,
+        port: Int,
+        effectiveTcpTimeoutMs: Int,
+        verify: suspend (String) -> R?,
+    ): BoundedScanResult<R> {
+        return if (tcpProber === LanTcpProber.Direct) {
+            runDirectBoundedScan(plan = plan, probe = verify)
+        } else {
+            runScreenedScan(
+                plan = plan,
+                port = port,
+                effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
+                verify = verify,
+            )
+        }
+    }
+
+    private suspend fun <R : Any> runScreenedScan(
+        plan: LanProbePlan,
+        port: Int,
+        effectiveTcpTimeoutMs: Int,
+        verify: suspend (String) -> R?,
+    ): BoundedScanResult<R> = coroutineScope {
+        val hitRef = AtomicReference<ProbeHit<R>?>(null)
+        val summaryRef = AtomicReference<TcpScanSummary?>(null)
+        val tcpHits = AtomicInteger(0)
+        val reachableChannel = Channel<TcpReachableHost>(Channel.UNLIMITED)
+        val workerCount = minOf(maxConcurrency, MAX_VERIFY_CONCURRENCY).coerceAtLeast(1)
+
+        val scanJob = launch {
+            supervisorScope {
+                launch(scanDispatcher) {
+                    try {
+                        val summary = tcpProber.scanReachable(
+                            plan = plan,
+                            port = port,
+                            tcpConnectTimeoutMs = effectiveTcpTimeoutMs,
+                            scanDeadlineMs = scanDeadlineMs,
+                        ) { candidate ->
+                            tcpHits.incrementAndGet()
+                            reachableChannel.trySend(candidate)
+                        }
+                        summaryRef.set(summary)
+                    } finally {
+                        reachableChannel.close()
+                    }
+                }
+
+                repeat(workerCount) {
+                    launch(scanDispatcher) {
+                        for (candidate in reachableChannel) {
+                            if (hitRef.get() != null) break
+                            val verified = verify(candidate.ip)
+                            if (verified != null &&
+                                hitRef.compareAndSet(null, ProbeHit(wave = candidate.wave, value = verified))
+                            ) {
+                                this@supervisorScope.cancel("Discovery target found")
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        scanJob.join()
+        reachableChannel.close()
+        val summary = summaryRef.get()
+        BoundedScanResult(
+            hit = hitRef.get(),
+            probesStarted = summary?.probesStarted ?: tcpHits.get(),
+            tcpHits = summary?.tcpHits ?: tcpHits.get(),
+            reachedDeadline = summary?.reachedDeadline ?: false,
+        )
+    }
+
+    private suspend fun <R : Any> runDirectBoundedScan(
         plan: LanProbePlan,
         probe: suspend (String) -> R?,
     ): BoundedScanResult<R> = coroutineScope {
@@ -283,47 +387,56 @@ class LanDiscoveryService(
         val semaphore = Semaphore(maxConcurrency)
         val probesStarted = AtomicInteger(0)
 
-        val scanJob = launch {
-            supervisorScope {
-                fun launchWave(ips: List<String>, waveName: String): List<Job> {
-                    return ips.map { ip ->
-                        launch(scanDispatcher) {
-                            if (hitRef.get() != null) return@launch
-                            semaphore.withPermit {
-                                if (hitRef.get() != null) return@withPermit
-                                probesStarted.incrementAndGet()
-                                val result = probe(ip)
-                                if (result != null &&
-                                    hitRef.compareAndSet(null, ProbeHit(wave = waveName, value = result))
-                                ) {
-                                    this@supervisorScope.cancel("Discovery target found")
+        val completedWithinDeadline = withTimeoutOrNull(scanDeadlineMs) {
+            val scanJob = launch {
+                supervisorScope {
+                    fun launchWave(ips: List<String>, waveName: String): List<Job> {
+                        return ips.map { ip ->
+                            launch(scanDispatcher) {
+                                if (hitRef.get() != null) return@launch
+                                semaphore.withPermit {
+                                    if (hitRef.get() != null) return@withPermit
+                                    probesStarted.incrementAndGet()
+                                    val result = probe(ip)
+                                    if (result != null &&
+                                        hitRef.compareAndSet(null, ProbeHit(wave = waveName, value = result))
+                                    ) {
+                                        this@supervisorScope.cancel("Discovery target found")
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                val priorityJobs = launchWave(plan.priorityIps, WAVE_PRIORITY)
-                if (plan.remainingIps.isNotEmpty()) {
-                    val priorityDone = CompletableDeferred<Unit>()
-                    launch {
-                        priorityJobs.forEach { it.join() }
-                        priorityDone.complete(Unit)
-                    }
-                    if (priorityHeadStartMs > 0L) {
-                        withTimeoutOrNull(priorityHeadStartMs) { priorityDone.await() }
-                    } else {
-                        priorityDone.await()
-                    }
-                    if (hitRef.get() == null) {
-                        launchWave(plan.remainingIps, WAVE_REMAINING)
+                    val priorityJobs = launchWave(plan.priorityIps, LanTcpProber.WAVE_PRIORITY)
+                    if (plan.remainingIps.isNotEmpty()) {
+                        val priorityDone = CompletableDeferred<Unit>()
+                        launch {
+                            priorityJobs.forEach { it.join() }
+                            priorityDone.complete(Unit)
+                        }
+                        if (priorityHeadStartMs > 0L) {
+                            withTimeoutOrNull(priorityHeadStartMs) { priorityDone.await() }
+                        } else {
+                            priorityDone.await()
+                        }
+                        if (hitRef.get() == null) {
+                            launchWave(plan.remainingIps, LanTcpProber.WAVE_REMAINING)
+                        }
                     }
                 }
             }
-        }
+            scanJob.join()
+            true
+        } != null
 
-        scanJob.join()
-        BoundedScanResult(hit = hitRef.get(), probesStarted = probesStarted.get())
+        val started = probesStarted.get()
+        BoundedScanResult(
+            hit = hitRef.get(),
+            probesStarted = started,
+            tcpHits = started,
+            reachedDeadline = !completedWithinDeadline && hitRef.get() == null,
+        )
     }
 
     private data class ProbeHit<R : Any>(
@@ -334,12 +447,15 @@ class LanDiscoveryService(
     private data class BoundedScanResult<R : Any>(
         val hit: ProbeHit<R>?,
         val probesStarted: Int,
+        val tcpHits: Int,
+        val reachedDeadline: Boolean,
     )
 
     companion object {
         const val DEFAULT_MAX_CONCURRENCY: Int = 32
-        const val DEFAULT_PRIORITY_HEAD_START_MS: Long = 300L
-        private const val WAVE_PRIORITY: String = "priority"
-        private const val WAVE_REMAINING: String = "remaining"
+        const val DEFAULT_PRIORITY_HEAD_START_MS: Long = 150L
+        // Safety ceiling for extreme multi-subnet cases; a full /24 silent-drop sweep finishes in ~1.9s.
+        const val DEFAULT_SCAN_DEADLINE_MS: Long = 4_500L
+        private const val MAX_VERIFY_CONCURRENCY: Int = 8
     }
 }

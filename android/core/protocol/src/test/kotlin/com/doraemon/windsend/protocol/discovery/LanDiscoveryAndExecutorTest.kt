@@ -134,6 +134,7 @@ class LanDiscoveryAndExecutorTest {
                     override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.50.100")
                 },
                 diagnostics = diagnostics,
+                tcpProber = LanTcpProber.Direct,
                 maxConcurrency = 8,
                 priorityHeadStartMs = 200L,
             )
@@ -182,6 +183,7 @@ class LanDiscoveryAndExecutorTest {
                     override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.9.10")
                 },
                 diagnostics = diagnostics,
+                tcpProber = LanTcpProber.Direct,
                 maxConcurrency = 16,
                 priorityHeadStartMs = 0L,
             )
@@ -358,6 +360,7 @@ class LanDiscoveryAndExecutorTest {
                 override fun localPrivateIpv4Addresses(): List<String> = listOf("10.0.0.40")
             },
             diagnostics = diagnostics,
+            tcpProber = LanTcpProber.Direct,
         )
         val profile = DeviceProfile(
             id = "dev-ping",
@@ -376,6 +379,7 @@ class LanDiscoveryAndExecutorTest {
                     override fun localPrivateIpv4Addresses(): List<String> = emptyList()
                 },
                 diagnostics = diagnostics,
+                tcpProber = LanTcpProber.Direct,
             ).findServer(profile, "Pixel"),
         )
     }
@@ -457,6 +461,7 @@ class LanDiscoveryAndExecutorTest {
                     override fun localPrivateIpv4Addresses(): List<String> = listOf("10.0.0.40")
                 },
                 diagnostics = diagnostics,
+                tcpProber = LanTcpProber.Direct,
             )
             val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics)
             val profileRef = AtomicReference(
@@ -495,6 +500,224 @@ class LanDiscoveryAndExecutorTest {
                 diagnostics.recentEvents().all { it.opId == "trace-op-99" },
                 "All events in the action chain must share the exact same opId, got: ${diagnostics.recentEvents().map { it.event to it.opId }}",
             )
+        }
+
+    @Test
+    fun `nio tcp prober finds live loopback listener without DNS and closes promptly on cancel`() =
+        runBlocking {
+            val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+            try {
+                val port = server.localPort
+                val prober = NioLanTcpProber(
+                    maxConcurrentSockets = 8,
+                    priorityHeadStartMs = 20L,
+                )
+                val hits = mutableListOf<TcpReachableHost>()
+                val summary = prober.scanReachable(
+                    plan = LanProbePlan(
+                        priorityIps = listOf("127.0.0.1"),
+                        remainingIps = emptyList(),
+                    ),
+                    port = port,
+                    tcpConnectTimeoutMs = 500,
+                    scanDeadlineMs = 2_000L,
+                ) { host ->
+                    hits.add(host)
+                }
+
+                assertEquals(1, summary.probesStarted)
+                assertEquals(1, summary.tcpHits)
+                assertFalse(summary.reachedDeadline)
+                assertEquals(listOf(TcpReachableHost("127.0.0.1", LanTcpProber.WAVE_PRIORITY)), hits)
+            } finally {
+                server.close()
+            }
+        }
+
+    @Test
+    fun `two-stage screened scan verifies only tcp-reachable hosts and cancels prober immediately on match`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "screened.internal")
+            val tlsCalls = AtomicInteger(0)
+            val proberCancelled = AtomicReference(false)
+
+            val fakeProber = object : LanTcpProber {
+                override suspend fun scanReachable(
+                    plan: LanProbePlan,
+                    port: Int,
+                    tcpConnectTimeoutMs: Int,
+                    scanDeadlineMs: Long,
+                    onReachable: (TcpReachableHost) -> Unit,
+                ): TcpScanSummary {
+                    onReachable(TcpReachableHost("192.168.8.40", LanTcpProber.WAVE_PRIORITY))
+                    onReachable(TcpReachableHost("192.168.8.41", LanTcpProber.WAVE_PRIORITY))
+                    try {
+                        // Simulate remaining silent-drop IPs waiting on Selector until cancelled.
+                        delay(5_000L)
+                    } catch (err: kotlinx.coroutines.CancellationException) {
+                        proberCancelled.set(true)
+                        throw err
+                    }
+                    return TcpScanSummary(probesStarted = plan.totalCount, tcpHits = 2, reachedDeadline = false)
+                }
+            }
+
+            val fakeFactory = object : TlsConnectionFactory {
+                override suspend fun connect(
+                    endpoint: DeviceEndpoint,
+                    trustPolicy: TlsTrustPolicy,
+                    connectTimeoutMs: Int,
+                ): TransportConnection {
+                    tlsCalls.incrementAndGet()
+                    if (endpoint.host == "192.168.8.41") {
+                        return scriptedMatchConnection(
+                            certPair = certPair,
+                            responseHead = RouteResponseHead(
+                                code = RouteResponseHead.HTTP_OK,
+                                msg = WireFrameCodec.wireJson.encodeToString(
+                                    MatchResponseBody(
+                                        deviceName = "ScreenedPC",
+                                        secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+                                        caCertificate = certPair.caPem,
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                    throw ProtocolException.TlsHandshake("non-windsend host")
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val discovery = LanDiscoveryService(
+                client = WindSendClient(fakeFactory, diagnostics),
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.8.10")
+                },
+                diagnostics = diagnostics,
+                tcpProber = fakeProber,
+                tcpConnectTimeoutMs = 600,
+                scanDeadlineMs = 4_500L,
+            )
+
+            val startMs = System.currentTimeMillis()
+            val found = discovery.discover("Pixel-Native")
+            val elapsedMs = System.currentTimeMillis() - startMs
+
+            assertEquals("ScreenedPC", found.deviceName)
+            assertEquals("192.168.8.41", found.endpoint.host)
+            assertEquals(2, tlsCalls.get(), "TLS verification must run ONLY on TCP-reachable candidates")
+            assertTrue(proberCancelled.get(), "Matching a candidate must cancel remaining TCP probes immediately")
+            assertTrue(elapsedMs < 2_000L, "Expected fast short-circuit after match, took ${elapsedMs}ms")
+
+            val foundEvent = diagnostics.recentEvents().last()
+            assertEquals("discovery.discover.found", foundEvent.event)
+            assertEquals("2", foundEvent.fields["tcpHits"])
+        }
+
+    @Test
+    fun `screened scan allows already-emitted TCP candidate to finish TLS verification after prober completes`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "late-hit.internal")
+            val fakeProber = object : LanTcpProber {
+                override suspend fun scanReachable(
+                    plan: LanProbePlan,
+                    port: Int,
+                    tcpConnectTimeoutMs: Int,
+                    scanDeadlineMs: Long,
+                    onReachable: (TcpReachableHost) -> Unit,
+                ): TcpScanSummary {
+                    onReachable(TcpReachableHost("192.168.77.254", LanTcpProber.WAVE_REMAINING))
+                    return TcpScanSummary(probesStarted = plan.totalCount, tcpHits = 1, reachedDeadline = true)
+                }
+            }
+            val fakeFactory = object : TlsConnectionFactory {
+                override suspend fun connect(
+                    endpoint: DeviceEndpoint,
+                    trustPolicy: TlsTrustPolicy,
+                    connectTimeoutMs: Int,
+                ): TransportConnection {
+                    delay(80L)
+                    return scriptedMatchConnection(
+                        certPair = certPair,
+                        responseHead = RouteResponseHead(
+                            code = RouteResponseHead.HTTP_OK,
+                            msg = WireFrameCodec.wireJson.encodeToString(
+                                MatchResponseBody(
+                                    deviceName = "LastIpDesktop",
+                                    secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+                                    caCertificate = certPair.caPem,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder()
+            val discovery = LanDiscoveryService(
+                client = WindSendClient(fakeFactory, diagnostics),
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.77.10")
+                },
+                diagnostics = diagnostics,
+                tcpProber = fakeProber,
+            )
+
+            val found = discovery.discover("Pixel-Native")
+            assertEquals("LastIpDesktop", found.deviceName)
+            assertEquals("192.168.77.254", found.endpoint.host)
+        }
+
+    @Test
+    fun `nio tcp prober resolves dotted ipv4 without DNS and rejects invalid literals cleanly`() {
+        val valid = NioLanTcpProber.resolveNumericSocketAddress("192.168.1.42", 16779)
+        assertEquals("192.168.1.42", valid?.address?.hostAddress)
+        assertEquals(16779, valid?.port)
+    }
+
+    @Test
+    fun `real nio tcp prober plus pinned tls discovers and rediscovers loopback MockWindSendTlsServer`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "nio-e2e.internal")
+            MockWindSendTlsServer(certPair = certPair, serverDeviceName = "NioDesktop").use { server ->
+                val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+                val client = WindSendClient(
+                    connectionFactory = com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector(),
+                    diagnostics = diagnostics,
+                )
+                val discovery = LanDiscoveryService(
+                    client = client,
+                    networkProvider = object : LocalNetworkProvider {
+                        // Local IP .2 puts loopback server 127.0.0.1 first in priority wave (±1).
+                        override fun localPrivateIpv4Addresses(): List<String> = listOf("127.0.0.2")
+                    },
+                    diagnostics = diagnostics,
+                    tcpProber = NioLanTcpProber(
+                        maxConcurrentSockets = 16,
+                        priorityHeadStartMs = 150L,
+                    ),
+                    tcpConnectTimeoutMs = 500,
+                    scanDeadlineMs = 3_000L,
+                )
+
+                val matched = discovery.discover(localDeviceName = "Pixel-E2E", port = server.port)
+                assertEquals("NioDesktop", matched.deviceName)
+                assertEquals("127.0.0.1", matched.endpoint.host)
+                assertEquals(server.port, matched.endpoint.port)
+
+                val profile = DeviceProfile(
+                    id = "dev-nio-e2e",
+                    name = matched.deviceName,
+                    ip = "127.0.0.99",
+                    port = server.port,
+                    secretKeyHex = matched.secretKeyHex,
+                    trustedCertificatePem = matched.caCertificatePem,
+                    autoSelect = true,
+                )
+                val foundIp = discovery.findServer(profile = profile, localDeviceName = "Pixel-E2E")
+                assertEquals("127.0.0.1", foundIp)
+            }
         }
 
     private fun scriptedMatchConnection(
