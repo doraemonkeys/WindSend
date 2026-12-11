@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -276,6 +277,43 @@ class TransferHistoryRepository(
         sweepOrphans: Boolean = true,
     ): HistoryCleanupSummary = withContext(writeDispatcher) {
         runCleanupLocked(policy = policy, sweepOrphans = sweepOrphans, trigger = "manual")
+    }
+
+    /**
+     * Lightweight retention enforcement invoked after the user tightens retention settings.
+     *
+     * Reads [retentionPolicyProvider] on the single-lane [writeDispatcher] so rapid consecutive
+     * edits always apply the latest policy, and skips full orphan directory walks because deleted
+     * rows already clean up their own spill files.
+     */
+    suspend fun runPolicyChangeCleanup(): HistoryCleanupSummary = withContext(writeDispatcher) {
+        val policy = retentionPolicyProvider()
+        if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
+            return@withContext HistoryCleanupSummary()
+        }
+        try {
+            writesSinceAutoCleanup = 0
+            lastAutoCleanupEpochMs = nowEpochMs()
+            runCleanupLocked(
+                policy = policy,
+                sweepOrphans = false,
+                trigger = "policy_change",
+            )
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.STORAGE,
+                event = "history.cleanup.failed",
+                errorKind = DiagnosticErrorKind.IO_SOURCE,
+                fields = mapOf(
+                    "trigger" to "policy_change",
+                    "error" to (err.message ?: err::class.java.simpleName),
+                ),
+            )
+            HistoryCleanupSummary()
+        }
     }
 
     private fun recordTextInternal(

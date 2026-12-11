@@ -9,6 +9,7 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.ui.theme.AppColorSeed
@@ -26,6 +27,7 @@ class AppSettingsStore(
     private val applicationContext: Context,
     private val backgroundScope: CoroutineScope,
     private val diagnostics: DiagnosticRecorder,
+    private val onHistoryRetentionTightened: () -> Unit = {},
 ) {
     private val defaultLocalDeviceName: String = Build.MODEL
         ?.trim()
@@ -176,14 +178,33 @@ class AppSettingsStore(
 
     fun updateHistoryMaxDays(days: Int) {
         val sanitized = days.coerceAtLeast(0)
-        store.mutate(SettingField.HISTORY_MAX_DAYS) { it.copy(historyMaxDays = sanitized) }
+        var previous: AppUiSettings? = null
+        val updated = store.mutate(SettingField.HISTORY_MAX_DAYS) { current ->
+            previous = current
+            current.copy(historyMaxDays = sanitized)
+        }
         persistSettingAsync(KEY_HISTORY_MAX_DAYS, sanitized.toString())
+        notifyIfHistoryRetentionTightened(previous, updated)
     }
 
     fun updateHistoryMaxCount(count: Int) {
         val sanitized = count.coerceAtLeast(0)
-        store.mutate(SettingField.HISTORY_MAX_COUNT) { it.copy(historyMaxCount = sanitized) }
+        var previous: AppUiSettings? = null
+        val updated = store.mutate(SettingField.HISTORY_MAX_COUNT) { current ->
+            previous = current
+            current.copy(historyMaxCount = sanitized)
+        }
         persistSettingAsync(KEY_HISTORY_MAX_COUNT, sanitized.toString())
+        notifyIfHistoryRetentionTightened(previous, updated)
+    }
+
+    private fun notifyIfHistoryRetentionTightened(previous: AppUiSettings?, updated: AppUiSettings) {
+        val prev = previous ?: return
+        val prevPolicy = HistoryRetentionPolicy(prev.historyMaxDays, prev.historyMaxCount)
+        val nextPolicy = HistoryRetentionPolicy(updated.historyMaxDays, updated.historyMaxCount)
+        if (nextPolicy.isStricterThan(prevPolicy)) {
+            onHistoryRetentionTightened()
+        }
     }
 
     fun updateFileSaveTreeUri(treeUri: Uri?) {

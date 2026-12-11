@@ -2,16 +2,24 @@ package com.doraemon.windsend.ui.home
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +59,7 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferPhase
+import kotlinx.coroutines.delay
 
 /**
  * Primary high-frequency interaction surface for a paired desktop peer.
@@ -99,6 +109,22 @@ fun DeviceCard(
         else -> device.displayAuthority
     }
 
+    // Delay the indeterminate busy bar so fast 20-50ms LAN Copy/Push actions never flash or
+    // jitter, and overlay it on the header bottom edge so action rows never shift vertically.
+    var showDelayedBusyBar by remember { mutableStateOf(false) }
+    LaunchedEffect(showBusyIndicator, activeTransfer != null) {
+        if (showBusyIndicator && activeTransfer == null) {
+            delay(BUSY_INDICATOR_DELAY_MS)
+            showDelayedBusyBar = true
+        } else {
+            showDelayedBusyBar = false
+        }
+    }
+    var lastRenderedTransfer by remember { mutableStateOf<ActiveTransferState?>(null) }
+    if (activeTransfer != null) {
+        lastRenderedTransfer = activeTransfer
+    }
+
     // Use ElevatedCard (surfaceContainerLow + subtle elevation) matching Flutter M3 Card tone,
     // instead of filled Card's heavy surfaceContainerHighest gray fill.
     ElevatedCard(
@@ -106,82 +132,112 @@ fun DeviceCard(
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .combinedClickable(
-                        onClick = { onToggleExpanded(!device.unfolded) },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showContextMenu = true
-                        },
-                    )
-                    .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(
-                        if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                    ),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = device.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(
-                    onClick = onQuickText,
-                    enabled = clipboardActionsEnabled,
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = { onToggleExpanded(!device.unfolded) },
+                            onLongClickLabel = stringResource(R.string.home_more_options),
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showContextMenu = true
+                            },
+                        )
+                        .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_edit_note),
-                        contentDescription = stringResource(R.string.device_action_quick_text),
-                        tint = if (clipboardActionsEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                        },
-                    )
-                }
-                val expandArrowRotation by animateFloatAsState(
-                    targetValue = if (device.unfolded) 180f else 0f,
-                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS),
-                    label = "deviceCardExpandArrow",
-                )
-                IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_expand_more),
-                        contentDescription = stringResource(
-                            if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
+                        painter = painterResource(
+                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
                         ),
-                        modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = device.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = onQuickText,
+                        enabled = clipboardActionsEnabled,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_edit_note),
+                            contentDescription = stringResource(R.string.device_action_quick_text),
+                            tint = if (clipboardActionsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            },
+                        )
+                    }
+                    val expandArrowRotation by animateFloatAsState(
+                        targetValue = if (device.unfolded) 180f else 0f,
+                        animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
+                        label = "deviceCardExpandArrow",
+                    )
+                    IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_expand_more),
+                            contentDescription = stringResource(
+                                if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
+                            ),
+                            modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
+                        )
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showDelayedBusyBar && activeTransfer == null,
+                    enter = fadeIn(animationSpec = tween(durationMillis = BUSY_BAR_FADE_MS)),
+                    exit = fadeOut(animationSpec = tween(durationMillis = BUSY_BAR_FADE_MS)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter),
+                ) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            AnimatedVisibility(
+                visible = activeTransfer != null,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = TRANSFER_STRIP_ENTER_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(animationSpec = tween(durationMillis = TRANSFER_STRIP_ENTER_MS)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = TRANSFER_STRIP_EXIT_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(animationSpec = tween(durationMillis = TRANSFER_STRIP_EXIT_MS)),
+            ) {
+                val transfer = activeTransfer ?: lastRenderedTransfer
+                if (transfer != null) {
+                    TransferProgressStrip(
+                        transfer = transfer,
+                        onCancel = onCancelTransfer,
                     )
                 }
             }
 
-            if (activeTransfer != null) {
-                TransferProgressStrip(
-                    transfer = activeTransfer,
-                    onCancel = onCancelTransfer,
-                )
-            } else if (showBusyIndicator) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            AnimatedVisibility(visible = device.unfolded) {
+            AnimatedVisibility(
+                visible = device.unfolded,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS)),
+            ) {
                 val copyLabel = stringResource(R.string.device_action_copy)
                 val pushLabel = stringResource(R.string.device_action_push)
                 val transferFileLabel = stringResource(R.string.device_action_transfer_file)
@@ -222,6 +278,7 @@ fun DeviceCard(
                             labelWidth = alignedLabelWidth,
                             enabled = transferActionsEnabled,
                             onClick = onTransferFile,
+                            onLongClickLabel = stringResource(R.string.device_menu_send_folder),
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onTransferFolder()
@@ -258,6 +315,9 @@ private fun TransferProgressStrip(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = tween(durationMillis = TRANSFER_STRIP_ENTER_MS, easing = FastOutSlowInEasing),
+            )
             .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
     ) {
         Row(
@@ -323,7 +383,7 @@ private fun TransferProgressStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(end = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val sizeProgress = buildString {
@@ -341,6 +401,7 @@ private fun TransferProgressStrip(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 val relayLabel = if (transfer.connectionMode == ConnectionMode.RELAY) {
                     stringResource(R.string.transfer_mode_relay)
@@ -377,18 +438,20 @@ private fun DeviceActionRow(
     labelWidth: Dp,
     enabled: Boolean,
     onClick: () -> Unit,
+    onLongClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = ACTION_ROW_MIN_HEIGHT_DP)
             .combinedClickable(
                 enabled = enabled,
                 onClick = onClick,
+                onLongClickLabel = onLongClickLabel,
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -419,3 +482,8 @@ private fun DeviceActionRow(
 }
 
 private const val EXPAND_CHEVRON_ANIM_MS: Int = 200
+private const val BUSY_INDICATOR_DELAY_MS: Long = 140L
+private const val BUSY_BAR_FADE_MS: Int = 120
+private const val TRANSFER_STRIP_ENTER_MS: Int = 180
+private const val TRANSFER_STRIP_EXIT_MS: Int = 150
+private val ACTION_ROW_MIN_HEIGHT_DP = 52.dp

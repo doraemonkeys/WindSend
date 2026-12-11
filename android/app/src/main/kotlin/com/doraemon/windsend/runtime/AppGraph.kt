@@ -57,7 +57,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,6 +106,7 @@ class AppGraph(
         applicationContext = applicationContext,
         backgroundScope = backgroundScope,
         diagnostics = diagnostics,
+        onHistoryRetentionTightened = ::scheduleHistoryRetentionCleanupAsync,
     )
     val settings: StateFlow<AppUiSettings> = settingsStore.settings
 
@@ -228,7 +228,9 @@ class AppGraph(
             diagnostics = diagnostics,
         )
     }
-    val transferHistory: TransferHistoryRepository by lazy {
+    private val historyDatabaseFile: File
+        get() = applicationContext.getDatabasePath(SqliteTransferHistoryStore.DATABASE_NAME)
+    private val transferHistoryDelegate = lazy {
         TransferHistoryRepository(
             store = SqliteTransferHistoryStore(
                 context = applicationContext,
@@ -248,6 +250,7 @@ class AppGraph(
             diagnostics = diagnostics,
         )
     }
+    val transferHistory: TransferHistoryRepository by transferHistoryDelegate
     private val transferCoordinatorDelegate = lazy {
         TransferCoordinator(
             scope = backgroundScope,
@@ -414,7 +417,7 @@ class AppGraph(
             startupReady.await()
             shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
             uploadResolver.cleanupOrphanedSpoolFiles()
-            cleanupStaleDiagnosticExports()
+            diagnosticExportManager.cleanupStaleExports()
             checkPendingCrashMarker()
             lanPrewarmCoordinator.triggerIfEligible(reason = "first_frame")
         }
@@ -422,6 +425,19 @@ class AppGraph(
 
     fun acknowledgeCrashNotice() {
         _pendingCrashNotice.value = null
+    }
+
+    /**
+     * Enforces newly tightened retention limits off the main thread without creating an empty
+     * SQLite database when the user has never recorded transfer history yet.
+     */
+    private fun scheduleHistoryRetentionCleanupAsync() {
+        backgroundScope.launch {
+            if (!transferHistoryDelegate.isInitialized() && !historyDatabaseFile.isFile) {
+                return@launch
+            }
+            transferHistory.runPolicyChangeCleanup()
+        }
     }
 
     private fun checkPendingCrashMarker() {
@@ -568,79 +584,28 @@ class AppGraph(
         }
     }
 
-    suspend fun exportDiagnosticBundle(): File = withContext(Dispatchers.IO) {
-        val fileName = "$DIAGNOSTICS_EXPORT_PREFIX${System.currentTimeMillis()}$DIAGNOSTICS_EXPORT_SUFFIX"
-        val target = File(exportDir, fileName)
-        val written = diagnostics.writeExportBundle(
-            targetFile = target,
-            metadata = buildDiagnosticExportMetadata(),
-            deviceNamesById = currentDeviceNamesById(),
+    private val diagnosticExportManager: DiagnosticExportManager by lazy {
+        DiagnosticExportManager(
+            exportDir = exportDir,
+            diagnostics = diagnostics,
+            firstFrameMillisProvider = { _startupMetrics.value.firstFrameMillis },
+            deviceNamesByIdProvider = {
+                deviceRepository.currentDevices().associate { it.id to it.name }
+            },
         )
-        pruneExportsAfterWrite(written)
-        written
     }
+
+    suspend fun exportDiagnosticBundle(): File = diagnosticExportManager.exportFullBundle()
 
     suspend fun exportFilteredDiagnosticBundle(
         events: List<DiagnosticEvent>,
         filterSummary: String,
         deviceNamesById: Map<String, String>,
-    ): File = withContext(Dispatchers.IO) {
-        val fileName = "$DIAGNOSTICS_EXPORT_PREFIX${System.currentTimeMillis()}-filtered$DIAGNOSTICS_EXPORT_SUFFIX"
-        val target = File(exportDir, fileName)
-        val written = diagnostics.writeFilteredExportBundle(
-            targetFile = target,
-            events = events,
-            metadata = buildDiagnosticExportMetadata(),
-            filterSummary = filterSummary,
-            deviceNamesById = deviceNamesById,
-        )
-        pruneExportsAfterWrite(written)
-        written
-    }
-
-    private fun buildDiagnosticExportMetadata(): Map<String, String> = mapOf(
-        "applicationId" to BuildConfig.APPLICATION_ID,
-        "versionName" to BuildConfig.VERSION_NAME,
-        "versionCode" to BuildConfig.VERSION_CODE.toString(),
-        "androidSdk" to Build.VERSION.SDK_INT.toString(),
-        "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}",
-        "firstFrameMs" to (_startupMetrics.value.firstFrameMillis?.toString() ?: "pending"),
-        "configuredDevices" to deviceRepository.currentDevices().size.toString(),
+    ): File = diagnosticExportManager.exportFilteredBundle(
+        events = events,
+        filterSummary = filterSummary,
+        deviceNamesById = deviceNamesById,
     )
-
-    private fun currentDeviceNamesById(): Map<String, String> {
-        return deviceRepository.currentDevices().associate { it.id to it.name }
-    }
-
-    private fun pruneExportsAfterWrite(written: File) {
-        val removed = pruneDiagnosticExports(exportDir = exportDir, keepFile = written)
-        if (removed > 0) {
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.STORAGE,
-                event = "diagnostics.export.pruned",
-                fields = mapOf("removedCount" to removed.toString()),
-            )
-        }
-    }
-
-    private fun cleanupStaleDiagnosticExports() {
-        val removed = pruneDiagnosticExports(
-            exportDir = exportDir,
-            keepFile = null,
-            maxRetainedFiles = MAX_EXPORT_BUNDLE_FILES,
-            nowEpochMs = System.currentTimeMillis(),
-            maxAgeMs = DIAGNOSTICS_EXPORT_MAX_AGE_MS,
-        )
-        if (removed > 0) {
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.STORAGE,
-                event = "diagnostics.export.stale_cleaned",
-                fields = mapOf("removedCount" to removed.toString()),
-            )
-        }
-    }
 
     companion object {
         private const val DEVICES_FILE = "devices.json"
@@ -649,48 +614,5 @@ class AppGraph(
         private const val DIAGNOSTICS_EXPORT_DIR = "diagnostics-export"
         private const val TRANSFER_SPOOL_DIR = "transfer-spool"
         private const val HISTORY_PAYLOADS_DIR = "history-payloads"
-        internal const val DIAGNOSTICS_EXPORT_PREFIX = "windsend-diagnostics-"
-        internal const val DIAGNOSTICS_EXPORT_SUFFIX = ".txt"
-        internal const val MAX_EXPORT_BUNDLE_FILES = 3
-        internal const val DIAGNOSTICS_EXPORT_MAX_AGE_MS = 24L * 60L * 60L * 1000L
-
-        /**
-         * Keeps `cacheDir/diagnostics-export/` bounded to [maxRetainedFiles] newest bundles (and
-         * optionally drops bundles older than [maxAgeMs]) while always preserving [keepFile] so an
-         * active share-sheet URI remains readable.
-         */
-        internal fun pruneDiagnosticExports(
-            exportDir: File,
-            keepFile: File?,
-            maxRetainedFiles: Int = MAX_EXPORT_BUNDLE_FILES,
-            nowEpochMs: Long? = null,
-            maxAgeMs: Long? = null,
-        ): Int {
-            val candidates = exportDir.listFiles()?.filter { file ->
-                file.isFile &&
-                    file.name.startsWith(DIAGNOSTICS_EXPORT_PREFIX) &&
-                    file.name.endsWith(DIAGNOSTICS_EXPORT_SUFFIX)
-            } ?: return 0
-
-            val keepPath = keepFile?.absolutePath
-            val ordered = candidates.sortedWith(
-                compareByDescending<File> { it.lastModified() }.thenByDescending { it.name },
-            )
-            var retained = 0
-            var removed = 0
-            for (file in ordered) {
-                val isKeepTarget = keepPath != null && file.absolutePath == keepPath
-                val isExpired = nowEpochMs != null &&
-                    maxAgeMs != null &&
-                    (nowEpochMs - file.lastModified()) > maxAgeMs
-                val keep = isKeepTarget || (!isExpired && retained < maxRetainedFiles)
-                if (keep) {
-                    retained++
-                } else if (runCatching { file.delete() }.getOrDefault(false)) {
-                    removed++
-                }
-            }
-            return removed
-        }
     }
 }

@@ -37,8 +37,20 @@ internal class BackgroundShareTracker(
         scope.launch {
             when (val outcome = handle.awaitOutcome()) {
                 is TransferOutcome.Success -> {
-                    if (!companionText.isNullOrBlank()) {
-                        runCatching { sendCompanionText(deviceId, companionText) }
+                    val hadCompanionText = !companionText.isNullOrBlank()
+                    val delivery = ShareCompanionTextDeliverer.deliver(
+                        deviceId = deviceId,
+                        companionText = companionText,
+                        opId = outcome.diagnosticOpId,
+                        source = ShareCompanionTextDeliverer.SOURCE_BACKGROUND_HANDOFF,
+                        diagnostics = diagnostics,
+                        sendText = sendCompanionText,
+                    )
+                    val companionErrorText = (delivery as? CompanionTextDeliveryResult.Failed)?.let { failed ->
+                        UserErrorMessageMapper.formatThrowable(
+                            resources = applicationContext.resources,
+                            err = failed.error,
+                        )
                     }
                     val current = settingsProvider()
                     val notified = TransferNotificationManager.postCompletionNotification(
@@ -46,23 +58,37 @@ internal class BackgroundShareTracker(
                         outcome = outcome,
                         fileSaveTreeUri = current.fileSaveTreeUri,
                         imageSaveTreeUri = current.imageSaveTreeUri,
+                        companionTextError = companionErrorText,
                     )
                     diagnostics.record(
-                        level = DiagnosticLevel.INFO,
+                        level = if (companionErrorText != null) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
                         stage = DiagnosticStage.SHARE,
                         event = "share.background_handoff.complete",
                         opId = outcome.diagnosticOpId,
                         deviceId = deviceId,
+                        errorKind = (delivery as? CompanionTextDeliveryResult.Failed)?.errorKind,
                         fields = mapOf(
                             "notified" to notified.toString(),
-                            "hadCompanionText" to (!companionText.isNullOrBlank()).toString(),
+                            "hadCompanionText" to hadCompanionText.toString(),
+                            "companionTextDelivered" to (delivery !is CompanionTextDeliveryResult.Failed).toString(),
                         ),
                     )
                     if (!notified) {
-                        showToast(
-                            applicationContext.getString(R.string.share_sent_to, deviceName),
-                            Toast.LENGTH_SHORT,
-                        )
+                        if (companionErrorText != null) {
+                            showToast(
+                                applicationContext.getString(
+                                    R.string.share_companion_text_failed_toast,
+                                    deviceName,
+                                    companionErrorText,
+                                ),
+                                Toast.LENGTH_LONG,
+                            )
+                        } else {
+                            showToast(
+                                applicationContext.getString(R.string.share_sent_to, deviceName),
+                                Toast.LENGTH_SHORT,
+                            )
+                        }
                     }
                 }
 

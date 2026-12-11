@@ -188,6 +188,7 @@ object TransferNotificationManager {
         outcome: TransferOutcome,
         fileSaveTreeUri: String?,
         imageSaveTreeUri: String?,
+        companionTextError: String? = null,
     ): Boolean {
         if (outcome is TransferOutcome.Cancelled) return false
         if (!hasNotificationPermission(context)) return false
@@ -200,24 +201,32 @@ object TransferNotificationManager {
         val (title, body, tapIntent) = when (outcome) {
             is TransferOutcome.Success -> when (val completed = outcome.completed) {
                 is CompletedTransfer.Uploaded -> {
-                    val res = completed.result
-                    val text = if (res.fileCount == 0 && res.emptyDirCount > 0) {
-                        context.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                    if (!companionTextError.isNullOrBlank()) {
+                        Triple(
+                            context.getString(R.string.transfer_result_upload_partial_title, outcome.deviceName),
+                            context.getString(R.string.share_companion_text_failed_body, companionTextError),
+                            createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
+                        )
                     } else {
-                        context.resources.getQuantityString(
-                            R.plurals.transfer_sent_files_summary,
-                            res.fileCount,
-                            res.fileCount,
-                            outcome.deviceName,
-                            TransferFormatting.formatBytes(res.totalBytes),
-                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        val res = completed.result
+                        val text = if (res.fileCount == 0 && res.emptyDirCount > 0) {
+                            context.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                        } else {
+                            context.resources.getQuantityString(
+                                R.plurals.transfer_sent_files_summary,
+                                res.fileCount,
+                                res.fileCount,
+                                outcome.deviceName,
+                                TransferFormatting.formatBytes(res.totalBytes),
+                                TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                            )
+                        }
+                        Triple(
+                            context.getString(R.string.transfer_result_upload_done_title),
+                            text,
+                            createOpenMainAppPendingIntent(context, requestCode),
                         )
                     }
-                    Triple(
-                        context.getString(R.string.transfer_result_upload_done_title),
-                        text,
-                        createOpenMainAppPendingIntent(context, requestCode),
-                    )
                 }
 
                 is CompletedTransfer.Downloaded -> {

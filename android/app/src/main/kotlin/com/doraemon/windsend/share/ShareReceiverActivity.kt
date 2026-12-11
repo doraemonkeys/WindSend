@@ -171,6 +171,7 @@ class ShareReceiverActivity : ComponentActivity() {
                         activeTransfer = currentTransfer,
                         onSelectDevice = ::startSending,
                         onRetry = ::startSending,
+                        onRetryCompanionText = ::retryCompanionText,
                         onSwitchDevice = { devices ->
                             sheetState.value = ShareSheetState.SelectDevice(devices)
                         },
@@ -305,17 +306,28 @@ class ShareReceiverActivity : ComponentActivity() {
                         when (outcome) {
                             is TransferOutcome.Success -> {
                                 val caption = content.companionText
-                                if (!caption.isNullOrBlank()) {
-                                    runCatching {
-                                        withContext(DiagnosticOperationContext(attemptOpId)) {
-                                            graph.deviceOperations.sendTextToDevice(
-                                                deviceId = device.id,
-                                                text = caption,
-                                            )
-                                        }
+                                val delivery = ShareCompanionTextDeliverer.deliver(
+                                    deviceId = device.id,
+                                    companionText = caption,
+                                    opId = outcome.diagnosticOpId ?: attemptOpId,
+                                    source = ShareCompanionTextDeliverer.SOURCE_FOREGROUND,
+                                    diagnostics = graph.diagnostics,
+                                    sendText = graph.deviceOperations::sendTextToDevice,
+                                )
+                                when (delivery) {
+                                    CompanionTextDeliveryResult.Skipped,
+                                    CompanionTextDeliveryResult.Delivered,
+                                    -> completeAndFinish(device)
+
+                                    is CompanionTextDeliveryResult.Failed -> {
+                                        sheetState.value = ShareSheetState.CompanionTextFailed(
+                                            device = device,
+                                            companionText = caption.orEmpty(),
+                                            error = delivery.error,
+                                            diagnosticOpId = outcome.diagnosticOpId ?: attemptOpId,
+                                        )
                                     }
                                 }
-                                completeAndFinish(device)
                             }
 
                             is TransferOutcome.Cancelled -> if (!dismissRequested) finishImmediately()
@@ -356,6 +368,69 @@ class ShareReceiverActivity : ComponentActivity() {
                         diagnosticOpId = attemptOpId,
                     )
                 }
+            } finally {
+                if (!handedOffToBackground) {
+                    activeTransferHandle.value = null
+                    activeSendingDevice = null
+                }
+            }
+        }
+    }
+
+    private fun retryCompanionText(device: DeviceProfile, companionText: String) {
+        if (activeSendJob?.isActive == true) return
+        if (companionText.isBlank()) {
+            completeAndFinish(device)
+            return
+        }
+        handedOffToBackground = false
+        activeTransferHandle.value = null
+        activeSendingDevice = device
+        sheetState.value = ShareSheetState.Sending(device = device, companionTextOnly = true)
+        val attemptIndex = sendAttemptCount++
+        val retryOpId = graph.diagnostics.nextOperationId().also { opId ->
+            graph.diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.SHARE,
+                event = "share.companion_text.retry",
+                opId = opId,
+                deviceId = device.id,
+                fields = mapOf(
+                    "attempt" to (attemptIndex + 1).toString(),
+                    "initialShareOpId" to shareOpId,
+                ),
+            )
+        }
+
+        activeSendJob = lifecycleScope.launch {
+            try {
+                graph.awaitTransferEnvironmentReady(
+                    needsNetworkSnapshot = device.canUseRelay || device.autoSelect,
+                )
+                val delivery = ShareCompanionTextDeliverer.deliver(
+                    deviceId = device.id,
+                    companionText = companionText,
+                    opId = retryOpId,
+                    source = ShareCompanionTextDeliverer.SOURCE_FOREGROUND_RETRY,
+                    diagnostics = graph.diagnostics,
+                    sendText = graph.deviceOperations::sendTextToDevice,
+                )
+                when (delivery) {
+                    CompanionTextDeliveryResult.Skipped,
+                    CompanionTextDeliveryResult.Delivered,
+                    -> completeAndFinish(device)
+
+                    is CompanionTextDeliveryResult.Failed -> {
+                        sheetState.value = ShareSheetState.CompanionTextFailed(
+                            device = device,
+                            companionText = companionText,
+                            error = delivery.error,
+                            diagnosticOpId = retryOpId,
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                if (!handedOffToBackground && !dismissRequested) finishImmediately()
             } finally {
                 if (!handedOffToBackground) {
                     activeTransferHandle.value = null

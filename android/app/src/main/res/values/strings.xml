@@ -91,6 +91,7 @@
     <string name="transfer_result_channel_name">Transfer results</string>
     <string name="transfer_result_channel_desc">Notifies when a background upload or download finishes or fails</string>
     <string name="transfer_result_upload_done_title">Upload complete</string>
+    <string name="transfer_result_upload_partial_title">Upload to %1$s finished (text failed)</string>
     <string name="transfer_result_download_done_title">Download complete</string>
     <string name="transfer_result_upload_failed_title">Upload to %1$s failed</string>
     <string name="transfer_result_download_failed_title">Download from %1$s failed</string>
@@ -111,9 +112,14 @@
     <string name="share_no_devices_body">Open WindSend to pair a desktop peer before sharing.</string>
     <string name="share_open_app">Open WindSend</string>
     <string name="share_sending_to">Sending to %1$s…</string>
+    <string name="share_sending_companion_text">Sending accompanying text…</string>
     <string name="share_sent_to">Sent to %1$s</string>
     <string name="share_failed_title">Failed to send to %1$s</string>
     <string name="share_failed_toast">Failed to send to %1$s: %2$s</string>
+    <string name="share_companion_text_failed_title">Files sent to %1$s (text failed)</string>
+    <string name="share_companion_text_failed_body">Files were delivered, but the accompanying text could not be sent: %1$s</string>
+    <string name="share_companion_text_failed_toast">Files sent to %1$s, but accompanying text failed: %2$s</string>
+    <string name="share_retry_text">Retry text</string>
     <string name="share_continue_background">Background</string>
     <string name="share_continuing_in_background">Continuing upload to %1$s in background</string>
     <string name="share_background_handoff_failed">Background mode unavailable right now; keeping sheet open until upload finishes</string>

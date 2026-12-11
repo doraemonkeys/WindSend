@@ -207,6 +207,19 @@ data class HistoryRetentionPolicy(
     val sanitizedMaxCount: Int
         get() = maxCount.coerceAtLeast(0)
 
+    /**
+     * True only when at least one retention bound tightened relative to [previous] (including
+     * moving from unlimited `0` to a finite cap). Relaxing limits or re-selecting the active value
+     * returns false so Settings never wakes SQLite unnecessarily.
+     */
+    fun isStricterThan(previous: HistoryRetentionPolicy): Boolean {
+        val tighterDays = sanitizedMaxDays > 0 &&
+            (previous.sanitizedMaxDays == 0 || sanitizedMaxDays < previous.sanitizedMaxDays)
+        val tighterCount = sanitizedMaxCount > 0 &&
+            (previous.sanitizedMaxCount == 0 || sanitizedMaxCount < previous.sanitizedMaxCount)
+        return tighterDays || tighterCount
+    }
+
     companion object {
         const val DEFAULT_MAX_DAYS: Int = 30
         const val DEFAULT_MAX_COUNT: Int = 1_000

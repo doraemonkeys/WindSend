@@ -225,6 +225,77 @@ class TransferHistoryRepositoryTest {
         }
     }
 
+    @Test
+    fun policyChangeCleanupImmediatelyEnforcesLatestTightenedLimitsAndPreservesPinned() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillDir = tempFolder.newFolder("policy-change-spill")
+        val spillStore = HistoryTextSpillStore(spillDir = spillDir, inlineMaxBytes = 16)
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.INFO)
+        val baseTime = 1_700_000_000_000L
+        var nowMs = baseTime
+        var activePolicy = HistoryRetentionPolicy(maxDays = 30, maxCount = 100)
+
+        try {
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { activePolicy },
+                diagnostics = diagnostics,
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { nowMs },
+                autoCleanupWriteInterval = 100,
+                autoCleanupTimeIntervalMs = TimeUnit.DAYS.toMillis(365),
+            )
+
+            // 15-day-old pinned entry + 15-day-old unpinned spilled entry + 4 recent unpinned entries.
+            nowMs = baseTime - TimeUnit.DAYS.toMillis(15)
+            repo.recordTextAsync(HistoryDirection.INCOMING, "dev-1", "PC", "pinned-15d-payload-0123456789")
+            val pinnedId = repo.queryPage(HistoryQuery()).items.first().id
+            assertTrue(repo.setPinned(pinnedId, true))
+
+            nowMs = baseTime - TimeUnit.DAYS.toMillis(15) + 1_000L
+            repo.recordTextAsync(HistoryDirection.INCOMING, "dev-1", "PC", "expired-15d-payload-0123456789")
+            val expiredSpill = repo.queryPage(HistoryQuery()).items.first { !it.isPinned }.payloadFileName
+            assertNotNull(expiredSpill)
+
+            repeat(4) { idx ->
+                nowMs = baseTime - (4 - idx) * 1_000L
+                repo.recordTextAsync(HistoryDirection.OUTGOING, "dev-1", "PC", "recent-$idx")
+            }
+
+            // Tighten retention limits in Settings -> immediate cleanup applies latest policy.
+            nowMs = baseTime
+            activePolicy = HistoryRetentionPolicy(maxDays = 7, maxCount = 2)
+            val versionBefore = repo.changeVersion.value
+            val summary = repo.runPolicyChangeCleanup()
+
+            assertEquals(1, summary.deletedByAge)
+            assertEquals(2, summary.deletedByCount)
+            assertTrue(repo.changeVersion.value > versionBefore)
+            assertEquals(null, spillStore.readSpilledText(expiredSpill))
+
+            val remaining = repo.queryPage(HistoryQuery()).items
+            assertEquals(3, remaining.size)
+            assertEquals(pinnedId, remaining[0].id)
+            assertEquals("recent-3", remaining[1].textPreview)
+            assertEquals("recent-2", remaining[2].textPreview)
+
+            val cleanupEvents = diagnostics.recentEvents(query = "history.cleanup.complete")
+            assertEquals(1, cleanupEvents.size)
+            assertEquals("policy_change", cleanupEvents.first().fields["trigger"])
+
+            // Unlimited policy is a strict no-op.
+            activePolicy = HistoryRetentionPolicy(maxDays = 0, maxCount = 0)
+            val unlimitedSummary = repo.runPolicyChangeCleanup()
+            assertEquals(0, unlimitedSummary.totalDeletedRecords)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private class InMemoryHistoryStore : TransferHistoryStore {
         private data class StoredRow(
             val entry: TransferHistoryEntry,

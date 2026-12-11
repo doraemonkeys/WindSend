@@ -3,7 +3,7 @@ package com.doraemon.windsend.io
 import android.content.Intent
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.FileActionLauncher
-import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.DiagnosticExportManager
 import com.doraemon.windsend.share.ShareIntentParser
 import com.doraemon.windsend.transfer.TransferForegroundService
 import org.junit.Assert.assertEquals
@@ -262,7 +262,7 @@ class StorageAndClipboardHelpersTest {
         val unrelated = java.io.File(exportDir, "notes.txt").apply { writeText("keep") }
 
         // After exporting f5: retain newest 3 (f3, f4, f5) and prune f1, f2.
-        val prunedOnExport = AppGraph.pruneDiagnosticExports(
+        val prunedOnExport = DiagnosticExportManager.pruneExports(
             exportDir = exportDir,
             keepFile = f5,
             maxRetainedFiles = 3,
@@ -276,7 +276,7 @@ class StorageAndClipboardHelpersTest {
         assertTrue(unrelated.exists())
 
         // Startup cleanup with 3h maxAge drops f3 (5h old) while keeping f4, f5 and unrelated.
-        val prunedOnStartup = AppGraph.pruneDiagnosticExports(
+        val prunedOnStartup = DiagnosticExportManager.pruneExports(
             exportDir = exportDir,
             keepFile = null,
             maxRetainedFiles = 3,

@@ -15,12 +15,27 @@ sealed interface ShareSheetState {
 
     data class SelectDevice(val devices: List<DeviceProfile>) : ShareSheetState
 
-    data class Sending(val device: DeviceProfile) : ShareSheetState
+    data class Sending(
+        val device: DeviceProfile,
+        val companionTextOnly: Boolean = false,
+    ) : ShareSheetState
 
     data class Failed(
         val device: DeviceProfile,
         val failure: ShareFailure,
         val allDevices: List<DeviceProfile>,
+        val diagnosticOpId: String? = null,
+    ) : ShareSheetState
+
+    /**
+     * Explicit partial-success state when shared files already reached [device] but the optional
+     * accompanying text failed. Modeled separately from [Failed] so retry can only resend text and
+     * can never accidentally re-upload already-delivered files.
+     */
+    data class CompanionTextFailed(
+        val device: DeviceProfile,
+        val companionText: String,
+        val error: Throwable,
         val diagnosticOpId: String? = null,
     ) : ShareSheetState
 }

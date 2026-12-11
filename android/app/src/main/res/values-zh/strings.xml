@@ -89,6 +89,7 @@
     <string name="transfer_result_channel_name">传输结果通知</string>
     <string name="transfer_result_channel_desc">在后台上传或下载完成或失败时发送结果提醒</string>
     <string name="transfer_result_upload_done_title">上传完成</string>
+    <string name="transfer_result_upload_partial_title">上传到 %1$s 完成（附带文本失败）</string>
     <string name="transfer_result_download_done_title">下载完成</string>
     <string name="transfer_result_upload_failed_title">上传到 %1$s 失败</string>
     <string name="transfer_result_download_failed_title">从 %1$s 下载失败</string>
@@ -107,9 +108,14 @@
     <string name="share_no_devices_body">请先打开 WindSend 配对桌面端设备，然后再分享发送。</string>
     <string name="share_open_app">打开 WindSend</string>
     <string name="share_sending_to">正在发送到 %1$s…</string>
+    <string name="share_sending_companion_text">正在发送附带文本…</string>
     <string name="share_sent_to">已发送到 %1$s</string>
     <string name="share_failed_title">发送到 %1$s 失败</string>
     <string name="share_failed_toast">发送到 %1$s 失败：%2$s</string>
+    <string name="share_companion_text_failed_title">文件已发送到 %1$s（附带文本失败）</string>
+    <string name="share_companion_text_failed_body">文件已发送成功，但附带文本未能送达：%1$s</string>
+    <string name="share_companion_text_failed_toast">文件已发送到 %1$s，但附带文本发送失败：%2$s</string>
+    <string name="share_retry_text">仅重试文本</string>
     <string name="share_continue_background">后台继续</string>
     <string name="share_continuing_in_background">已转入后台继续上传到 %1$s</string>
     <string name="share_background_handoff_failed">当前无法切到后台，已保持页面开启直至上传完成</string>
