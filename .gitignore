@@ -34,6 +34,7 @@ windSend-rs/config.yaml
 .vscode/*
 */.idea/*
 *.exe
+.tmp/
 
 go/icon_bytes
 TODO
