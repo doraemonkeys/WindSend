@@ -37,8 +37,6 @@ dependencies:
 
   shared_preferences: ^2.5.4
   flutter_localization: ^0.4.1
-  # Kept in sync with the dependency_overrides entry below, which is what pub
-  # actually resolves against; bumping only this declaration has no effect.
   device_info_plus: ^13.2.0
   path_provider: ^2.1.1
   file_picker: ^13.1.0
@@ -70,7 +68,10 @@ dependencies:
   custom_refresh_indicator: ^4.0.0
   # https://github.com/superlistapp/super_native_extensions/tree/main/super_clipboard
   # https://github.com/superlistapp/super_native_extensions/issues/325
-  super_clipboard: ^0.9.1
+  # 0.10.0-dev.2+ migrates super_native_extensions/irondash_engine_context from
+  # legacy CargoKit (which calls Project.exec, removed in Gradle 9) to Dart
+  # build hooks (native_toolchain_rust) and relaxes device_info_plus to <14.0.0.
+  super_clipboard: ^0.10.0-dev.2
   network_info_plus: ^8.2.1
   collection: ^1.18.0
   share_plus: ^13.3.0
@@ -121,10 +122,19 @@ dev_dependencies:
   build_runner: ^2.15.0
 
 dependency_overrides:
-  # super_clipboard 0.9.1 pulls super_native_extensions 0.9.1, whose pubspec
-  # still caps device_info_plus below 12 even though its Dart usage only reads
-  # stable Android SDK metadata that remains available in 13.x.
-  device_info_plus: ^13.2.0
+  # irondash_engine_context 0.6.0-dev.0 still caps code_assets at ^1.0.0, which
+  # forces pub onto native_toolchain_rust 1.0.6 (whose Cargo.toml parser crashes
+  # when [lib].name is omitted, as in super_native_extensions).
+  # irondash_engine_context's hook only checks input.config.buildCodeAssets and
+  # OS.android, which remain unchanged in code_assets 2.x; overriding the hook
+  # toolchain packages together ensures both fresh and existing lockfiles
+  # resolve code_assets 2.2.0 + native_toolchain_rust >=1.1.0 (lib.name fix,
+  # 16 KB Android page alignment, and Android minSdk honoring) without leaving
+  # older objective_c/native_toolchain_c hooks pinned to code_assets 1.x.
+  code_assets: ^2.2.0
+  native_toolchain_c: ^0.19.6
+  native_toolchain_rust: ^1.1.0
+  objective_c: ^9.6.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
