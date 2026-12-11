@@ -1,21 +1,16 @@
 package com.doraemon.windsend.ui.diagnostics
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -26,10 +21,11 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,10 +53,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
@@ -69,68 +67,51 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.DiagnosticStats
 import com.doraemon.windsend.diagnostics.PersistedEventHistory
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-
-internal enum class DiagnosticLogSource {
-    CURRENT_SESSION,
-    DISK_HISTORY,
-}
-
-/**
- * Selects the initial diagnostics source for a deep-linked [initialQuery]:
- * stays on the zero-I/O in-memory buffer when the current process still holds matching events, and
- * automatically falls back to rotated disk JSONL history when a failure notification is tapped
- * after process death.
- */
-internal fun resolveInitialDiagnosticSource(
-    initialQuery: String,
-    currentSessionEvents: List<DiagnosticEvent>,
-): DiagnosticLogSource {
-    if (initialQuery.isBlank()) return DiagnosticLogSource.CURRENT_SESSION
-    val hasInMemoryMatch = DiagnosticRecorder.filterEvents(
-        events = currentSessionEvents,
-        minLevel = DiagnosticLevel.TRACE,
-        stage = null,
-        query = initialQuery,
-    ).isNotEmpty()
-    return if (hasInMemoryMatch) {
-        DiagnosticLogSource.CURRENT_SESSION
-    } else {
-        DiagnosticLogSource.DISK_HISTORY
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsScreen(
     recorder: DiagnosticRecorder,
     startupMetrics: StartupMetrics,
+    devices: List<DeviceProfile> = emptyList(),
     initialQuery: String = "",
     deepLinkToken: Long = 0L,
     onBack: () -> Unit,
     onCopyEvent: (String) -> Boolean,
     onExportBundle: suspend () -> Result<Unit>,
+    onExportFilteredBundle: suspend (
+        events: List<DiagnosticEvent>,
+        filterSummary: String,
+        deviceNamesById: Map<String, String>,
+    ) -> Result<Unit>,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val deviceNamesById = remember(devices) {
+        devices.associate { it.id to it.name }
+    }
+
     var refreshTick by remember { mutableIntStateOf(0) }
+    var liveTailEnabled by remember { mutableStateOf(true) }
     var sourceMode by remember {
         mutableStateOf(
             resolveInitialDiagnosticSource(
                 initialQuery = initialQuery,
                 currentSessionEvents = recorder.recentEvents(),
+                deviceNameResolver = deviceNamesById::get,
             ),
         )
     }
@@ -138,6 +119,7 @@ fun DiagnosticsScreen(
     var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
     var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialQuery, deepLinkToken) {
         if (initialQuery.isNotBlank()) {
@@ -147,8 +129,29 @@ fun DiagnosticsScreen(
             sourceMode = resolveInitialDiagnosticSource(
                 initialQuery = initialQuery,
                 currentSessionEvents = recorder.recentEvents(),
+                deviceNameResolver = deviceNamesById::get,
             )
             refreshTick++
+        }
+    }
+
+    // Event-driven Live Tail: zero wakeups when idle, <=4 refreshes/sec under transfer bursts,
+    // and automatically detached while backgrounded or viewing Disk History.
+    LaunchedEffect(recorder, lifecycleOwner, liveTailEnabled, sourceMode) {
+        if (!liveTailEnabled || sourceMode != DiagnosticLogSource.CURRENT_SESSION) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val signals = Channel<Unit>(Channel.CONFLATED)
+            val registration = recorder.addChangeListener { signals.trySend(Unit) }
+            try {
+                refreshTick++
+                for (signal in signals) {
+                    refreshTick++
+                    delay(LIVE_TAIL_COALESCE_MS)
+                }
+            } finally {
+                registration.close()
+                signals.close()
+            }
         }
     }
 
@@ -193,13 +196,78 @@ fun DiagnosticsScreen(
             DiagnosticLogSource.DISK_HISTORY -> persistedHistory?.events.orEmpty()
         }
     }
-    val events = remember(rawEvents, searchQuery, minLevelFilter, stageFilter) {
+    val filteredChronological = remember(rawEvents, searchQuery, minLevelFilter, stageFilter, deviceNamesById) {
         DiagnosticRecorder.filterEvents(
             events = rawEvents,
             minLevel = minLevelFilter,
             stage = stageFilter,
             query = searchQuery,
-        ).asReversed()
+            deviceNameResolver = deviceNamesById::get,
+        )
+    }
+    val eventRows = remember(filteredChronological) {
+        buildStableEventRowsReversed(filteredChronological)
+    }
+    val filtersActive = hasActiveDiagnosticFilters(searchQuery, minLevelFilter, stageFilter)
+
+    fun showImmediateSnackbar(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun copyVisibleEvents() {
+        val result = formatEventsForClipboard(
+            chronologicalEvents = filteredChronological,
+            deviceNamesById = deviceNamesById,
+        )
+        val message = when (result) {
+            FormattedTraceClipboardResult.Empty -> null
+            FormattedTraceClipboardResult.TooLarge -> resources.getString(R.string.diagnostics_copy_too_large)
+            is FormattedTraceClipboardResult.Ready -> {
+                if (onCopyEvent(result.text)) {
+                    resources.getQuantityString(
+                        R.plurals.diagnostics_filtered_copied,
+                        result.eventCount,
+                        result.eventCount,
+                    )
+                } else {
+                    resources.getString(R.string.history_copy_text_failed)
+                }
+            }
+        }
+        if (message != null) {
+            showImmediateSnackbar(message)
+        }
+    }
+
+    fun exportFilteredEvents() {
+        if (filteredChronological.isEmpty()) return
+        val snapshot = filteredChronological.toList()
+        val summary = buildFilterSummary(
+            sourceMode = sourceMode,
+            searchQuery = searchQuery,
+            minLevel = minLevelFilter,
+            stageFilter = stageFilter,
+        )
+        scope.launch {
+            val result = onExportFilteredBundle(snapshot, summary, deviceNamesById)
+            result.onFailure { err ->
+                showImmediateSnackbar(
+                    resources.getString(
+                        R.string.diagnostics_export_failed,
+                        UserErrorMessageMapper.formatThrowable(resources, err),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun resetFilters() {
+        searchQuery = ""
+        minLevelFilter = DiagnosticLevel.TRACE
+        stageFilter = null
     }
 
     Scaffold(
@@ -220,11 +288,9 @@ fun DiagnosticsScreen(
                         onClick = {
                             emitSelfCheckTrace(recorder)
                             refreshTick++
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    resources.getString(R.string.diagnostics_self_check_recorded),
-                                )
-                            }
+                            showImmediateSnackbar(
+                                resources.getString(R.string.diagnostics_self_check_recorded),
+                            )
                         },
                     ) {
                         Icon(
@@ -244,25 +310,85 @@ fun DiagnosticsScreen(
                             contentDescription = stringResource(R.string.diagnostics_clear_logs),
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val result = onExportBundle()
-                                result.onFailure { err ->
-                                    snackbarHostState.showSnackbar(
-                                        resources.getString(
-                                            R.string.diagnostics_export_failed,
-                                            UserErrorMessageMapper.formatThrowable(resources, err),
+                    Box {
+                        IconButton(onClick = { showExportMenu = true }) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = stringResource(R.string.diagnostics_export),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showExportMenu,
+                            onDismissRequest = { showExportMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            R.string.diagnostics_menu_copy_visible,
+                                            filteredChronological.size,
                                         ),
                                     )
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(
-                            Icons.Outlined.Share,
-                            contentDescription = stringResource(R.string.diagnostics_export),
-                        )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_content_copy),
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = filteredChronological.isNotEmpty(),
+                                onClick = {
+                                    showExportMenu = false
+                                    copyVisibleEvents()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (filtersActive) {
+                                                R.string.diagnostics_menu_export_filtered
+                                            } else {
+                                                R.string.diagnostics_menu_export_visible
+                                            },
+                                            filteredChronological.size,
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Share, contentDescription = null)
+                                },
+                                enabled = filteredChronological.isNotEmpty(),
+                                onClick = {
+                                    showExportMenu = false
+                                    exportFilteredEvents()
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.diagnostics_menu_export_full)) },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_description),
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showExportMenu = false
+                                    scope.launch {
+                                        val result = onExportBundle()
+                                        result.onFailure { err ->
+                                            showImmediateSnackbar(
+                                                resources.getString(
+                                                    R.string.diagnostics_export_failed,
+                                                    UserErrorMessageMapper.formatThrowable(resources, err),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 },
             )
@@ -285,6 +411,9 @@ fun DiagnosticsScreen(
                     stats = stats,
                     startupMetrics = startupMetrics,
                     diskHistory = persistedHistory.takeIf { sourceMode == DiagnosticLogSource.DISK_HISTORY },
+                    showLiveTailToggle = sourceMode == DiagnosticLogSource.CURRENT_SESSION,
+                    liveTailEnabled = liveTailEnabled,
+                    onToggleLiveTail = { liveTailEnabled = !liveTailEnabled },
                 )
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -316,7 +445,13 @@ fun DiagnosticsScreen(
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text(stringResource(R.string.diagnostics_search_placeholder)) },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.diagnostics_search_placeholder),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = if (searchQuery.isNotEmpty()) {
                         {
@@ -367,26 +502,60 @@ fun DiagnosticsScreen(
                     }
                 }
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = 16.dp + innerPadding.calculateBottomPadding()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(events) { index, event ->
-                        DiagnosticEventCard(
-                            event = event,
-                            keySeed = index,
-                            includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
-                            activeSearchQuery = searchQuery,
-                            onFilterByOpId = { opId ->
-                                searchQuery = opId
-                                minLevelFilter = DiagnosticLevel.TRACE
-                                stageFilter = null
-                            },
-                            onCopy = {
-                                val copied = onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
+                if (filtersActive) {
+                    FilteredActionsStrip(
+                        matchedCount = filteredChronological.size,
+                        totalCount = rawEvents.size,
+                        onCopyFiltered = ::copyVisibleEvents,
+                        onExportFiltered = ::exportFilteredEvents,
+                        onResetFilters = ::resetFilters,
+                    )
+                }
+
+                if (eventRows.isEmpty() && !isLoadingDisk) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (filtersActive) {
+                                    R.string.diagnostics_filtered_empty_title
+                                } else {
+                                    R.string.diagnostics_empty_title
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 16.dp + innerPadding.calculateBottomPadding()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(items = eventRows, key = { it.key }) { row ->
+                            DiagnosticEventCard(
+                                itemKey = row.key,
+                                event = row.event,
+                                includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
+                                deviceNamesById = deviceNamesById,
+                                activeSearchQuery = searchQuery,
+                                onFilterByQuery = { query ->
+                                    searchQuery = query
+                                    minLevelFilter = DiagnosticLevel.TRACE
+                                    stageFilter = null
+                                },
+                                onCopy = {
+                                    val formatted = DiagnosticRecorder.formatEventForClipboard(
+                                        event = row.event,
+                                        deviceNameResolver = deviceNamesById::get,
+                                    )
+                                    val copied = onCopyEvent(formatted)
+                                    showImmediateSnackbar(
                                         resources.getString(
                                             if (copied) {
                                                 R.string.diagnostics_event_copied
@@ -395,9 +564,9 @@ fun DiagnosticsScreen(
                                             },
                                         ),
                                     )
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -432,201 +601,6 @@ fun DiagnosticsScreen(
     }
 }
 
-@Composable
-private fun StatsSummaryCard(
-    stats: DiagnosticStats,
-    startupMetrics: StartupMetrics,
-    diskHistory: PersistedEventHistory?,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val firstFrame = startupMetrics.firstFrameMillis?.let { "${it} ms" } ?: "—"
-            Text(
-                text = stringResource(R.string.diagnostics_cold_start_label, firstFrame),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(
-                text = stringResource(
-                    R.string.diagnostics_stats_counts,
-                    stats.totalRecorded,
-                    stats.inMemoryCount,
-                    stats.droppedCount,
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = pluralStringResource(
-                    R.plurals.diagnostics_stats_disk,
-                    stats.diskFileCount,
-                    stats.diskFileCount,
-                    formatByteCount(stats.diskTotalBytes),
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (diskHistory != null) {
-                val crashCount = remember(diskHistory) {
-                    diskHistory.events.count { it.stage == DiagnosticStage.CRASH }
-                }
-                Text(
-                    text = pluralStringResource(
-                        R.plurals.diagnostics_disk_history_summary,
-                        diskHistory.totalLinesRead,
-                        diskHistory.events.size,
-                        diskHistory.totalLinesRead,
-                        crashCount,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (crashCount > 0) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticEventCard(
-    event: DiagnosticEvent,
-    keySeed: Int,
-    includeDate: Boolean,
-    activeSearchQuery: String,
-    onFilterByOpId: (String) -> Unit,
-    onCopy: () -> Unit,
-) {
-    var expanded by remember(event.tsEpochMs, event.event, keySeed) { mutableStateOf(false) }
-    val levelColor = when (event.level) {
-        DiagnosticLevel.ERROR -> MaterialTheme.colorScheme.error
-        DiagnosticLevel.WARN -> MaterialTheme.colorScheme.tertiary
-        DiagnosticLevel.INFO -> MaterialTheme.colorScheme.primary
-        DiagnosticLevel.DEBUG, DiagnosticLevel.TRACE -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { expanded = !expanded },
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${event.level.name} · ${event.stage.name}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = levelColor,
-                )
-                Text(
-                    text = formatTimestamp(event.tsEpochMs, includeDate = includeDate),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                text = event.event,
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
-            )
-            val metaLine = buildList {
-                event.opId?.let { add("op=$it") }
-                event.sessionId?.let { add("session=$it") }
-                event.deviceId?.let { add("dev=$it") }
-                event.durationMs?.let { add("${it}ms") }
-                event.errorKind?.let { add("err=${it.name}") }
-            }.joinToString(" · ")
-            if (metaLine.isNotEmpty()) {
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (expanded) {
-                if (event.fields.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    event.fields.forEach { (k, v) ->
-                        Text(
-                            text = "$k = $v",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val eventSessionId = event.sessionId
-                    if (!eventSessionId.isNullOrBlank() &&
-                        !activeSearchQuery.trim().equals(eventSessionId, ignoreCase = true)
-                    ) {
-                        TextButton(
-                            onClick = { onFilterByOpId(eventSessionId) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.diagnostics_filter_session_id))
-                        }
-                    }
-                    val eventOpId = event.opId
-                    if (!eventOpId.isNullOrBlank() &&
-                        !activeSearchQuery.trim().equals(eventOpId, ignoreCase = true)
-                    ) {
-                        TextButton(
-                            onClick = { onFilterByOpId(eventOpId) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.diagnostics_filter_op_id))
-                        }
-                    }
-                    TextButton(
-                        onClick = onCopy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_content_copy),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.diagnostics_copy_event))
-                    }
-                }
-            }
-        }
-    }
-}
-
 private fun emitSelfCheckTrace(recorder: DiagnosticRecorder) {
     val trace = recorder.startOperation(
         stage = DiagnosticStage.PROTOCOL,
@@ -642,17 +616,4 @@ private fun emitSelfCheckTrace(recorder: DiagnosticRecorder) {
     )
 }
 
-private val TIME_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
-
-private val DATE_TIME_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
-
-private fun formatTimestamp(epochMs: Long, includeDate: Boolean): String =
-    (if (includeDate) DATE_TIME_FORMATTER else TIME_FORMATTER).format(Instant.ofEpochMilli(epochMs))
-
-private fun formatByteCount(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes B"
-    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-    else -> String.format(Locale.US, "%.2f MB", bytes.toDouble() / (1024.0 * 1024.0))
-}
+private const val LIVE_TAIL_COALESCE_MS: Long = 250L

@@ -20,6 +20,8 @@ class CrashDiagnosticHandler(
     private val isMainThreadProvider: (Thread) -> Boolean = { it.name.equals("main", ignoreCase = true) },
     private val flushTimeoutMs: Long = DEFAULT_CRASH_FLUSH_TIMEOUT_MS,
     private val maxStackTraceChars: Int = DiagnosticRedactor.DEFAULT_MAX_STACK_TRACE_LENGTH,
+    private val crashMarkerStore: CrashMarkerStore? = null,
+    private val clock: DiagnosticClock = SystemDiagnosticClock,
 ) : Thread.UncaughtExceptionHandler {
     private val handlingCrash = AtomicBoolean(false)
 
@@ -49,6 +51,11 @@ class CrashDiagnosticHandler(
                     fields = fields,
                 )
                 recorder.flush(timeoutMs = flushTimeoutMs)
+                crashMarkerStore?.write(
+                    tsEpochMs = clock.epochMillis(),
+                    exceptionType = rootCause::class.java.simpleName.ifBlank { rootCause::class.java.name },
+                    exceptionMessage = rootCause.message ?: throwable.message ?: "no message",
+                )
             }
         }
         try {
@@ -68,6 +75,7 @@ class CrashDiagnosticHandler(
             recorder: DiagnosticRecorder,
             isMainThreadProvider: (Thread) -> Boolean = { it.name.equals("main", ignoreCase = true) },
             flushTimeoutMs: Long = DEFAULT_CRASH_FLUSH_TIMEOUT_MS,
+            crashMarkerStore: CrashMarkerStore? = null,
         ): CrashDiagnosticHandler {
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             if (previous is CrashDiagnosticHandler) {
@@ -78,6 +86,7 @@ class CrashDiagnosticHandler(
                 delegate = previous,
                 isMainThreadProvider = isMainThreadProvider,
                 flushTimeoutMs = flushTimeoutMs,
+                crashMarkerStore = crashMarkerStore,
             )
             Thread.setDefaultUncaughtExceptionHandler(installed)
             return installed

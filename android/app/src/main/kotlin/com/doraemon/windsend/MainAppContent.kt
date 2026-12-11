@@ -30,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
+import com.doraemon.windsend.diagnostics.CrashMarker
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.FileActionLauncher
@@ -73,9 +76,16 @@ internal fun MainAppContent(
     devices: List<DeviceProfile>,
     activeTransfers: Map<String, ActiveTransferState>,
     pendingTransferCompletions: List<TransferCompletionEvent>,
+    pendingCrashNotice: CrashMarker?,
+    onAcknowledgeCrashNotice: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onExportDiagnostics: suspend () -> Result<Unit>,
+    onExportFilteredDiagnostics: suspend (
+        events: List<DiagnosticEvent>,
+        filterSummary: String,
+        deviceNamesById: Map<String, String>,
+    ) -> Result<Unit>,
 ) {
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
@@ -105,6 +115,23 @@ internal fun MainAppContent(
             ),
         )
         graph.acknowledgeForegroundTransferCompletion(nextEvent.transferId)
+    }
+
+    // Surface previous-session crash once via the existing non-blocking bottom bar so Home cards
+    // never shift and immediate Copy/Push taps stay completely unobstructed.
+    LaunchedEffect(pendingCrashNotice, route, localizedResources) {
+        if (pendingCrashNotice == null) return@LaunchedEffect
+        if (route !is AppRoute.Diagnostics) {
+            postFeedback(
+                ActionFeedback(
+                    id = 0L,
+                    message = localizedResources.getString(R.string.diagnostics_previous_crash_notice),
+                    isError = true,
+                    diagnosticOpId = CrashDiagnosticHandler.EVENT_UNCAUGHT_EXCEPTION,
+                ),
+            )
+        }
+        onAcknowledgeCrashNotice()
     }
 
     fun navigateBack(fromRoute: AppRoute) {
@@ -272,6 +299,7 @@ internal fun MainAppContent(
                     is AppRoute.Diagnostics -> DiagnosticsScreen(
                         recorder = graph.diagnostics,
                         startupMetrics = startupMetrics,
+                        devices = devices,
                         initialQuery = current.initialQuery,
                         deepLinkToken = current.deepLinkToken,
                         onBack = { onRouteChange(current.parent()) },
@@ -279,6 +307,7 @@ internal fun MainAppContent(
                             graph.clipboardBridge.writeText("WindSend Diagnostics", text)
                         },
                         onExportBundle = onExportDiagnostics,
+                        onExportFilteredBundle = onExportFilteredDiagnostics,
                     )
 
                     AppRoute.DeviceSort -> DeviceSortScreen(

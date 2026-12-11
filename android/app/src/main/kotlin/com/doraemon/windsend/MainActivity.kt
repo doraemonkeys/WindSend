@@ -28,6 +28,7 @@ import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProvideAppLocale
@@ -38,6 +39,7 @@ import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 internal fun extractDiagnosticsQuery(intent: Intent?): String? {
     return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
@@ -134,6 +136,7 @@ class MainActivity : ComponentActivity() {
             val deviceStoreState by graph.deviceStoreState.collectAsState()
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingTransferCompletions by graph.pendingForegroundTransferCompletions.collectAsState()
+            val pendingCrashNotice by graph.pendingCrashNotice.collectAsState()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
             val deepLink = pendingDiagnosticsDeepLink.value
             LaunchedEffect(deepLink) {
@@ -211,6 +214,8 @@ class MainActivity : ComponentActivity() {
                         devices = devices,
                         activeTransfers = activeTransfers,
                         pendingTransferCompletions = pendingTransferCompletions,
+                        pendingCrashNotice = pendingCrashNotice,
+                        onAcknowledgeCrashNotice = graph::acknowledgeCrashNotice,
                         onRequestNotificationPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -218,6 +223,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenNotificationSettings = ::openNotificationSettings,
                         onExportDiagnostics = { shareDiagnosticBundle(graph) },
+                        onExportFilteredDiagnostics = { events, filterSummary, deviceNamesById ->
+                            shareFilteredDiagnosticBundle(graph, events, filterSummary, deviceNamesById)
+                        },
                     )
                 }
             }
@@ -225,7 +233,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun shareDiagnosticBundle(graph: AppGraph): Result<Unit> = runCatching {
-        val file = graph.exportDiagnosticBundle()
+        shareExportedDiagnosticFile(graph.exportDiagnosticBundle())
+    }
+
+    private suspend fun shareFilteredDiagnosticBundle(
+        graph: AppGraph,
+        events: List<DiagnosticEvent>,
+        filterSummary: String,
+        deviceNamesById: Map<String, String>,
+    ): Result<Unit> = runCatching {
+        val file = graph.exportFilteredDiagnosticBundle(
+            events = events,
+            filterSummary = filterSummary,
+            deviceNamesById = deviceNamesById,
+        )
+        shareExportedDiagnosticFile(file)
+    }
+
+    private fun shareExportedDiagnosticFile(file: File) {
         val uri = FileProvider.getUriForFile(
             this,
             "${BuildConfig.APPLICATION_ID}.fileprovider",

@@ -16,6 +16,7 @@ import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSource
+import com.doraemon.windsend.protocol.transfer.BatchPathDeduplicator
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
@@ -109,12 +110,14 @@ class ContentUriUploadResolver(
         val entries = ArrayList<UploadSourceEntry>(uris.size)
         val historyItems = ArrayList<HistoryFileItem>(uris.size)
         val tempFiles = mutableListOf<File>()
+        val deduplicator = BatchPathDeduplicator()
+        var duplicateRenamedCount = 0
 
         try {
             uris.forEachIndexed { index, uri ->
                 coroutineContext.ensureActive()
                 val meta = queryFileMetadata(uri, fallbackIndex = index + 1)
-                val entry = buildEntryForUri(
+                val rawEntry = buildEntryForUri(
                     uri = uri,
                     relativePath = meta.displayName,
                     displayName = meta.displayName,
@@ -125,6 +128,18 @@ class ContentUriUploadResolver(
                     tempFiles = tempFiles,
                     opId = opId,
                 )
+                // Deduplicate after buildEntryForUri so virtual-document export extensions are
+                // already reflected before checking for same-batch collisions.
+                val reserved = deduplicator.reserveFilePath(rawEntry.relativePath)
+                val entry = if (reserved.wasRenamed) {
+                    duplicateRenamedCount++
+                    rawEntry.copy(
+                        relativePath = reserved.relativePath,
+                        displayName = reserved.displayName,
+                    )
+                } else {
+                    rawEntry
+                }
                 entries.add(entry)
                 historyItems.add(
                     HistoryFileItem(
@@ -152,6 +167,7 @@ class ContentUriUploadResolver(
             plan = plan,
             startNanos = startNanos,
             opId = opId,
+            duplicateRenamedCount = duplicateRenamedCount,
         )
         ResolvedUploadBatch(
             plan = plan,
@@ -263,7 +279,10 @@ class ContentUriUploadResolver(
         val historyItems = mutableListOf<HistoryFileItem>()
         val emptyDirs = mutableListOf<String>()
         val tempFiles = mutableListOf<File>()
+        val deduplicator = BatchPathDeduplicator()
+        var duplicateRenamedCount = 0
 
+        deduplicator.reserveDirectoryPath(rootName)
         val queue = ArrayDeque<DirWork>()
         queue.addLast(DirWork(documentId = rootDocId, relativeDirPath = rootName))
 
@@ -302,7 +321,11 @@ class ContentUriUploadResolver(
                                 current.relativeDirPath,
                                 dirName,
                             )
-                            queue.addLast(DirWork(documentId = childDocId, relativeDirPath = childRelativeDir))
+                            val reservedDir = deduplicator.reserveDirectoryPath(childRelativeDir)
+                            if (reservedDir.wasRenamed) {
+                                duplicateRenamedCount++
+                            }
+                            queue.addLast(DirWork(documentId = childDocId, relativeDirPath = reservedDir.relativePath))
                         } else {
                             val displayName = resolveDisplayName(
                                 rawName = rawName,
@@ -321,7 +344,7 @@ class ContentUriUploadResolver(
                             // Probe 0-byte entries because some cloud/pipe providers use SIZE = 0 to
                             // signal unknown length rather than a genuinely empty file.
                             val needsProbe = isVirtual || size == null || size <= 0L
-                            val entry = buildEntryForUri(
+                            val rawEntry = buildEntryForUri(
                                 uri = childUri,
                                 relativePath = relativePath,
                                 displayName = displayName,
@@ -332,6 +355,16 @@ class ContentUriUploadResolver(
                                 tempFiles = tempFiles,
                                 opId = opId,
                             )
+                            val reservedFile = deduplicator.reserveFilePath(rawEntry.relativePath)
+                            val entry = if (reservedFile.wasRenamed) {
+                                duplicateRenamedCount++
+                                rawEntry.copy(
+                                    relativePath = reservedFile.relativePath,
+                                    displayName = reservedFile.displayName,
+                                )
+                            } else {
+                                rawEntry
+                            }
                             entries.add(entry)
                             historyItems.add(
                                 HistoryFileItem(
@@ -374,6 +407,7 @@ class ContentUriUploadResolver(
             plan = plan,
             startNanos = startNanos,
             opId = opId,
+            duplicateRenamedCount = duplicateRenamedCount,
         )
         ResolvedUploadBatch(
             plan = plan,
@@ -574,22 +608,27 @@ class ContentUriUploadResolver(
         plan: UploadPlan,
         startNanos: Long,
         opId: String?,
+        duplicateRenamedCount: Int = 0,
     ) {
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
+        val fields = LinkedHashMap<String, String>(8).apply {
+            put("sourceType", sourceType)
+            put("fileCount", plan.totalFiles.toString())
+            put("emptyDirCount", plan.emptyDirs.size.toString())
+            put("totalBytes", plan.totalBytes.toString())
+            put("zeroCopyFiles", plan.zeroCopyFileCount.toString())
+            put("spoolFallbackFiles", plan.spoolFallbackFileCount.toString())
+            if (duplicateRenamedCount > 0) {
+                put("duplicateRenamedCount", duplicateRenamedCount.toString())
+            }
+        }
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.STORAGE,
             event = "transfer.resolve.complete",
             opId = opId,
             durationMs = elapsedMs,
-            fields = mapOf(
-                "sourceType" to sourceType,
-                "fileCount" to plan.totalFiles.toString(),
-                "emptyDirCount" to plan.emptyDirs.size.toString(),
-                "totalBytes" to plan.totalBytes.toString(),
-                "zeroCopyFiles" to plan.zeroCopyFileCount.toString(),
-                "spoolFallbackFiles" to plan.spoolFallbackFileCount.toString(),
-            ),
+            fields = fields,
         )
     }
 

@@ -29,6 +29,7 @@ class WindSendApplication : Application() {
         CrashDiagnosticHandler.installDefault(
             recorder = appGraph.diagnostics,
             isMainThreadProvider = { thread -> Looper.getMainLooper().thread === thread },
+            crashMarkerStore = appGraph.crashMarkerStore,
         )
         appGraph.diagnostics.record(
             level = DiagnosticLevel.INFO,

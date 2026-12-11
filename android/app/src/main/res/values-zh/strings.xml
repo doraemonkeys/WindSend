@@ -379,6 +379,26 @@
     <string name="diagnostics_clear_title">清空诊断日志？</string>
     <string name="diagnostics_clear_message">将清除内存缓冲区与磁盘上轮转保存的 JSONL 日志文件。</string>
     <string name="diagnostics_cold_start_label">冷启首帧耗时：%1$s</string>
+    <string name="diagnostics_live_tail_on">实时</string>
+    <string name="diagnostics_live_tail_paused">已暂停</string>
+    <string name="diagnostics_live_tail_toggle_desc">切换实时日志流</string>
+    <plurals name="diagnostics_filtered_match_count">
+        <item quantity="other">匹配 %1$d / %2$d 条</item>
+    </plurals>
+    <string name="diagnostics_copy_filtered">复制</string>
+    <string name="diagnostics_export_filtered">导出</string>
+    <string name="diagnostics_menu_copy_visible">复制当前视图（%1$d 条）</string>
+    <string name="diagnostics_menu_export_visible">导出当前视图（%1$d 条）</string>
+    <string name="diagnostics_menu_export_filtered">导出当前筛选（%1$d 条）</string>
+    <string name="diagnostics_menu_export_full">导出完整诊断包</string>
+    <plurals name="diagnostics_filtered_copied">
+        <item quantity="other">已复制 %1$d 条诊断日志</item>
+    </plurals>
+    <string name="diagnostics_copy_too_large">筛选结果过多，超出剪贴板上限，请改用导出</string>
+    <string name="diagnostics_empty_title">暂无诊断日志</string>
+    <string name="diagnostics_filtered_empty_title">没有匹配的诊断日志</string>
+    <string name="diagnostics_reset_filters">重置筛选</string>
+    <string name="diagnostics_previous_crash_notice">上次运行发生异常崩溃，已保存诊断日志</string>
     <string name="diagnostics_stats_counts">已记录：%1$d · 缓冲：%2$d · 丢弃：%3$d</string>
     <plurals name="diagnostics_stats_disk">
         <item quantity="other">磁盘 JSONL：%1$d 个文件 · %2$s</item>

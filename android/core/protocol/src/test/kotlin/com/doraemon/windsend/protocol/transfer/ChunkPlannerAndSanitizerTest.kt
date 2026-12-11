@@ -153,5 +153,78 @@ class ChunkPlannerAndSanitizerTest {
         assertEquals(1.0f, forced!!.fraction, 0.001f)
     }
 
+    @Test
+    fun `batch path deduplicator resolves duplicate files, case collisions, dotfiles, and folders`() {
+        val dedup = BatchPathDeduplicator()
+
+        // Flat multi-file collisions follow name(1).ext convention and skip pre-existing numbered names.
+        assertEquals(
+            DeduplicatedRelativePath("IMG_0001.jpg", "IMG_0001.jpg", wasRenamed = false),
+            dedup.reserveFilePath("IMG_0001.jpg"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("IMG_0001(1).jpg", "IMG_0001(1).jpg", wasRenamed = false),
+            dedup.reserveFilePath("IMG_0001(1).jpg"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("IMG_0001(2).jpg", "IMG_0001(2).jpg", wasRenamed = true),
+            dedup.reserveFilePath("IMG_0001.jpg"),
+        )
+        // Case-insensitive collision (Windows/macOS desktop target).
+        assertEquals(
+            DeduplicatedRelativePath("img_0001(3).JPG", "img_0001(3).JPG", wasRenamed = true),
+            dedup.reserveFilePath("img_0001.JPG"),
+        )
+
+        // Extensionless files & Unix dotfiles keep leading dot intact.
+        assertEquals(
+            DeduplicatedRelativePath(".env", ".env", wasRenamed = false),
+            dedup.reserveFilePath(".env"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath(".env(1)", ".env(1)", wasRenamed = true),
+            dedup.reserveFilePath(".env"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath(".env.local", ".env.local", wasRenamed = false),
+            dedup.reserveFilePath(".env.local"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath(".env(1).local", ".env(1).local", wasRenamed = true),
+            dedup.reserveFilePath(".env.local"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("README", "README", wasRenamed = false),
+            dedup.reserveFilePath("README"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("README(1)", "README(1)", wasRenamed = true),
+            dedup.reserveFilePath("README"),
+        )
+
+        // Nested folder siblings keep parent path intact; directories do not split dots as extensions.
+        assertEquals(
+            DeduplicatedRelativePath("Trip/photo.png", "photo.png", wasRenamed = false),
+            dedup.reserveFilePath("Trip/photo.png"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("Trip/photo(1).png", "photo(1).png", wasRenamed = true),
+            dedup.reserveFilePath("Trip/photo.png"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("Backup/v1.0", "v1.0", wasRenamed = false),
+            dedup.reserveDirectoryPath("Backup/v1.0"),
+        )
+        assertEquals(
+            DeduplicatedRelativePath("Backup/v1.0(1)", "v1.0(1)", wasRenamed = true),
+            dedup.reserveDirectoryPath("Backup/v1.0"),
+        )
+        // Sibling file with same name as already-reserved directory also avoids collision.
+        assertEquals(
+            DeduplicatedRelativePath("Backup/v1(1).0", "v1(1).0", wasRenamed = true),
+            dedup.reserveFilePath("Backup/v1.0"),
+        )
+    }
+
     private fun msToNanos(ms: Long): Long = TimeUnit.MILLISECONDS.toNanos(ms)
 }

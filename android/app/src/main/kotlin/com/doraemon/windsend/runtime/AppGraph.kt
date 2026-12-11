@@ -8,6 +8,9 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.CrashMarker
+import com.doraemon.windsend.diagnostics.CrashMarkerStore
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
@@ -87,10 +90,18 @@ class AppGraph(
     private val historyPayloadsDir = File(applicationContext.filesDir, HISTORY_PAYLOADS_DIR)
     private val devicesFile = File(applicationContext.filesDir, DEVICES_FILE)
 
+    val crashMarkerStore: CrashMarkerStore = CrashMarkerStore(
+        markerFile = File(diagnosticsDir, CRASH_MARKER_FILE),
+    )
+
     val diagnostics: DiagnosticRecorder = DiagnosticRecorder(
         fileSink = RollingJsonlSink(directory = diagnosticsDir),
         initialMinLevel = if (BuildConfig.DEBUG) DiagnosticLevel.DEBUG else DiagnosticLevel.INFO,
+        onCleared = crashMarkerStore::clear,
     )
+
+    private val _pendingCrashNotice = MutableStateFlow<CrashMarker?>(null)
+    val pendingCrashNotice: StateFlow<CrashMarker?> = _pendingCrashNotice.asStateFlow()
 
     val settingsStore: AppSettingsStore = AppSettingsStore(
         applicationContext = applicationContext,
@@ -404,8 +415,27 @@ class AppGraph(
             shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
             uploadResolver.cleanupOrphanedSpoolFiles()
             cleanupStaleDiagnosticExports()
+            checkPendingCrashMarker()
             lanPrewarmCoordinator.triggerIfEligible(reason = "first_frame")
         }
+    }
+
+    fun acknowledgeCrashNotice() {
+        _pendingCrashNotice.value = null
+    }
+
+    private fun checkPendingCrashMarker() {
+        val marker = crashMarkerStore.consume() ?: return
+        _pendingCrashNotice.value = marker
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.STARTUP,
+            event = "crash.previous_detected",
+            fields = mapOf(
+                "crashTsEpochMs" to marker.tsEpochMs.toString(),
+                "exceptionType" to marker.exceptionType,
+            ),
+        )
     }
 
     val isUiHydrated: Boolean
@@ -543,16 +573,46 @@ class AppGraph(
         val target = File(exportDir, fileName)
         val written = diagnostics.writeExportBundle(
             targetFile = target,
-            metadata = mapOf(
-                "applicationId" to BuildConfig.APPLICATION_ID,
-                "versionName" to BuildConfig.VERSION_NAME,
-                "versionCode" to BuildConfig.VERSION_CODE.toString(),
-                "androidSdk" to Build.VERSION.SDK_INT.toString(),
-                "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}",
-                "firstFrameMs" to (_startupMetrics.value.firstFrameMillis?.toString() ?: "pending"),
-                "configuredDevices" to deviceRepository.currentDevices().size.toString(),
-            ),
+            metadata = buildDiagnosticExportMetadata(),
+            deviceNamesById = currentDeviceNamesById(),
         )
+        pruneExportsAfterWrite(written)
+        written
+    }
+
+    suspend fun exportFilteredDiagnosticBundle(
+        events: List<DiagnosticEvent>,
+        filterSummary: String,
+        deviceNamesById: Map<String, String>,
+    ): File = withContext(Dispatchers.IO) {
+        val fileName = "$DIAGNOSTICS_EXPORT_PREFIX${System.currentTimeMillis()}-filtered$DIAGNOSTICS_EXPORT_SUFFIX"
+        val target = File(exportDir, fileName)
+        val written = diagnostics.writeFilteredExportBundle(
+            targetFile = target,
+            events = events,
+            metadata = buildDiagnosticExportMetadata(),
+            filterSummary = filterSummary,
+            deviceNamesById = deviceNamesById,
+        )
+        pruneExportsAfterWrite(written)
+        written
+    }
+
+    private fun buildDiagnosticExportMetadata(): Map<String, String> = mapOf(
+        "applicationId" to BuildConfig.APPLICATION_ID,
+        "versionName" to BuildConfig.VERSION_NAME,
+        "versionCode" to BuildConfig.VERSION_CODE.toString(),
+        "androidSdk" to Build.VERSION.SDK_INT.toString(),
+        "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}",
+        "firstFrameMs" to (_startupMetrics.value.firstFrameMillis?.toString() ?: "pending"),
+        "configuredDevices" to deviceRepository.currentDevices().size.toString(),
+    )
+
+    private fun currentDeviceNamesById(): Map<String, String> {
+        return deviceRepository.currentDevices().associate { it.id to it.name }
+    }
+
+    private fun pruneExportsAfterWrite(written: File) {
         val removed = pruneDiagnosticExports(exportDir = exportDir, keepFile = written)
         if (removed > 0) {
             diagnostics.record(
@@ -562,7 +622,6 @@ class AppGraph(
                 fields = mapOf("removedCount" to removed.toString()),
             )
         }
-        written
     }
 
     private fun cleanupStaleDiagnosticExports() {
@@ -586,6 +645,7 @@ class AppGraph(
     companion object {
         private const val DEVICES_FILE = "devices.json"
         private const val DIAGNOSTICS_DIR = "diagnostics"
+        private const val CRASH_MARKER_FILE = "last-crash.marker"
         private const val DIAGNOSTICS_EXPORT_DIR = "diagnostics-export"
         private const val TRANSFER_SPOOL_DIR = "transfer-spool"
         private const val HISTORY_PAYLOADS_DIR = "history-payloads"

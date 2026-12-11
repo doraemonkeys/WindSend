@@ -180,4 +180,87 @@ class DiagnosticRecorderTest {
         assertEquals(1, matched.size)
         assertEquals("sync-deadbeef1234", matched.single().sessionId)
     }
+
+    @Test
+    fun `filters and formats events using resolved device names and exports filtered bundles`() {
+        val clock = FakeClock()
+        val recorder = DiagnosticRecorder(clock = clock)
+        val deviceNames = mapOf(
+            "0c56f8af-430b-4d36-b5d1-b0490403aa52" to "Studio PC",
+            "99999999-1111-2222-3333-444444444444" to "Unused Mac",
+        )
+        recorder.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.TRANSFER,
+            event = "transfer.upload.start",
+            opId = "op-aaa",
+            deviceId = "0c56f8af-430b-4d36-b5d1-b0490403aa52",
+        )
+        recorder.record(
+            level = DiagnosticLevel.ERROR,
+            stage = DiagnosticStage.TRANSFER,
+            event = "transfer.upload.failed",
+            opId = "op-bbb",
+            deviceId = "deadbeef-0000-0000-0000-000000000000",
+        )
+
+        val byDeviceName = recorder.recentEvents(
+            query = "studio pc",
+            deviceNameResolver = deviceNames::get,
+        )
+        assertEquals(1, byDeviceName.size)
+        assertEquals("op-aaa", byDeviceName.single().opId)
+
+        val formattedKnown = DiagnosticRecorder.formatEventForClipboard(
+            event = byDeviceName.single(),
+            deviceNameResolver = deviceNames::get,
+        )
+        assertTrue(formattedKnown.contains("device=Studio PC (0c56f8af-430b-4d36-b5d1-b0490403aa52)"))
+
+        val unknownEvent = recorder.recentEvents(query = "op-bbb").single()
+        val formattedUnknown = DiagnosticRecorder.formatEventForClipboard(
+            event = unknownEvent,
+            deviceNameResolver = deviceNames::get,
+        )
+        assertTrue(formattedUnknown.contains("device=deadbeef-0000-0000-0000-000000000000"))
+
+        val filteredBundle = recorder.exportFilteredBundleText(
+            events = byDeviceName,
+            metadata = mapOf("appVersion" to "0.1.0", "secretToken" to "topsecretvalue"),
+            filterSummary = "query=studio pc",
+            deviceNamesById = deviceNames,
+        )
+        assertTrue(filteredBundle.contains("# WindSend Diagnostic Bundle (Filtered)"))
+        assertTrue(filteredBundle.contains("exportedEventCount=1"))
+        assertTrue(filteredBundle.contains("filter=query=studio pc"))
+        assertTrue(filteredBundle.contains("device.0c56f8af-430b-4d36-b5d1-b0490403aa52=Studio PC"))
+        assertFalse(filteredBundle.contains("Unused Mac"))
+        assertFalse(filteredBundle.contains("topsecretvalue"))
+        assertTrue(filteredBundle.contains("transfer.upload.start"))
+        assertFalse(filteredBundle.contains("transfer.upload.failed"))
+    }
+
+    @Test
+    fun `change listeners notify on record and clear, isolate failures, and unsubscribe cleanly`() {
+        var clearedCallbackCount = 0
+        val recorder = DiagnosticRecorder(onCleared = { clearedCallbackCount++ })
+        var calls = 0
+
+        val faultyHandle = recorder.addChangeListener { error("listener boom") }
+        val handle = recorder.addChangeListener { calls++ }
+
+        recorder.record(DiagnosticLevel.INFO, DiagnosticStage.UI, "ui.tap")
+        assertEquals(1, calls)
+
+        recorder.clear()
+        assertEquals(1, clearedCallbackCount)
+        assertEquals(2, calls)
+
+        handle.close()
+        handle.close()
+        faultyHandle.close()
+
+        recorder.record(DiagnosticLevel.INFO, DiagnosticStage.UI, "ui.after_close")
+        assertEquals(2, calls)
+    }
 }

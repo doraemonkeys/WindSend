@@ -392,6 +392,28 @@
     <string name="diagnostics_clear_title">Clear diagnostic logs?</string>
     <string name="diagnostics_clear_message">Removes in-memory events and rotated JSONL log files on disk.</string>
     <string name="diagnostics_cold_start_label">Cold start first frame: %1$s</string>
+    <string name="diagnostics_live_tail_on">Live</string>
+    <string name="diagnostics_live_tail_paused">Paused</string>
+    <string name="diagnostics_live_tail_toggle_desc">Toggle live log streaming</string>
+    <plurals name="diagnostics_filtered_match_count">
+        <item quantity="one">%1$d / %2$d match</item>
+        <item quantity="other">%1$d / %2$d matches</item>
+    </plurals>
+    <string name="diagnostics_copy_filtered">Copy</string>
+    <string name="diagnostics_export_filtered">Export</string>
+    <string name="diagnostics_menu_copy_visible">Copy visible logs (%1$d)</string>
+    <string name="diagnostics_menu_export_visible">Export current view (%1$d)</string>
+    <string name="diagnostics_menu_export_filtered">Export filtered logs (%1$d)</string>
+    <string name="diagnostics_menu_export_full">Export full bundle</string>
+    <plurals name="diagnostics_filtered_copied">
+        <item quantity="one">Copied %1$d event</item>
+        <item quantity="other">Copied %1$d events</item>
+    </plurals>
+    <string name="diagnostics_copy_too_large">Too many logs for clipboard; use Export instead</string>
+    <string name="diagnostics_empty_title">No diagnostic events yet</string>
+    <string name="diagnostics_filtered_empty_title">No matching diagnostic events</string>
+    <string name="diagnostics_reset_filters">Reset</string>
+    <string name="diagnostics_previous_crash_notice">Previous session crashed; diagnostic log saved</string>
     <string name="diagnostics_stats_counts">Recorded: %1$d · Buffer: %2$d · Dropped: %3$d</string>
     <plurals name="diagnostics_stats_disk">
         <item quantity="one">Disk JSONL: %1$d file · %2$s</item>

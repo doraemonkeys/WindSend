@@ -116,4 +116,44 @@ class CrashDiagnosticHandlerTest {
             "Stack trace should not be truncated at standard 512-char field cap (was ${stack.length})",
         )
     }
+
+    @Test
+    fun `writes redacted crash marker on crash, consumes once, and clears when logs clear`() {
+        val markerFile = File(tempDir, "diagnostics/last-crash.marker")
+        val markerStore = CrashMarkerStore(markerFile)
+        assertEquals(null, markerStore.consume())
+
+        val recorder = DiagnosticRecorder(onCleared = markerStore::clear)
+        val handler = CrashDiagnosticHandler(
+            recorder = recorder,
+            delegate = null,
+            crashMarkerStore = markerStore,
+        )
+        handler.uncaughtException(
+            Thread("main"),
+            IllegalStateException("failed with key 00112233445566778899aabbccddeeff"),
+        )
+        assertTrue(markerFile.exists())
+
+        val consumed = markerStore.consume()
+        assertTrue(consumed != null)
+        assertEquals("IllegalStateException", consumed!!.exceptionType)
+        assertFalse(consumed.exceptionMessage.contains("00112233445566778899aabbccddeeff"))
+        assertTrue(consumed.exceptionMessage.contains("[REDACTED:len=32]"))
+        assertFalse(markerFile.exists())
+        // Subsequent launches must see null with no repeat nag.
+        assertEquals(null, markerStore.consume())
+
+        // Corrupt marker is gracefully ignored and removed.
+        markerFile.parentFile?.mkdirs()
+        markerFile.writeText("{corrupt")
+        assertEquals(null, markerStore.consume())
+        assertFalse(markerFile.exists())
+
+        // Clearing diagnostics logs also removes any unconsumed crash marker.
+        markerStore.write(1_700_000_000_000L, "RuntimeException", "boom")
+        assertTrue(markerFile.exists())
+        recorder.clear()
+        assertFalse(markerFile.exists())
+    }
 }
