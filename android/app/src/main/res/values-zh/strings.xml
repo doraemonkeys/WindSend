@@ -40,23 +40,32 @@
     <string name="device_ping_success">已连通 %1$s</string>
     <string name="device_copy_text_success">已复制：%1$s</string>
     <string name="device_copy_empty_text">已复制空文本</string>
-    <string name="device_copy_image_pending">桌面端剪贴板为图片（%1$s），图片落盘将随文件传输上线。</string>
-    <plurals name="device_copy_files_pending">
-        <item quantity="other">桌面端剪贴板包含 %1$d 个文件，文件下载将在下一里程碑上线。</item>
-    </plurals>
+    <string name="device_copy_image_saved">已保存图片 %1$s 并写入剪贴板</string>
+    <string name="device_copy_image_saved_only">已保存图片 %1$s</string>
     <string name="device_push_success">已推送到 %1$s</string>
-    <string name="device_push_empty_clipboard">本机剪贴板暂无可推送文本</string>
+    <string name="device_push_empty_clipboard">本机剪贴板为空，暂无可推送内容</string>
     <string name="device_sync_success_with_text">已与 %1$s 交换：%2$s</string>
     <string name="device_sync_success_empty">已与 %1$s 交换剪贴板</string>
-    <string name="device_sync_image_pending">已交换剪贴板，桌面端返回了图片（%1$s）。</string>
+    <string name="device_sync_image_saved">已与 %1$s 交换 · 已保存图片 %2$s</string>
     <string name="device_action_failed">操作失败：%1$s</string>
+    <string name="feedback_action_open">打开</string>
+    <string name="feedback_action_share">分享</string>
+    <string name="feedback_share_chooser">分享收到的内容</string>
+    <string name="feedback_open_failed">未找到可打开此文件的应用</string>
     <string name="transfer_preparing">正在准备文件…</string>
+    <string name="transfer_preparing_download">正在准备下载…</string>
     <string name="transfer_cancel">取消传输</string>
     <string name="transfer_sent_dirs">已在 %1$s 创建目录</string>
     <plurals name="transfer_sent_files_summary">
         <item quantity="other">已发送 %1$d 个文件到 %2$s（%3$s · %4$s）</item>
     </plurals>
-    <string name="transfer_cancelled">已取消向 %1$s 传输</string>
+    <string name="transfer_received_dirs">已从 %1$s 创建目录</string>
+    <plurals name="transfer_received_files_summary">
+        <item quantity="other">已从 %2$s 保存 %1$d 个文件（%3$s · %4$s）</item>
+    </plurals>
+    <string name="transfer_received_single_image_copied">已保存 %1$s 并写入剪贴板（%2$s）</string>
+    <string name="transfer_cancelled">已取消向 %1$s 上传</string>
+    <string name="transfer_download_cancelled">已取消从 %1$s 下载</string>
     <string name="share_select_device_title">发送到设备</string>
     <string name="share_payload_text_label">分享文本</string>
     <plurals name="share_payload_files_label">
@@ -116,6 +125,11 @@
     <string name="settings_section_general">常规</string>
     <string name="settings_local_device_name">本机设备名称</string>
     <string name="settings_local_device_name_hint">推送内容时在桌面端通知中显示</string>
+    <string name="settings_file_save_dir">文件保存目录</string>
+    <string name="settings_file_save_dir_default">Download/WindSend（默认）</string>
+    <string name="settings_image_save_dir">图片保存目录</string>
+    <string name="settings_image_save_dir_default">Pictures/WindSend（默认）</string>
+    <string name="settings_save_dir_reset">恢复默认</string>
     <string name="settings_section_appearance">外观</string>
     <string name="settings_follow_system_theme">跟随系统主题</string>
     <string name="settings_dynamic_color">动态取色（Material You）</string>

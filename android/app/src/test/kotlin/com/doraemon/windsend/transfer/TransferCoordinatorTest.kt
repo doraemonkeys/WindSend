@@ -2,8 +2,11 @@ package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.io.ResolvedUploadBatch
+import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteResponseHead
+import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.client.WindSendSession
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
@@ -14,10 +17,17 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
+import com.doraemon.windsend.protocol.io.FileChannelByteSink
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
+import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
 import com.doraemon.windsend.protocol.transfer.OpenedSession
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
@@ -29,16 +39,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class TransferCoordinatorTest {
     @get:Rule
@@ -99,18 +112,25 @@ class TransferCoordinatorTest {
                 },
             )
 
-            // Same device must reject concurrent overlapping transfer cleanly.
-            val busyHandle = coordinator.startUpload(
+            // Same device must reject concurrent overlapping upload or download cleanly.
+            val busyUpload = coordinator.startUpload(
                 deviceId = "dev-1",
                 resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
-            )
-            val busyOutcome = busyHandle.awaitOutcome()
-            assertTrue(busyOutcome is TransferOutcome.Failed)
+            ).awaitOutcome()
+            assertTrue(busyUpload is TransferOutcome.Failed)
+
+            val busyDownload = coordinator.startDownload(
+                deviceId = "dev-1",
+                items = listOf(RouteTransferInfo("/tmp/a.txt", 10L, PathType.FILE)),
+            ).awaitOutcome()
+            assertTrue(busyDownload is TransferOutcome.Failed)
+            assertEquals(TransferDirection.DOWNLOAD, busyDownload.direction)
             assertTrue(coordinator.activeTransfers.value.containsKey("dev-1"))
 
             firstHandle.cancel()
             val cancelledOutcome = firstHandle.awaitOutcome()
             assertTrue(cancelledOutcome is TransferOutcome.Cancelled)
+            assertEquals(TransferDirection.UPLOAD, cancelledOutcome.direction)
             assertFalse(coordinator.activeTransfers.value.containsKey("dev-1"))
             assertFalse("Temp spool file must be deleted when cancelled", spoolFile.exists())
         } finally {
@@ -163,8 +183,74 @@ class TransferCoordinatorTest {
             val o2 = h2.awaitOutcome()
             assertTrue("Expected success on dev1, got $o1", o1 is TransferOutcome.Success)
             assertTrue("Expected success on dev2, got $o2", o2 is TransferOutcome.Success)
-            assertEquals(1, (o1 as TransferOutcome.Success).result.fileCount)
-            assertEquals(payload.size.toLong(), o1.result.totalBytes)
+            val uploaded1 = ((o1 as TransferOutcome.Success).completed as CompletedTransfer.Uploaded).result
+            assertEquals(1, uploaded1.fileCount)
+            assertEquals(payload.size.toLong(), uploaded1.totalBytes)
+            assertTrue(coordinator.activeTransfers.value.isEmpty())
+        } finally {
+            scope.cancel()
+            serverPool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadsSingleImageAndMirrorsToClipboardCallback() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverPool = Executors.newCachedThreadPool()
+        val dev = sampleProfile("dev-dl", "Desktop-Win")
+        val remoteImagePath = """C:\Users\Alice\Pictures\shot.png"""
+        val imagePayload = ByteArray(12 * 1024) { ((it * 7 + 3) and 0xFF).toByte() }
+        val clipboardMirrors = AtomicInteger(0)
+        val outputRoot = tempFolder.newFolder("downloads")
+
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    val transport = createInMemoryAutoAckTransport(
+                        executor = serverPool,
+                        downloadableFiles = mapOf(remoteImagePath to imagePayload),
+                    )
+                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+                    val session = WindSendSession(
+                        connection = transport,
+                        localDeviceName = "Pixel-Unit",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    )
+                    OpenedSession(session, ConnectionMode.DIRECT)
+                },
+                destinationFactory = tempDestinationFactory(outputRoot),
+                onSingleImageDownloaded = { saved ->
+                    assertEquals("shot.png", saved.displayName)
+                    assertEquals(DownloadTargetBucket.IMAGES, saved.bucket)
+                    clipboardMirrors.incrementAndGet()
+                    true
+                },
+            )
+
+            val outcome = coordinator.startDownload(
+                deviceId = dev.id,
+                items = listOf(
+                    RouteTransferInfo(
+                        remotePath = remoteImagePath,
+                        size = imagePayload.size.toLong(),
+                        type = PathType.FILE,
+                        savePath = "",
+                    ),
+                ),
+            ).awaitOutcome()
+
+            assertTrue("Expected download success, got $outcome", outcome is TransferOutcome.Success)
+            val success = outcome as TransferOutcome.Success
+            assertEquals(TransferDirection.DOWNLOAD, success.direction)
+            val downloaded = success.completed as CompletedTransfer.Downloaded
+            assertTrue(downloaded.copiedSingleImageToClipboard)
+            assertEquals(1, clipboardMirrors.get())
+            assertEquals(1, downloaded.result.fileCount)
+            assertArrayEquals(imagePayload, File(outputRoot, "images/shot.png").readBytes())
             assertTrue(coordinator.activeTransfers.value.isEmpty())
         } finally {
             scope.cancel()
@@ -176,6 +262,8 @@ class TransferCoordinatorTest {
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,
         connector: SessionConnector,
+        destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
+        onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
     ): TransferCoordinator {
         val diagnostics = DiagnosticRecorder()
         val discovery = object : DeviceDiscoveryService {
@@ -196,11 +284,39 @@ class TransferCoordinatorTest {
             scope = scope,
             actionExecutor = executor,
             uploader = FileUploader(diagnostics = diagnostics),
+            downloader = FileDownloader(diagnostics = diagnostics),
+            destinationFactoryProvider = { destinationFactory },
             resolveProfile = { id -> profiles[id] },
             onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
             localDeviceNameProvider = { "Pixel-Unit" },
             connectorFactory = { _, _ -> connector },
+            onSingleImageDownloaded = onSingleImageDownloaded,
         )
+    }
+
+    private fun tempDestinationFactory(root: File): DownloadDestinationFactory {
+        return object : DownloadDestinationFactory {
+            override suspend fun createDirectory(relativePath: String) {
+                File(root, "files/$relativePath").mkdirs()
+            }
+
+            override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget {
+                val sub = if (entry.bucket == DownloadTargetBucket.IMAGES) "images" else "files"
+                val target = File(root, "$sub/${entry.relativePath}")
+                val sink = FileChannelByteSink.create(target.toPath())
+                return OpenedDownloadTarget(
+                    sink = sink,
+                    descriptor = SavedDownloadItem(
+                        displayName = entry.fileName,
+                        relativePath = entry.relativePath,
+                        sizeBytes = entry.sizeBytes,
+                        bucket = entry.bucket,
+                        locationUri = target.toURI().toString(),
+                        mimeType = if (entry.bucket == DownloadTargetBucket.IMAGES) "image/png" else "application/octet-stream",
+                    ),
+                )
+            }
+        }
     }
 
     private fun singleFilePlan(name: String, payload: ByteArray): UploadPlan {
@@ -228,7 +344,10 @@ class TransferCoordinatorTest {
         )
     }
 
-    private fun createInMemoryAutoAckTransport(executor: java.util.concurrent.ExecutorService): TransportConnection {
+    private fun createInMemoryAutoAckTransport(
+        executor: java.util.concurrent.ExecutorService,
+        downloadableFiles: Map<String, ByteArray> = emptyMap(),
+    ): TransportConnection {
         val clientOut = PipedOutputStream()
         val serverIn = PipedInputStream(clientOut, 64 * 1024)
         val serverOut = PipedOutputStream()
@@ -239,6 +358,28 @@ class TransferCoordinatorTest {
                 while (true) {
                     val head = WireFrameCodec.readRequestHead(serverIn)
                     if (head.action == RouteAction.END_CONNECTION) break
+                    if (head.action == RouteAction.DOWNLOAD) {
+                        val payload = downloadableFiles[head.path]
+                        if (payload == null) {
+                            WireFrameCodec.writeResponseFrame(
+                                output = serverOut,
+                                head = RouteResponseHead(code = RouteResponseHead.HTTP_BAD_REQUEST, msg = "missing"),
+                            )
+                        } else {
+                            val slice = payload.copyOfRange(head.start.toInt(), head.end.toInt())
+                            WireFrameCodec.writeResponseFrame(
+                                output = serverOut,
+                                head = RouteResponseHead(
+                                    code = RouteResponseHead.HTTP_OK,
+                                    msg = "start download",
+                                    dataType = RouteDataType.BINARY,
+                                    dataLen = slice.size.toLong(),
+                                ),
+                                body = slice,
+                            )
+                        }
+                        continue
+                    }
                     if (head.dataLen > 0L) {
                         WireFrameCodec.readExactBytes(serverIn, head.dataLen.toInt())
                     }

@@ -1,9 +1,16 @@
 package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.io.ResolvedUploadBatch
+import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.protocol.transfer.DownloadResult
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transfer.UploadResult
 import kotlinx.coroutines.CancellationException
@@ -23,15 +30,21 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+enum class TransferDirection {
+    UPLOAD,
+    DOWNLOAD,
+}
+
 enum class TransferPhase {
     PREPARING,
-    UPLOADING,
+    TRANSFERRING,
 }
 
 data class ActiveTransferState(
     val transferId: String,
     val deviceId: String,
     val deviceName: String,
+    val direction: TransferDirection,
     val phase: TransferPhase,
     val transferredBytes: Long = 0L,
     val totalBytes: Long = 0L,
@@ -49,24 +62,37 @@ data class ActiveTransferState(
         }
 }
 
+sealed interface CompletedTransfer {
+    data class Uploaded(val result: UploadResult) : CompletedTransfer
+
+    data class Downloaded(
+        val result: DownloadResult,
+        val copiedSingleImageToClipboard: Boolean = false,
+    ) : CompletedTransfer
+}
+
 sealed interface TransferOutcome {
     val deviceId: String
     val deviceName: String
+    val direction: TransferDirection
 
     data class Success(
         override val deviceId: String,
         override val deviceName: String,
-        val result: UploadResult,
+        override val direction: TransferDirection,
+        val completed: CompletedTransfer,
     ) : TransferOutcome
 
     data class Cancelled(
         override val deviceId: String,
         override val deviceName: String,
+        override val direction: TransferDirection,
     ) : TransferOutcome
 
     data class Failed(
         override val deviceId: String,
         override val deviceName: String,
+        override val direction: TransferDirection,
         val errorMessage: String,
     ) : TransferOutcome
 }
@@ -87,24 +113,26 @@ class TransferHandle(
 }
 
 /**
- * Application-scoped coordinator owning active file upload lifecycles independently of Compose
- * Activity / navigation scopes.
+ * Application-scoped coordinator owning active upload and download lifecycles independently of
+ * Compose Activity / navigation scopes.
  *
  * Design rationale:
- * - Transfers survive screen rotation and navigation between Home, Settings, and Diagnostics.
- * - Both `HomeScreen` and `ShareReceiverActivity` observe the exact same [activeTransfers] stream
- *   and cancellation handles without duplicating retry or progress state machines.
- * - Enforces at most one active transfer per target device while allowing transfers to distinct
- *   devices to run concurrently.
+ * - Both uploads and downloads survive screen rotation and navigation between Home, Settings, and
+ *   Diagnostics without dropping sockets or losing progress.
+ * - `HomeScreen`, `DeviceCard`, and `ShareReceiverActivity` observe the exact same [activeTransfers]
+ *   and [completionEvents] streams with unified cancellation and per-device concurrency guards.
  */
 class TransferCoordinator(
     private val scope: CoroutineScope,
     private val actionExecutor: DeviceActionExecutor,
     private val uploader: FileUploader,
+    private val downloader: FileDownloader,
+    private val destinationFactoryProvider: () -> DownloadDestinationFactory,
     private val resolveProfile: (String) -> DeviceProfile?,
     private val onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
     private val localDeviceNameProvider: () -> String,
     private val connectorFactory: (DeviceProfile, String) -> SessionConnector,
+    private val onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
 ) {
     private val _activeTransfers = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = _activeTransfers.asStateFlow()
@@ -120,6 +148,54 @@ class TransferCoordinator(
         resolveBatch: suspend () -> ResolvedUploadBatch,
         emitGlobalCompletionEvent: Boolean = true,
     ): TransferHandle {
+        return launchDeviceTransfer(
+            deviceId = deviceId,
+            direction = TransferDirection.UPLOAD,
+            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+        ) { transferId, profile ->
+            executeUpload(
+                transferId = transferId,
+                deviceId = profile.id,
+                deviceName = profile.name,
+                resolveBatch = resolveBatch,
+            )
+        }
+    }
+
+    fun startDownload(
+        deviceId: String,
+        items: List<RouteTransferInfo>,
+        emitGlobalCompletionEvent: Boolean = true,
+    ): TransferHandle {
+        return launchDeviceTransfer(
+            deviceId = deviceId,
+            direction = TransferDirection.DOWNLOAD,
+            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+        ) { transferId, profile ->
+            executeDownload(
+                transferId = transferId,
+                deviceId = profile.id,
+                deviceName = profile.name,
+                items = items,
+            )
+        }
+    }
+
+    fun cancelDeviceTransfer(deviceId: String) {
+        activeJobsByDevice[deviceId]?.job?.cancel(CancellationException("Transfer cancelled by user"))
+    }
+
+    fun cancelTransfer(transferId: String) {
+        val entry = activeJobsByDevice.values.firstOrNull { it.transferId == transferId }
+        entry?.job?.cancel(CancellationException("Transfer cancelled by user"))
+    }
+
+    private fun launchDeviceTransfer(
+        deviceId: String,
+        direction: TransferDirection,
+        emitGlobalCompletionEvent: Boolean,
+        runTransfer: suspend (transferId: String, profile: DeviceProfile) -> TransferOutcome,
+    ): TransferHandle {
         val initialProfile = resolveProfile(deviceId)
         val transferId = UUID.randomUUID().toString()
         val outcomeDeferred = CompletableDeferred<TransferOutcome>()
@@ -128,6 +204,7 @@ class TransferCoordinator(
             val missing = TransferOutcome.Failed(
                 deviceId = deviceId,
                 deviceName = deviceId,
+                direction = direction,
                 errorMessage = "Device no longer exists",
             )
             outcomeDeferred.complete(missing)
@@ -138,6 +215,7 @@ class TransferCoordinator(
             transferId = transferId,
             deviceId = initialProfile.id,
             deviceName = initialProfile.name,
+            direction = direction,
             phase = TransferPhase.PREPARING,
         )
 
@@ -147,12 +225,7 @@ class TransferCoordinator(
                 false
             } else {
                 val created = scope.launch(start = CoroutineStart.LAZY) {
-                    val outcome = executeUpload(
-                        transferId = transferId,
-                        deviceId = initialProfile.id,
-                        deviceName = initialProfile.name,
-                        resolveBatch = resolveBatch,
-                    )
+                    val outcome = runTransfer(transferId, initialProfile)
                     synchronized(lock) {
                         if (activeJobsByDevice[deviceId]?.transferId == transferId) {
                             activeJobsByDevice.remove(deviceId)
@@ -178,6 +251,7 @@ class TransferCoordinator(
             val busy = TransferOutcome.Failed(
                 deviceId = initialProfile.id,
                 deviceName = initialProfile.name,
+                direction = direction,
                 errorMessage = "Another transfer is already running for ${initialProfile.name}",
             )
             outcomeDeferred.complete(busy)
@@ -192,15 +266,6 @@ class TransferCoordinator(
         )
     }
 
-    fun cancelDeviceTransfer(deviceId: String) {
-        activeJobsByDevice[deviceId]?.job?.cancel(CancellationException("Transfer cancelled by user"))
-    }
-
-    fun cancelTransfer(transferId: String) {
-        val entry = activeJobsByDevice.values.firstOrNull { it.transferId == transferId }
-        entry?.job?.cancel(CancellationException("Transfer cancelled by user"))
-    }
-
     private suspend fun executeUpload(
         transferId: String,
         deviceId: String,
@@ -213,13 +278,14 @@ class TransferCoordinator(
                     return TransferOutcome.Failed(
                         deviceId = deviceId,
                         deviceName = deviceName,
+                        direction = TransferDirection.UPLOAD,
                         errorMessage = "No files or folders available to upload",
                     )
                 }
 
                 updateTransferState(deviceId, transferId) { state ->
                     state.copy(
-                        phase = TransferPhase.UPLOADING,
+                        phase = TransferPhase.TRANSFERRING,
                         totalBytes = batch.plan.totalBytes,
                         totalFiles = batch.plan.totalFiles,
                         currentFileName = batch.plan.files.firstOrNull()?.displayName
@@ -249,7 +315,7 @@ class TransferCoordinator(
                         onProgress = { snap ->
                             updateTransferState(deviceId, transferId) { state ->
                                 state.copy(
-                                    phase = TransferPhase.UPLOADING,
+                                    phase = TransferPhase.TRANSFERRING,
                                     transferredBytes = snap.transferredBytes,
                                     totalBytes = snap.totalBytes,
                                     completedFiles = snap.completedFiles,
@@ -261,14 +327,120 @@ class TransferCoordinator(
                         },
                     )
                 }
-                TransferOutcome.Success(deviceId = deviceId, deviceName = deviceName, result = result)
+                TransferOutcome.Success(
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    direction = TransferDirection.UPLOAD,
+                    completed = CompletedTransfer.Uploaded(result),
+                )
             }
         } catch (_: CancellationException) {
-            TransferOutcome.Cancelled(deviceId = deviceId, deviceName = deviceName)
+            TransferOutcome.Cancelled(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                direction = TransferDirection.UPLOAD,
+            )
         } catch (err: Throwable) {
             TransferOutcome.Failed(
                 deviceId = deviceId,
                 deviceName = deviceName,
+                direction = TransferDirection.UPLOAD,
+                errorMessage = err.message ?: err::class.java.simpleName,
+            )
+        }
+    }
+
+    private suspend fun executeDownload(
+        transferId: String,
+        deviceId: String,
+        deviceName: String,
+        items: List<RouteTransferInfo>,
+    ): TransferOutcome {
+        return try {
+            val plan = DownloadPlan.fromServerItems(items)
+            if (plan.isEmpty) {
+                return TransferOutcome.Failed(
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    direction = TransferDirection.DOWNLOAD,
+                    errorMessage = "Desktop returned no downloadable files",
+                )
+            }
+
+            updateTransferState(deviceId, transferId) { state ->
+                state.copy(
+                    phase = TransferPhase.TRANSFERRING,
+                    totalBytes = plan.totalBytes,
+                    totalFiles = plan.totalFiles,
+                    currentFileName = plan.files.firstOrNull()?.fileName
+                        ?: plan.directories.firstOrNull().orEmpty(),
+                )
+            }
+
+            val localName = localDeviceNameProvider()
+            var firstResponseAccepted = false
+            val result = actionExecutor.execute(
+                deviceId = deviceId,
+                actionName = "download",
+                localDeviceName = localName,
+                resolveProfile = { resolveProfile(deviceId) },
+                onIpDiscovered = onIpDiscovered,
+                shouldRediscover = { err -> !firstResponseAccepted && err.errorKind.triggersLanRediscovery },
+            ) { currentProfile ->
+                firstResponseAccepted = false
+                downloader.download(
+                    plan = plan,
+                    deviceId = currentProfile.id,
+                    connector = connectorFactory(currentProfile, localName),
+                    destinationFactory = destinationFactoryProvider(),
+                    maxConcurrency = currentProfile.downloadThreads.coerceAtLeast(1),
+                    onFirstResponseAccepted = { firstResponseAccepted = true },
+                    onProgress = { snap ->
+                        updateTransferState(deviceId, transferId) { state ->
+                            state.copy(
+                                phase = TransferPhase.TRANSFERRING,
+                                transferredBytes = snap.transferredBytes,
+                                totalBytes = snap.totalBytes,
+                                completedFiles = snap.completedFiles,
+                                totalFiles = snap.totalFiles,
+                                currentFileName = snap.currentFileName,
+                                bytesPerSecond = snap.bytesPerSecond,
+                            )
+                        }
+                    },
+                )
+            }
+
+            val copiedImageToClipboard = if (
+                result.fileCount == 1 &&
+                result.savedItems.size == 1 &&
+                result.savedItems.first().bucket == DownloadTargetBucket.IMAGES
+            ) {
+                runCatching { onSingleImageDownloaded(result.savedItems.first()) }.getOrDefault(false)
+            } else {
+                false
+            }
+
+            TransferOutcome.Success(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                direction = TransferDirection.DOWNLOAD,
+                completed = CompletedTransfer.Downloaded(
+                    result = result,
+                    copiedSingleImageToClipboard = copiedImageToClipboard,
+                ),
+            )
+        } catch (_: CancellationException) {
+            TransferOutcome.Cancelled(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                direction = TransferDirection.DOWNLOAD,
+            )
+        } catch (err: Throwable) {
+            TransferOutcome.Failed(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                direction = TransferDirection.DOWNLOAD,
                 errorMessage = err.message ?: err::class.java.simpleName,
             )
         }

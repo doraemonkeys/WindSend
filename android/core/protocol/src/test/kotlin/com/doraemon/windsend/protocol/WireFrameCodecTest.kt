@@ -1,6 +1,9 @@
 package com.doraemon.windsend.protocol
 
+import com.doraemon.windsend.protocol.io.ByteArrayByteSink
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -117,6 +120,64 @@ class WireFrameCodecTest {
 
         assertThrows(ProtocolException.Framing::class.java) {
             WireFrameCodec.readResponseFrame(ByteArrayInputStream(out.toByteArray()), maxBodyBytes = 4)
+        }
+    }
+
+    @Test
+    fun `streams response body into PositionedByteSink with tiny reusable buffer and handles errors`() {
+        val payload = ByteArray(4096) { ((it * 19 + 5) and 0xFF).toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        WireFrameCodec.writeResponseFrame(
+            output = out,
+            head = RouteResponseHead(
+                code = RouteResponseHead.HTTP_OK,
+                msg = "start download",
+                dataType = RouteDataType.BINARY,
+                dataLen = payload.size.toLong(),
+            ),
+            body = payload,
+        )
+
+        val sink = ByteArrayByteSink(sizeBytes = 6000)
+        var reportedBytes = 0
+        val head = WireFrameCodec.readResponseHeadAndStreamBody(
+            input = ByteArrayInputStream(out.toByteArray()),
+            expectedBytes = payload.size.toLong(),
+            sink = sink,
+            startPosition = 1000L,
+            buffer = ByteArray(137),
+            onBytesWritten = { reportedBytes += it },
+        )
+        assertTrue(head.isSuccess)
+        assertEquals(payload.size, reportedBytes)
+        assertArrayEquals(payload, sink.toByteArray().copyOfRange(1000, 1000 + payload.size))
+
+        // Non-200 error header returns without writing to sink.
+        val errOut = java.io.ByteArrayOutputStream()
+        WireFrameCodec.writeResponseFrame(
+            output = errOut,
+            head = RouteResponseHead(code = RouteResponseHead.HTTP_BAD_REQUEST, msg = "file not exists"),
+        )
+        val errSink = ByteArrayByteSink(sizeBytes = 16)
+        val errHead = WireFrameCodec.readResponseHeadAndStreamBody(
+            input = ByteArrayInputStream(errOut.toByteArray()),
+            expectedBytes = 16L,
+            sink = errSink,
+            startPosition = 0L,
+            buffer = ByteArray(16),
+        )
+        assertFalse(errHead.isSuccess)
+        assertEquals(RouteResponseHead.HTTP_BAD_REQUEST, errHead.code)
+
+        // Mismatched declared dataLen throws Framing.
+        assertThrows(ProtocolException.Framing::class.java) {
+            WireFrameCodec.readResponseHeadAndStreamBody(
+                input = ByteArrayInputStream(out.toByteArray()),
+                expectedBytes = 100L,
+                sink = ByteArrayByteSink(sizeBytes = 100),
+                startPosition = 0L,
+                buffer = ByteArray(64),
+            )
         }
     }
 }

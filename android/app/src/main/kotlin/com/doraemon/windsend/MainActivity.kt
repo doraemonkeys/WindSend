@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
                     AppDestination.HOME -> HomeScreen(
                         isDarkTheme = effectiveDark,
                         selectedSeed = settings.colorSeed,
+                        fileSaveTreeUri = settings.fileSaveTreeUri,
+                        imageSaveTreeUri = settings.imageSaveTreeUri,
                         deviceStoreState = deviceStoreState,
                         activeTransfers = activeTransfers,
                         transferCompletions = graph.transferCompletions,
@@ -101,9 +103,9 @@ class MainActivity : ComponentActivity() {
                         onToggleDeviceExpanded = graph::toggleDeviceExpanded,
                         onPingDevice = graph::pingDevice,
                         onCopyFromDevice = graph::copyFromDevice,
-                        onReadLocalClipboardText = graph.clipboardBridge::readText,
+                        onPushClipboardToDevice = graph::pushClipboardToDevice,
                         onSendTextToDevice = graph::sendTextToDevice,
-                        onSyncTextWithDevice = graph::syncTextWithDevice,
+                        onSyncClipboardWithDevice = graph::syncClipboardWithDevice,
                         onUploadFilesToDevice = { deviceId, uris ->
                             graph.startFileUpload(deviceId = deviceId, uris = uris)
                         },
@@ -119,6 +121,8 @@ class MainActivity : ComponentActivity() {
                         recordedEventCount = graph.diagnostics.stats().totalRecorded,
                         onBack = { destination = AppDestination.HOME },
                         onLocalDeviceNameChanged = graph::updateLocalDeviceName,
+                        onFileSaveTreeChanged = graph::updateFileSaveTreeUri,
+                        onImageSaveTreeChanged = graph::updateImageSaveTreeUri,
                         onFollowSystemThemeChanged = { followSystem ->
                             val next = if (followSystem) {
                                 ThemePreference.FOLLOW_SYSTEM

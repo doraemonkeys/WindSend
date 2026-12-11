@@ -29,8 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -38,6 +36,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,21 +44,28 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
-import com.doraemon.windsend.protocol.client.CopyPayload
+import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.protocol.client.MatchOutcome
-import com.doraemon.windsend.protocol.client.SyncClipboardPayload
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.runtime.CopyActionResult
+import com.doraemon.windsend.runtime.PushActionResult
+import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.ui.theme.AppColorSeed
@@ -70,14 +76,16 @@ import kotlinx.coroutines.launch
  * High-frequency primary surface modeled directly after WindSend's existing home shell:
  * TopAppBar + immediate Device List canvas (pull-to-refresh swaps clipboard) + Add Device FAB.
  *
- * Diagnostics and debug tooling stay intentionally tucked inside Settings so low-frequency
- * inspection never crowds the primary copy/paste/send workflow.
+ * Diagnostics, save-directory customization, and debug tooling stay intentionally tucked inside
+ * Settings so low-frequency controls never crowd the primary Copy / Push / Transfer workflow.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     isDarkTheme: Boolean,
     selectedSeed: AppColorSeed,
+    fileSaveTreeUri: String?,
+    imageSaveTreeUri: String?,
     deviceStoreState: DeviceStoreState,
     activeTransfers: Map<String, ActiveTransferState>,
     transferCompletions: SharedFlow<TransferCompletionEvent>,
@@ -91,17 +99,36 @@ fun HomeScreen(
     onDeleteDevice: suspend (String) -> Unit,
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
     onPingDevice: suspend (String) -> Unit,
-    onCopyFromDevice: suspend (String) -> CopyPayload,
-    onReadLocalClipboardText: () -> String?,
+    onCopyFromDevice: suspend (String) -> CopyActionResult,
+    onPushClipboardToDevice: suspend (String) -> PushActionResult,
     onSendTextToDevice: suspend (String, String) -> Unit,
-    onSyncTextWithDevice: suspend (String, String) -> SyncClipboardPayload,
+    onSyncClipboardWithDevice: suspend (String) -> SyncActionResult,
     onUploadFilesToDevice: (String, List<Uri>) -> Unit,
     onUploadFolderToDevice: (String, Uri) -> Unit,
     onCancelDeviceTransfer: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val resources = LocalResources.current
-    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    var feedbackSeq by remember { mutableLongStateOf(0L) }
+    var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
+
+    fun postFeedback(
+        message: String,
+        isError: Boolean = false,
+        openTarget: FeedbackOpenTarget? = null,
+        shareTarget: FeedbackShareTarget? = null,
+    ) {
+        feedbackSeq += 1L
+        activeFeedback = ActionFeedback(
+            id = feedbackSeq,
+            message = message,
+            isError = isError,
+            openTarget = openTarget,
+            shareTarget = shareTarget,
+        )
+    }
 
     var showColorMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -135,50 +162,135 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(transferCompletions) {
+    LaunchedEffect(transferCompletions, fileSaveTreeUri, imageSaveTreeUri) {
         transferCompletions.collect { event ->
-            val message = when (val outcome = event.outcome) {
-                is TransferOutcome.Success -> {
-                    val res = outcome.result
-                    if (res.fileCount == 0 && res.emptyDirCount > 0) {
-                        resources.getString(R.string.transfer_sent_dirs, outcome.deviceName)
-                    } else {
-                        resources.getQuantityString(
-                            R.plurals.transfer_sent_files_summary,
-                            res.fileCount,
-                            res.fileCount,
-                            outcome.deviceName,
-                            TransferFormatting.formatBytes(res.totalBytes),
-                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+            when (val outcome = event.outcome) {
+                is TransferOutcome.Success -> when (val completed = outcome.completed) {
+                    is CompletedTransfer.Uploaded -> {
+                        val res = completed.result
+                        val message = if (res.fileCount == 0 && res.emptyDirCount > 0) {
+                            resources.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                        } else {
+                            resources.getQuantityString(
+                                R.plurals.transfer_sent_files_summary,
+                                res.fileCount,
+                                res.fileCount,
+                                outcome.deviceName,
+                                TransferFormatting.formatBytes(res.totalBytes),
+                                TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                            )
+                        }
+                        postFeedback(message)
+                    }
+
+                    is CompletedTransfer.Downloaded -> {
+                        val res = completed.result
+                        val savedItems = res.savedItems
+                        val allImages = savedItems.isNotEmpty() &&
+                            savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
+                        val openTarget = when {
+                            res.fileCount == 1 && savedItems.size == 1 -> {
+                                val item = savedItems.first()
+                                FeedbackOpenTarget.SingleFile(
+                                    uri = item.locationUri.toUri(),
+                                    mimeType = item.mimeType,
+                                )
+                            }
+
+                            else -> FeedbackOpenTarget.SavedDirectory(
+                                customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
+                                isImagesBucket = allImages,
+                            )
+                        }
+                        val shareTarget = if (savedItems.isNotEmpty()) {
+                            val shareMime = if (savedItems.size == 1) {
+                                savedItems.first().mimeType
+                            } else if (allImages) {
+                                "image/*"
+                            } else {
+                                "*/*"
+                            }
+                            FeedbackShareTarget.Files(
+                                uris = savedItems.map { it.locationUri.toUri() },
+                                mimeType = shareMime,
+                            )
+                        } else {
+                            null
+                        }
+                        val message = when {
+                            res.fileCount == 0 && res.directoryCount > 0 -> {
+                                resources.getString(R.string.transfer_received_dirs, outcome.deviceName)
+                            }
+
+                            completed.copiedSingleImageToClipboard && savedItems.size == 1 -> {
+                                resources.getString(
+                                    R.string.transfer_received_single_image_copied,
+                                    savedItems.first().displayName,
+                                    TransferFormatting.formatBytes(res.totalBytes),
+                                )
+                            }
+
+                            else -> resources.getQuantityString(
+                                R.plurals.transfer_received_files_summary,
+                                res.fileCount,
+                                res.fileCount,
+                                outcome.deviceName,
+                                TransferFormatting.formatBytes(res.totalBytes),
+                                TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                            )
+                        }
+                        postFeedback(
+                            message = message,
+                            openTarget = openTarget,
+                            shareTarget = shareTarget,
                         )
                     }
                 }
 
-                is TransferOutcome.Cancelled -> resources.getString(
-                    R.string.transfer_cancelled,
-                    outcome.deviceName,
-                )
+                is TransferOutcome.Cancelled -> {
+                    val msgRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
+                        R.string.transfer_download_cancelled
+                    } else {
+                        R.string.transfer_cancelled
+                    }
+                    postFeedback(resources.getString(msgRes, outcome.deviceName))
+                }
 
-                is TransferOutcome.Failed -> resources.getString(
-                    R.string.device_action_failed,
-                    outcome.errorMessage,
-                )
+                is TransferOutcome.Failed -> {
+                    postFeedback(
+                        message = resources.getString(R.string.device_action_failed, outcome.errorMessage),
+                        isError = true,
+                    )
+                }
             }
-            snackbarHostState.showSnackbar(message)
         }
     }
 
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
-    fun runDeviceTask(device: DeviceProfile, task: suspend () -> String) {
+    fun runDeviceTask(device: DeviceProfile, task: suspend () -> ActionFeedback?) {
         if (device.id in busyDeviceIds) return
         busyDeviceIds = busyDeviceIds + device.id
         scope.launch {
-            val message = runCatching { task() }.getOrElse { err ->
-                resources.getString(R.string.device_action_failed, err.message ?: err::class.java.simpleName)
+            val feedback = runCatching { task() }.getOrElse { err ->
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(
+                        R.string.device_action_failed,
+                        err.message ?: err::class.java.simpleName,
+                    ),
+                    isError = true,
+                )
             }
             busyDeviceIds = busyDeviceIds - device.id
-            snackbarHostState.showSnackbar(message)
+            if (feedback != null) {
+                postFeedback(
+                    message = feedback.message,
+                    isError = feedback.isError,
+                    openTarget = feedback.openTarget,
+                    shareTarget = feedback.shareTarget,
+                )
+            }
         }
     }
 
@@ -187,31 +299,103 @@ fun HomeScreen(
         busyDeviceIds = busyDeviceIds + device.id
         if (fromPullRefresh) isRefreshing = true
         scope.launch {
-            val message = runCatching {
-                val localText = onReadLocalClipboardText().orEmpty()
-                when (val swapped = onSyncTextWithDevice(device.id, localText)) {
-                    is SyncClipboardPayload.Text -> if (swapped.text.isEmpty()) {
-                        resources.getString(R.string.device_sync_success_empty, device.name)
+            val feedback = runCatching {
+                when (val swapped = onSyncClipboardWithDevice(device.id)) {
+                    is SyncActionResult.TextReceived -> if (swapped.receivedText.isEmpty()) {
+                        ActionFeedback(
+                            id = 0L,
+                            message = resources.getString(R.string.device_sync_success_empty, device.name),
+                        )
                     } else {
-                        resources.getString(R.string.device_sync_success_with_text, device.name, previewText(swapped.text))
+                        ActionFeedback(
+                            id = 0L,
+                            message = resources.getString(
+                                R.string.device_sync_success_with_text,
+                                device.name,
+                                previewText(swapped.receivedText),
+                            ),
+                            shareTarget = FeedbackShareTarget.Text(swapped.receivedText),
+                        )
                     }
 
-                    is SyncClipboardPayload.Image -> resources.getString(
-                        R.string.device_sync_image_pending,
-                        swapped.fileName,
+                    is SyncActionResult.ImageReceived -> ActionFeedback(
+                        id = 0L,
+                        message = resources.getString(
+                            R.string.device_sync_image_saved,
+                            device.name,
+                            swapped.saved.displayName,
+                        ),
+                        openTarget = FeedbackOpenTarget.SingleFile(
+                            uri = swapped.saved.uri,
+                            mimeType = swapped.saved.mimeType,
+                        ),
+                        shareTarget = FeedbackShareTarget.Files(
+                            uris = listOf(swapped.saved.uri),
+                            mimeType = swapped.saved.mimeType,
+                        ),
                     )
                 }
             }.getOrElse { err ->
-                resources.getString(R.string.device_action_failed, err.message ?: err::class.java.simpleName)
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(
+                        R.string.device_action_failed,
+                        err.message ?: err::class.java.simpleName,
+                    ),
+                    isError = true,
+                )
             }
             busyDeviceIds = busyDeviceIds - device.id
             isRefreshing = false
-            snackbarHostState.showSnackbar(message)
+            postFeedback(
+                message = feedback.message,
+                isError = feedback.isError,
+                openTarget = feedback.openTarget,
+                shareTarget = feedback.shareTarget,
+            )
         }
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            ActionFeedbackBar(
+                feedback = activeFeedback,
+                onOpen = { target ->
+                    val opened = when (target) {
+                        is FeedbackOpenTarget.SingleFile -> {
+                            FileActionLauncher.openFile(context, target.uri, target.mimeType)
+                        }
+
+                        is FeedbackOpenTarget.SavedDirectory -> {
+                            FileActionLauncher.openSavedDirectory(
+                                context = context,
+                                customTreeUriString = target.customTreeUri,
+                                isImagesBucket = target.isImagesBucket,
+                            )
+                        }
+                    }
+                    if (!opened) {
+                        postFeedback(
+                            message = resources.getString(R.string.feedback_open_failed),
+                            isError = true,
+                        )
+                    }
+                },
+                onShare = { target ->
+                    val chooserTitle = resources.getString(R.string.feedback_share_chooser)
+                    when (target) {
+                        is FeedbackShareTarget.Text -> {
+                            FileActionLauncher.shareText(context, target.text, chooserTitle)
+                        }
+
+                        is FeedbackShareTarget.Files -> {
+                            FileActionLauncher.shareFiles(context, target.uris, target.mimeType, chooserTitle)
+                        }
+                    }
+                },
+                onDismiss = { activeFeedback = null },
+            )
+        },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
@@ -282,11 +466,7 @@ fun HomeScreen(
                                 },
                                 onClick = {
                                     showOverflowMenu = false
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            resources.getString(R.string.home_history_coming_soon),
-                                        )
-                                    }
+                                    postFeedback(resources.getString(R.string.home_history_coming_soon))
                                 },
                             )
                             DropdownMenuItem(
@@ -343,40 +523,63 @@ fun HomeScreen(
                                 onCopy = {
                                     runDeviceTask(device) {
                                         when (val copied = onCopyFromDevice(device.id)) {
-                                            is CopyPayload.Text -> if (copied.text.isEmpty()) {
-                                                resources.getString(R.string.device_copy_empty_text)
+                                            is CopyActionResult.TextCopied -> if (copied.text.isEmpty()) {
+                                                ActionFeedback(
+                                                    id = 0L,
+                                                    message = resources.getString(R.string.device_copy_empty_text),
+                                                )
                                             } else {
-                                                resources.getString(
-                                                    R.string.device_copy_text_success,
-                                                    previewText(copied.text),
+                                                ActionFeedback(
+                                                    id = 0L,
+                                                    message = resources.getString(
+                                                        R.string.device_copy_text_success,
+                                                        previewText(copied.text),
+                                                    ),
+                                                    shareTarget = FeedbackShareTarget.Text(copied.text),
                                                 )
                                             }
 
-                                            is CopyPayload.Image -> resources.getString(
-                                                R.string.device_copy_image_pending,
-                                                copied.fileName,
-                                            )
+                                            is CopyActionResult.ImageSaved -> {
+                                                val msgRes = if (copied.copiedToClipboard) {
+                                                    R.string.device_copy_image_saved
+                                                } else {
+                                                    R.string.device_copy_image_saved_only
+                                                }
+                                                ActionFeedback(
+                                                    id = 0L,
+                                                    message = resources.getString(msgRes, copied.saved.displayName),
+                                                    openTarget = FeedbackOpenTarget.SingleFile(
+                                                        uri = copied.saved.uri,
+                                                        mimeType = copied.saved.mimeType,
+                                                    ),
+                                                    shareTarget = FeedbackShareTarget.Files(
+                                                        uris = listOf(copied.saved.uri),
+                                                        mimeType = copied.saved.mimeType,
+                                                    ),
+                                                )
+                                            }
 
-                                            is CopyPayload.Files -> resources.getQuantityString(
-                                                R.plurals.device_copy_files_pending,
-                                                copied.items.size,
-                                                copied.items.size,
-                                            )
+                                            // Inline DeviceCard progress strip immediately surfaces the active download.
+                                            is CopyActionResult.DownloadStarted -> null
                                         }
                                     }
                                 },
                                 onPush = {
-                                    val clipboardText = onReadLocalClipboardText()
-                                    if (clipboardText.isNullOrEmpty()) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                resources.getString(R.string.device_push_empty_clipboard),
+                                    runDeviceTask(device) {
+                                        when (onPushClipboardToDevice(device.id)) {
+                                            PushActionResult.EmptyClipboard -> ActionFeedback(
+                                                id = 0L,
+                                                message = resources.getString(R.string.device_push_empty_clipboard),
+                                                isError = true,
                                             )
-                                        }
-                                    } else {
-                                        runDeviceTask(device) {
-                                            onSendTextToDevice(device.id, clipboardText)
-                                            resources.getString(R.string.device_push_success, device.name)
+
+                                            is PushActionResult.TextPushed -> ActionFeedback(
+                                                id = 0L,
+                                                message = resources.getString(R.string.device_push_success, device.name),
+                                            )
+
+                                            // Inline DeviceCard progress strip surfaces clipboard image/file upload.
+                                            is PushActionResult.TransferStarted -> null
                                         }
                                     }
                                 },
@@ -393,7 +596,10 @@ fun HomeScreen(
                                 onPing = {
                                     runDeviceTask(device) {
                                         onPingDevice(device.id)
-                                        resources.getString(R.string.device_ping_success, device.name)
+                                        ActionFeedback(
+                                            id = 0L,
+                                            message = resources.getString(R.string.device_ping_success, device.name),
+                                        )
                                     }
                                 },
                                 onSyncClipboard = { triggerSync(device, fromPullRefresh = false) },
@@ -428,7 +634,10 @@ fun HomeScreen(
                 quickTextTarget = null
                 runDeviceTask(target) {
                     onSendTextToDevice(target.id, text)
-                    resources.getString(R.string.device_push_success, target.name)
+                    ActionFeedback(
+                        id = 0L,
+                        message = resources.getString(R.string.device_push_success, target.name),
+                    )
                 }
             },
             onDismiss = { quickTextTarget = null },

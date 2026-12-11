@@ -208,7 +208,7 @@ class WindSendClient(
             connectTimeoutMs = timeouts.connectMs,
             emitDiagnostics = true,
         ) { session, trace ->
-            val payload = session.copy(readTimeoutMs = timeouts.readMs)
+            val payload = session.copy(readTimeoutMs = timeouts.clipboardReadMs)
             trace?.milestone(
                 event = "rpc.copy.received",
                 level = DiagnosticLevel.DEBUG,
@@ -279,7 +279,7 @@ class WindSendClient(
             emitDiagnostics = true,
             extraStartFields = inputFields,
         ) { session, trace ->
-            val result = session.syncClipboard(input = input, readTimeoutMs = timeouts.readMs)
+            val result = session.syncClipboard(input = input, readTimeoutMs = timeouts.clipboardReadMs)
             trace?.milestone(
                 event = "rpc.syncClipboard.received",
                 level = DiagnosticLevel.DEBUG,

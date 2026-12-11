@@ -13,6 +13,9 @@ data class AppUiSettings(
     val useDynamicColor: Boolean = false,
     val diagnosticMinLevel: DiagnosticLevel = DiagnosticLevel.DEBUG,
     val localDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
+    // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
+    val fileSaveTreeUri: String? = null,
+    val imageSaveTreeUri: String? = null,
 ) {
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
@@ -25,6 +28,8 @@ enum class SettingField {
     USE_DYNAMIC_COLOR,
     DIAGNOSTIC_MIN_LEVEL,
     LOCAL_DEVICE_NAME,
+    FILE_SAVE_TREE_URI,
+    IMAGE_SAVE_TREE_URI,
 }
 
 /**
@@ -52,6 +57,8 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         useDynamicColor: Boolean?,
         diagnosticMinLevel: DiagnosticLevel?,
         localDeviceName: String?,
+        fileSaveTreeUri: String? = null,
+        imageSaveTreeUri: String? = null,
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
@@ -80,6 +87,16 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     current.localDeviceName
                 } else {
                     localDeviceName?.takeIf { it.isNotBlank() } ?: current.localDeviceName
+                },
+                fileSaveTreeUri = if (SettingField.FILE_SAVE_TREE_URI in dirtyFields) {
+                    current.fileSaveTreeUri
+                } else {
+                    fileSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.fileSaveTreeUri
+                },
+                imageSaveTreeUri = if (SettingField.IMAGE_SAVE_TREE_URI in dirtyFields) {
+                    current.imageSaveTreeUri
+                } else {
+                    imageSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.imageSaveTreeUri
                 },
             )
             _settings.value = merged

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferPhase
 
@@ -253,9 +254,16 @@ private fun TransferProgressStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val headline = if (transfer.phase == TransferPhase.PREPARING || transfer.currentFileName.isBlank()) {
-                stringResource(R.string.transfer_preparing)
+                stringResource(
+                    if (transfer.direction == TransferDirection.DOWNLOAD) {
+                        R.string.transfer_preparing_download
+                    } else {
+                        R.string.transfer_preparing
+                    },
+                )
             } else {
-                transfer.currentFileName
+                val arrow = if (transfer.direction == TransferDirection.DOWNLOAD) "↓" else "↑"
+                "$arrow ${transfer.currentFileName}"
             }
             Text(
                 text = headline,
@@ -293,7 +301,7 @@ private fun TransferProgressStrip(
             )
         }
 
-        if (transfer.phase == TransferPhase.UPLOADING) {
+        if (transfer.phase == TransferPhase.TRANSFERRING) {
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier

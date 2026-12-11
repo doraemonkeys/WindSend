@@ -1,6 +1,9 @@
 package com.doraemon.windsend.ui.settings
 
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,9 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -53,6 +58,8 @@ fun SettingsScreen(
     recordedEventCount: Long,
     onBack: () -> Unit,
     onLocalDeviceNameChanged: (String) -> Unit,
+    onFileSaveTreeChanged: (Uri?) -> Unit,
+    onImageSaveTreeChanged: (Uri?) -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
@@ -60,6 +67,29 @@ fun SettingsScreen(
 ) {
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
+
+    val fileDirPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            onFileSaveTreeChanged(uri)
+        }
+    }
+
+    val imageDirPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            onImageSaveTreeChanged(uri)
+        }
+    }
+
+    val fileSaveDisplay = remember(settings.fileSaveTreeUri) {
+        DownloadStorageStore.formatSafTreeDisplayName(settings.fileSaveTreeUri)
+    }
+    val imageSaveDisplay = remember(settings.imageSaveTreeUri) {
+        DownloadStorageStore.formatSafTreeDisplayName(settings.imageSaveTreeUri)
+    }
 
     Scaffold(
         topBar = {
@@ -95,6 +125,54 @@ fun SettingsScreen(
                     },
                     trailingContent = {
                         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                    },
+                )
+                HorizontalDivider()
+                ListItem(
+                    modifier = Modifier.clickable { fileDirPicker.launch(null) },
+                    headlineContent = { Text(stringResource(R.string.settings_file_save_dir)) },
+                    supportingContent = {
+                        Text(
+                            text = fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
+                    },
+                    trailingContent = {
+                        if (settings.fileSaveTreeUri != null) {
+                            TextButton(onClick = { onFileSaveTreeChanged(null) }) {
+                                Text(stringResource(R.string.settings_save_dir_reset))
+                            }
+                        } else {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        }
+                    },
+                )
+                HorizontalDivider()
+                ListItem(
+                    modifier = Modifier.clickable { imageDirPicker.launch(null) },
+                    headlineContent = { Text(stringResource(R.string.settings_image_save_dir)) },
+                    supportingContent = {
+                        Text(
+                            text = imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(painterResource(R.drawable.ic_image), contentDescription = null)
+                    },
+                    trailingContent = {
+                        if (settings.imageSaveTreeUri != null) {
+                            TextButton(onClick = { onImageSaveTreeChanged(null) }) {
+                                Text(stringResource(R.string.settings_save_dir_reset))
+                            }
+                        } else {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        }
                     },
                 )
             }

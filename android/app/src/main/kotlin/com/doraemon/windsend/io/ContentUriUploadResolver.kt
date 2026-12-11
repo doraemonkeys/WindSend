@@ -9,6 +9,8 @@ import android.webkit.MimeTypeMap
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.AndroidClipboardBridge
+import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSource
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
 import com.doraemon.windsend.protocol.transfer.UploadPlan
@@ -45,6 +47,12 @@ interface UploadBatchResolver {
     suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch
 
     suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch
+
+    suspend fun resolveClipboardImage(
+        uri: Uri,
+        mimeType: String,
+        transcodeFallback: suspend () -> ByteArray,
+    ): ResolvedUploadBatch
 }
 
 /**
@@ -99,6 +107,73 @@ class ContentUriUploadResolver(
             startNanos = startNanos,
         )
         ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+    }
+
+    override suspend fun resolveClipboardImage(
+        uri: Uri,
+        mimeType: String,
+        transcodeFallback: suspend () -> ByteArray,
+    ): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val startNanos = System.nanoTime()
+        val tempFiles = mutableListOf<File>()
+        val normalizedMime = mimeType.lowercase().substringBefore(';').trim()
+        val meta = queryFileMetadata(uri, fallbackIndex = 1)
+        val ext = AndroidClipboardBridge.extensionForImageMime(normalizedMime)
+        val ensuredName = ensureServerImageExtension(
+            candidate = meta.displayName,
+            fallbackExtension = ext,
+        )
+
+        val entry = if (AndroidClipboardBridge.isServerSupportedImageMime(normalizedMime)) {
+            try {
+                buildEntryForUri(
+                    uri = uri,
+                    relativePath = ensuredName,
+                    displayName = ensuredName,
+                    cursorSize = meta.sizeBytes,
+                    mimeType = normalizedMime,
+                    isVirtualDocument = false,
+                    probeSeekable = true,
+                    tempFiles = tempFiles,
+                )
+            } catch (err: Throwable) {
+                tempFiles.forEach { runCatching { it.delete() } }
+                throw err
+            }
+        } else {
+            // Transcode HEIC/HEIF/AVIF clipboard images to PNG so desktop windSend-rs can write
+            // them directly into the PC clipboard via `image::load_from_memory`.
+            val pngBytes = transcodeFallback()
+            val pngName = ensureServerImageExtension(
+                candidate = meta.displayName.substringBeforeLast('.'),
+                fallbackExtension = "png",
+            )
+            UploadSourceEntry(
+                relativePath = pngName,
+                displayName = pngName,
+                sizeBytes = pngBytes.size.toLong(),
+                readMode = UploadReadMode.MEMORY,
+                openSource = { ByteArrayByteSource(pngBytes) },
+            )
+        }
+
+        val plan = UploadPlan(files = listOf(entry))
+        recordResolveComplete(
+            sourceType = "clipboard_image",
+            plan = plan,
+            startNanos = startNanos,
+        )
+        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+    }
+
+    private fun ensureServerImageExtension(candidate: String, fallbackExtension: String): String {
+        val clean = TransferPathSanitizer.sanitizeFileName(candidate, fallback = "clipboard_image")
+        val existingExt = clean.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+        if (existingExt in SERVER_CLIPBOARD_IMAGE_EXTENSIONS) {
+            return clean
+        }
+        val base = clean.substringBeforeLast('.').ifBlank { "clipboard_image" }
+        return "$base.$fallbackExtension"
     }
 
     override suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch = withContext(ioDispatcher) {
@@ -409,6 +484,12 @@ class ContentUriUploadResolver(
 
     companion object {
         private const val SPOOL_BUFFER_BYTES: Int = 64 * 1024
+
+        // Mirrors `windSend-rs/src/utils/util.rs::has_img_ext` so pushed <4 MiB clipboard images
+        // trigger automatic desktop clipboard insertion on the server.
+        private val SERVER_CLIPBOARD_IMAGE_EXTENSIONS: Set<String> = setOf(
+            "jpg", "jpeg", "png", "gif", "bmp", "webp", "ico",
+        )
 
         private val FILE_QUERY_PROJECTION = arrayOf(
             OpenableColumns.DISPLAY_NAME,

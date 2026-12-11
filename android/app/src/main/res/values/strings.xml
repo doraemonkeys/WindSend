@@ -40,25 +40,34 @@
     <string name="device_ping_success">Connected to %1$s</string>
     <string name="device_copy_text_success">Copied: %1$s</string>
     <string name="device_copy_empty_text">Copied empty text</string>
-    <string name="device_copy_image_pending">Desktop clipboard holds an image (%1$s); image save arrives with file transfer.</string>
-    <plurals name="device_copy_files_pending">
-        <item quantity="one">Desktop clipboard holds %1$d file; file download arrives in the next milestone.</item>
-        <item quantity="other">Desktop clipboard holds %1$d files; file download arrives in the next milestone.</item>
-    </plurals>
+    <string name="device_copy_image_saved">Saved image %1$s &amp; copied to clipboard</string>
+    <string name="device_copy_image_saved_only">Saved image %1$s</string>
     <string name="device_push_success">Pushed to %1$s</string>
-    <string name="device_push_empty_clipboard">Local clipboard has no text to push</string>
+    <string name="device_push_empty_clipboard">Local clipboard is empty</string>
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
     <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
-    <string name="device_sync_image_pending">Swapped clipboard; desktop returned an image (%1$s).</string>
+    <string name="device_sync_image_saved">Swapped with %1$s · saved image %2$s</string>
     <string name="device_action_failed">Action failed: %1$s</string>
+    <string name="feedback_action_open">Open</string>
+    <string name="feedback_action_share">Share</string>
+    <string name="feedback_share_chooser">Share received content</string>
+    <string name="feedback_open_failed">No app available to open this item</string>
     <string name="transfer_preparing">Preparing files…</string>
+    <string name="transfer_preparing_download">Preparing download…</string>
     <string name="transfer_cancel">Cancel transfer</string>
     <string name="transfer_sent_dirs">Created folders on %1$s</string>
     <plurals name="transfer_sent_files_summary">
         <item quantity="one">Sent %1$d file to %2$s (%3$s · %4$s)</item>
         <item quantity="other">Sent %1$d files to %2$s (%3$s · %4$s)</item>
     </plurals>
-    <string name="transfer_cancelled">Cancelled transfer to %1$s</string>
+    <string name="transfer_received_dirs">Created folders from %1$s</string>
+    <plurals name="transfer_received_files_summary">
+        <item quantity="one">Saved %1$d file from %2$s (%3$s · %4$s)</item>
+        <item quantity="other">Saved %1$d files from %2$s (%3$s · %4$s)</item>
+    </plurals>
+    <string name="transfer_received_single_image_copied">Saved %1$s &amp; copied to clipboard (%2$s)</string>
+    <string name="transfer_cancelled">Cancelled upload to %1$s</string>
+    <string name="transfer_download_cancelled">Cancelled download from %1$s</string>
     <string name="share_select_device_title">Send with WindSend</string>
     <string name="share_payload_text_label">Shared text</string>
     <plurals name="share_payload_files_label">
@@ -119,6 +128,11 @@
     <string name="settings_section_general">General</string>
     <string name="settings_local_device_name">Local device name</string>
     <string name="settings_local_device_name_hint">Shown in desktop notifications when pushing content</string>
+    <string name="settings_file_save_dir">File save folder</string>
+    <string name="settings_file_save_dir_default">Download/WindSend (Default)</string>
+    <string name="settings_image_save_dir">Image save folder</string>
+    <string name="settings_image_save_dir_default">Pictures/WindSend (Default)</string>
+    <string name="settings_save_dir_reset">Reset</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_follow_system_theme">Follow system theme</string>
     <string name="settings_dynamic_color">Dynamic color (Material You)</string>

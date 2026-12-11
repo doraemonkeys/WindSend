@@ -3,7 +3,16 @@
     <cache-path
         name="diagnostics_exports"
         path="diagnostics-export/" />
+    <cache-path
+        name="clipboard_share"
+        path="clipboard-share/" />
     <files-path
         name="diagnostics_logs"
         path="diagnostics/" />
+    <external-files-path
+        name="received_files"
+        path="." />
+    <external-path
+        name="public_storage"
+        path="." />
 </paths>

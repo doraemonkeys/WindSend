@@ -1,5 +1,6 @@
 package com.doraemon.windsend.protocol
 
+import com.doraemon.windsend.protocol.io.PositionedByteSink
 import com.doraemon.windsend.protocol.io.PositionedByteSource
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -179,6 +180,81 @@ object WireFrameCodec {
             readExactBytes(input, head.dataLen.toInt())
         }
         return WireResponseFrame(head = head, body = body)
+    }
+
+    /**
+     * Reads a response header and streams exactly [expectedBytes] directly into [sink] starting at
+     * [startPosition] using a caller-owned reusable [buffer].
+     *
+     * Avoids allocating a full-chunk `ByteArray` (removing the 64 MiB frame cap for downloads),
+     * keeps memory bounded to [buffer], and checks [checkActive] before each read/write so user
+     * cancellation terminates promptly without waiting for a full chunk.
+     *
+     * Non-200 response headers are returned immediately without writing to [sink] so the caller can
+     * raise typed protocol errors (`Unauthorized` / `RequestRejected`) and discard the session.
+     */
+    fun readResponseHeadAndStreamBody(
+        input: InputStream,
+        expectedBytes: Long,
+        sink: PositionedByteSink,
+        startPosition: Long,
+        buffer: ByteArray,
+        onBytesWritten: (Int) -> Unit = {},
+        checkActive: () -> Unit = {},
+    ): RouteResponseHead {
+        require(expectedBytes >= 0L) { "expectedBytes must be non-negative, got $expectedBytes" }
+        require(startPosition >= 0L) { "startPosition must be non-negative, got $startPosition" }
+        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
+
+        checkActive()
+        val head = readResponseHead(input)
+        if (!head.isSuccess) {
+            return head
+        }
+        if (head.dataLen != expectedBytes) {
+            throw ProtocolException.Framing(
+                "Download response dataLen (${head.dataLen}) does not match expected range ($expectedBytes)",
+            )
+        }
+
+        var cursor = startPosition
+        var remaining = expectedBytes
+        while (remaining > 0L) {
+            checkActive()
+            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+            val bytesRead = input.read(buffer, 0, toRead)
+            if (bytesRead < 0) {
+                throw ProtocolException.Framing(
+                    "Unexpected EOF while streaming download (${expectedBytes - remaining}/$expectedBytes bytes)",
+                    EOFException(),
+                )
+            }
+            if (bytesRead == 0) continue
+
+            val slice = ByteBuffer.wrap(buffer, 0, bytesRead)
+            var writtenTotal = 0
+            while (slice.hasRemaining()) {
+                checkActive()
+                val written = try {
+                    sink.writeAt(cursor + writtenTotal, slice)
+                } catch (err: IOException) {
+                    throw ProtocolException.IoSource(
+                        "Failed writing download at offset ${cursor + writtenTotal}: ${err.message ?: err::class.java.simpleName}",
+                        err,
+                    )
+                }
+                if (written <= 0) {
+                    throw ProtocolException.IoSource(
+                        "Destination sink accepted 0 bytes at offset ${cursor + writtenTotal}",
+                    )
+                }
+                writtenTotal += written
+            }
+            cursor += writtenTotal
+            remaining -= writtenTotal
+            onBytesWritten(writtenTotal)
+        }
+        return head
     }
 
     fun readExactBytes(input: InputStream, count: Int): ByteArray {

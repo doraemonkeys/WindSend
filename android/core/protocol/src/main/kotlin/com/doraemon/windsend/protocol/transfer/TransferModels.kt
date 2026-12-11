@@ -147,5 +147,29 @@ object TransferPathSanitizer {
         return cleanSegments.joinToString("/")
     }
 
+    fun extractRemoteBaseName(rawRemotePath: String, fallback: String = DEFAULT_FILE_NAME): String {
+        val normalized = rawRemotePath.replace('\\', '/').trimEnd('/')
+        val segment = normalized.substringAfterLast('/')
+        return sanitizeFileName(segment, fallback = fallback)
+    }
+
+    fun isImageFileName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+        return ext in IMAGE_EXTENSIONS
+    }
+
+    fun isVideoFileName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+        return ext in VIDEO_EXTENSIONS
+    }
+
     const val DEFAULT_FILE_NAME: String = "untitled"
+
+    private val IMAGE_EXTENSIONS: Set<String> = setOf(
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "heic", "heif", "avif",
+    )
+
+    private val VIDEO_EXTENSIONS: Set<String> = setOf(
+        "mp4", "mov", "m4v", "avi", "mpeg", "mpg", "webm", "ogg", "wmv", "flv", "mkv", "ts",
+    )
 }

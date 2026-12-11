@@ -54,10 +54,14 @@ internal class MockWindSendTlsServer(
     val rejectNextWithBadRequest = AtomicReference<String?>(null)
     val receivedOpInfos = ConcurrentHashMap<Long, UploadOperationInfo>()
     val receivedUploads = ConcurrentHashMap<Long, ReceivedUploadedFile>()
+    val downloadableFiles = ConcurrentHashMap<String, ByteArray>()
+    val downloadRequests = CopyOnWriteArrayList<Triple<String, Long, Long>>()
     val totalConnectionsAccepted = AtomicInteger(0)
     val endConnectionCount = AtomicInteger(0)
     val filePartDelayMs = AtomicLong(0L)
     val dropConnectionOnFilePart = AtomicBoolean(false)
+    val dropConnectionOnDownload = AtomicBoolean(false)
+    val truncateDownloadBytes = AtomicLong(0L)
 
     class ReceivedUploadedFile(
         val fileId: Long,
@@ -173,6 +177,11 @@ internal class MockWindSendTlsServer(
 
                         RouteAction.PASTE_FILE -> {
                             val keepAlive = handlePasteFile(head, input, output)
+                            if (!keepAlive) break
+                        }
+
+                        RouteAction.DOWNLOAD -> {
+                            val keepAlive = handleDownload(head, output)
                             if (!keepAlive) break
                         }
 
@@ -400,6 +409,72 @@ internal class MockWindSendTlsServer(
                 code = RouteResponseHead.HTTP_OK,
                 msg = "file part written successfully, fileID:${head.fileID}, start:${head.start}, end:${head.end}",
             ),
+        )
+        return true
+    }
+
+    private fun handleDownload(
+        head: RouteRequestHead,
+        output: java.io.OutputStream,
+    ): Boolean {
+        downloadRequests.add(Triple(head.path, head.start, head.end))
+        val fileBytes = downloadableFiles[head.path]
+        if (fileBytes == null) {
+            WireFrameCodec.writeResponseFrame(
+                output = output,
+                head = RouteResponseHead(
+                    code = RouteResponseHead.HTTP_BAD_REQUEST,
+                    msg = "file not exists: ${head.path}",
+                ),
+            )
+            return true
+        }
+        val start = head.start.toInt()
+        val end = head.end.toInt()
+        if (start < 0 || end < start || end > fileBytes.size) {
+            WireFrameCodec.writeResponseFrame(
+                output = output,
+                head = RouteResponseHead(
+                    code = RouteResponseHead.HTTP_BAD_REQUEST,
+                    msg = "invalid range [$start, $end)",
+                ),
+            )
+            return true
+        }
+        val delay = filePartDelayMs.get()
+        if (delay > 0L) {
+            Thread.sleep(delay)
+        }
+        if (dropConnectionOnDownload.get()) {
+            return false
+        }
+        val expectedLen = (end - start).toLong()
+        val slice = fileBytes.copyOfRange(start, end)
+        val truncate = truncateDownloadBytes.get().toInt().coerceAtLeast(0)
+        if (truncate > 0 && slice.size > truncate) {
+            output.write(
+                WireFrameCodec.encodeResponseHead(
+                    RouteResponseHead(
+                        code = RouteResponseHead.HTTP_OK,
+                        msg = "start download",
+                        dataType = RouteDataType.BINARY,
+                        dataLen = expectedLen,
+                    ),
+                ),
+            )
+            output.write(slice, 0, slice.size - truncate)
+            output.flush()
+            return false
+        }
+        WireFrameCodec.writeResponseFrame(
+            output = output,
+            head = RouteResponseHead(
+                code = RouteResponseHead.HTTP_OK,
+                msg = "start download",
+                dataType = RouteDataType.BINARY,
+                dataLen = expectedLen,
+            ),
+            body = slice,
         )
         return true
     }

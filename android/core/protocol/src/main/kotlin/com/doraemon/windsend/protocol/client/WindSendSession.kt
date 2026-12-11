@@ -12,6 +12,7 @@ import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.WireResponseFrame
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
+import com.doraemon.windsend.protocol.io.PositionedByteSink
 import com.doraemon.windsend.protocol.io.PositionedByteSource
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import kotlinx.serialization.encodeToString
@@ -285,6 +286,56 @@ class WindSendSession(
             )
         }
         ensureOk(response.head)
+    }
+
+    /**
+     * Streams a single remote file range `[start, end)` directly into [sink] using a caller-owned
+     * reusable [buffer], matching `windSend-rs/src/route/copy.rs::download_handler`.
+     *
+     * Note: [remotePath] must be the exact path returned by `copy()` (preserving Windows `\`
+     * separators when talking to a Windows peer) because the server passes `head.path` directly to
+     * `tokio::fs::File::open`.
+     */
+    suspend fun downloadFilePart(
+        remotePath: String,
+        start: Long,
+        end: Long,
+        sink: PositionedByteSink,
+        buffer: ByteArray,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_TRANSFER_READ_TIMEOUT_MS,
+        onBytesWritten: (Int) -> Unit = {},
+    ) {
+        require(remotePath.isNotBlank()) { "remotePath must not be blank" }
+        require(start >= 0L && end >= start) { "Invalid download range [$start, $end)" }
+        require(buffer.isNotEmpty()) { "Streaming scratch buffer must not be empty" }
+
+        val expectedBytes = end - start
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.DOWNLOAD,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            path = remotePath,
+            start = start,
+            end = end,
+            dataLen = 0L,
+        )
+
+        val head = runCancellableIo(readTimeoutMs) { checkActive ->
+            checkActive()
+            WireFrameCodec.writeRequestFrame(connection.output, request)
+            WireFrameCodec.readResponseHeadAndStreamBody(
+                input = connection.input,
+                expectedBytes = expectedBytes,
+                sink = sink,
+                startPosition = start,
+                buffer = buffer,
+                onBytesWritten = onBytesWritten,
+                checkActive = checkActive,
+            )
+        }
+        ensureOk(head)
     }
 
     /**

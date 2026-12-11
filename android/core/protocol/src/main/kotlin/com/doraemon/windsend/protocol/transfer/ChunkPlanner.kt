@@ -20,9 +20,13 @@ data class ChunkRange(
  * completeness checks (`verify_file_completeness` in `windSend-rs/src/file.rs`).
  */
 object ChunkPlanner {
-    // 10 MiB minimum chunk threshold matches Flutter WindSend so small/medium files never waste
-    // parallel handshakes while large videos saturate LAN Wi-Fi across workers.
+    // 10 MiB minimum upload chunk threshold matches Flutter WindSend so small/medium files never
+    // waste parallel handshakes while large videos saturate LAN Wi-Fi across workers.
     const val MIN_MULTIPART_BYTES: Long = 10L * 1024L * 1024L
+
+    // 4 MiB minimum download chunk threshold allows medium-to-large files (8+ MiB) to fan out
+    // across pooled connections while keeping small files on a single warm TLS session.
+    const val MIN_DOWNLOAD_MULTIPART_BYTES: Long = 4L * 1024L * 1024L
 
     // 128 KiB per-worker reusable buffer caps 10 workers at 1.25 MiB total heap (vs 200 MiB in
     // Flutter) while keeping TLS writes large enough for high throughput and instant cancellation.

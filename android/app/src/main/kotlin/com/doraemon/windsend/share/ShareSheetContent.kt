@@ -285,7 +285,7 @@ private fun SendingSection(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = when {
-                    activeTransfer != null && activeTransfer.phase == TransferPhase.UPLOADING &&
+                    activeTransfer != null && activeTransfer.phase == TransferPhase.TRANSFERRING &&
                         activeTransfer.currentFileName.isNotBlank() -> activeTransfer.currentFileName
 
                     activeTransfer != null && activeTransfer.phase == TransferPhase.PREPARING ->
@@ -319,7 +319,7 @@ private fun SendingSection(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        if (activeTransfer != null && activeTransfer.phase == TransferPhase.UPLOADING) {
+        if (activeTransfer != null && activeTransfer.phase == TransferPhase.TRANSFERRING) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

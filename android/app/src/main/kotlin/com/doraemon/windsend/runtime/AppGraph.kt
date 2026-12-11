@@ -1,10 +1,12 @@
 package com.doraemon.windsend.runtime
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
@@ -13,8 +15,12 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
 import com.doraemon.windsend.io.ContentUriUploadResolver
+import com.doraemon.windsend.io.DownloadStorageStore
+import com.doraemon.windsend.io.SaveDirectoryConfig
+import com.doraemon.windsend.io.SavedMediaHandle
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.ClipboardBridge
+import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.client.CopyPayload
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.SyncClipboardInput
@@ -26,6 +32,8 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
@@ -50,6 +58,51 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class StartupMetrics(
     val firstFrameMillis: Long? = null,
 )
+
+sealed interface CopyActionResult {
+    data class TextCopied(val text: String) : CopyActionResult
+
+    data class ImageSaved(
+        val saved: SavedMediaHandle,
+        val copiedToClipboard: Boolean,
+    ) : CopyActionResult
+
+    data class DownloadStarted(
+        val fileCount: Int,
+        val directoryCount: Int,
+        val totalBytes: Long,
+    ) : CopyActionResult
+}
+
+sealed interface PushActionResult {
+    data object EmptyClipboard : PushActionResult
+
+    data class TextPushed(val charCount: Int) : PushActionResult
+
+    data class TransferStarted(
+        val isImage: Boolean,
+        val itemCount: Int,
+    ) : PushActionResult
+}
+
+enum class SyncSentKind {
+    EMPTY,
+    TEXT,
+    IMAGE,
+}
+
+sealed interface SyncActionResult {
+    data class TextReceived(
+        val sentKind: SyncSentKind,
+        val receivedText: String,
+    ) : SyncActionResult
+
+    data class ImageReceived(
+        val sentKind: SyncSentKind,
+        val saved: SavedMediaHandle,
+        val copiedToClipboard: Boolean,
+    ) : SyncActionResult
+}
 
 /**
  * Lightweight dependency graph created in `Application.onCreate()`.
@@ -117,11 +170,25 @@ class AppGraph(
         spoolRootDir = spoolDir,
         diagnostics = diagnostics,
     )
+    val downloadStorageStore: DownloadStorageStore = DownloadStorageStore(
+        context = applicationContext,
+        diagnostics = diagnostics,
+        configProvider = {
+            val current = settings.value
+            SaveDirectoryConfig(
+                fileTreeUri = current.fileSaveTreeUri,
+                imageTreeUri = current.imageSaveTreeUri,
+            )
+        },
+    )
     val fileUploader: FileUploader = FileUploader(diagnostics = diagnostics)
+    val fileDownloader: FileDownloader = FileDownloader(diagnostics = diagnostics)
     val transferCoordinator: TransferCoordinator = TransferCoordinator(
         scope = backgroundScope,
         actionExecutor = actionExecutor,
         uploader = fileUploader,
+        downloader = fileDownloader,
+        destinationFactoryProvider = downloadStorageStore::createBatchDestinationFactory,
         resolveProfile = { deviceId -> deviceRepository.findById(deviceId) },
         onIpDiscovered = { profile, newIp ->
             deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
@@ -129,6 +196,17 @@ class AppGraph(
         localDeviceNameProvider = { settings.value.localDeviceName },
         connectorFactory = { profile, localName ->
             client.directSessionConnector(profile = profile, localDeviceName = localName)
+        },
+        onSingleImageDownloaded = { saved ->
+            if (saved.sizeBytes > ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES) {
+                false
+            } else {
+                clipboardBridge.writeImageFromUri(
+                    sourceUri = saved.locationUri.toUri(),
+                    fileName = saved.displayName,
+                    mimeType = saved.mimeType,
+                ) != null
+            }
         },
     )
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = transferCoordinator.activeTransfers
@@ -190,6 +268,28 @@ class AppGraph(
         val sanitized = rawName.trim().ifEmpty { defaultLocalDeviceName }
         settingsStore.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = sanitized) }
         persistSettingAsync(KEY_LOCAL_DEVICE_NAME, sanitized)
+    }
+
+    fun updateFileSaveTreeUri(treeUri: Uri?) {
+        val previous = settings.value.fileSaveTreeUri
+        val next = treeUri?.toString()
+        if (treeUri != null) {
+            takePersistableTreePermission(treeUri)
+        }
+        settingsStore.mutate(SettingField.FILE_SAVE_TREE_URI) { it.copy(fileSaveTreeUri = next) }
+        persistNullableSettingAsync(KEY_FILE_SAVE_TREE_URI, next)
+        releaseOldTreePermissionIfUnused(previous, keepUris = setOfNotNull(next, settings.value.imageSaveTreeUri))
+    }
+
+    fun updateImageSaveTreeUri(treeUri: Uri?) {
+        val previous = settings.value.imageSaveTreeUri
+        val next = treeUri?.toString()
+        if (treeUri != null) {
+            takePersistableTreePermission(treeUri)
+        }
+        settingsStore.mutate(SettingField.IMAGE_SAVE_TREE_URI) { it.copy(imageSaveTreeUri = next) }
+        persistNullableSettingAsync(KEY_IMAGE_SAVE_TREE_URI, next)
+        releaseOldTreePermissionIfUnused(previous, keepUris = setOfNotNull(next, settings.value.fileSaveTreeUri))
     }
 
     suspend fun discoverDevice(): MatchOutcome {
@@ -274,7 +374,7 @@ class AppGraph(
         }
     }
 
-    suspend fun copyFromDevice(deviceId: String): CopyPayload {
+    suspend fun copyFromDevice(deviceId: String): CopyActionResult {
         val localName = settings.value.localDeviceName
         val payload = actionExecutor.execute(
             deviceId = deviceId,
@@ -287,12 +387,44 @@ class AppGraph(
         ) { profile ->
             client.copy(profile = profile, localDeviceName = localName)
         }
-        if (payload is CopyPayload.Text) {
-            withContext(Dispatchers.Main.immediate) {
-                clipboardBridge.writeText("WindSend", payload.text)
+
+        return when (payload) {
+            is CopyPayload.Text -> {
+                withContext(Dispatchers.Main.immediate) {
+                    clipboardBridge.writeText("WindSend", payload.text)
+                }
+                CopyActionResult.TextCopied(payload.text)
+            }
+
+            is CopyPayload.Image -> {
+                val saved = downloadStorageStore.saveClipboardImage(
+                    rawFileName = payload.fileName,
+                    pngBytes = payload.pngBytes,
+                )
+                val copiedToClipboard = runCatching {
+                    clipboardBridge.writeImageBytes(
+                        fileName = saved.displayName,
+                        bytes = payload.pngBytes,
+                        mimeType = saved.mimeType,
+                    ) != null
+                }.getOrDefault(false)
+                CopyActionResult.ImageSaved(saved = saved, copiedToClipboard = copiedToClipboard)
+            }
+
+            is CopyPayload.Files -> {
+                val plan = DownloadPlan.fromServerItems(payload.items)
+                transferCoordinator.startDownload(
+                    deviceId = deviceId,
+                    items = payload.items,
+                    emitGlobalCompletionEvent = true,
+                )
+                CopyActionResult.DownloadStarted(
+                    fileCount = plan.totalFiles,
+                    directoryCount = plan.directories.size,
+                    totalBytes = plan.totalBytes,
+                )
             }
         }
-        return payload
     }
 
     suspend fun sendTextToDevice(deviceId: String, text: String) {
@@ -310,9 +442,77 @@ class AppGraph(
         }
     }
 
-    suspend fun syncTextWithDevice(deviceId: String, localText: String): SyncClipboardPayload {
+    /**
+     * One-way push from local Android clipboard to [deviceId].
+     *
+     * Uses `pasteText` for plain text and zero-copy `pasteFile` for clipboard images or file URIs
+     * (never `syncClipboard`, which swaps and wastes bandwidth PNG-encoding the desktop clipboard).
+     */
+    suspend fun pushClipboardToDevice(deviceId: String): PushActionResult {
+        val content = withContext(Dispatchers.Main.immediate) {
+            clipboardBridge.readContent()
+        }
+        return when (content) {
+            LocalClipboardContent.Empty -> PushActionResult.EmptyClipboard
+
+            is LocalClipboardContent.Text -> {
+                sendTextToDevice(deviceId = deviceId, text = content.text)
+                PushActionResult.TextPushed(charCount = content.text.length)
+            }
+
+            is LocalClipboardContent.Image -> {
+                transferCoordinator.startUpload(
+                    deviceId = deviceId,
+                    resolveBatch = {
+                        uploadResolver.resolveClipboardImage(
+                            uri = content.uri,
+                            mimeType = content.mimeType,
+                            transcodeFallback = {
+                                clipboardBridge.readImagePayload(content.uri, content.mimeType).bytes
+                            },
+                        )
+                    },
+                    emitGlobalCompletionEvent = true,
+                )
+                PushActionResult.TransferStarted(isImage = true, itemCount = 1)
+            }
+
+            is LocalClipboardContent.Files -> {
+                transferCoordinator.startUpload(
+                    deviceId = deviceId,
+                    resolveBatch = { uploadResolver.resolveFiles(content.uris) },
+                    emitGlobalCompletionEvent = true,
+                )
+                PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
+            }
+        }
+    }
+
+    /**
+     * Bidirectional clipboard swap (`RouteAction.SYNC_TEXT`) supporting both text and images in
+     * either direction.
+     */
+    suspend fun syncClipboardWithDevice(deviceId: String): SyncActionResult {
+        val localContent = withContext(Dispatchers.Main.immediate) {
+            clipboardBridge.readContent()
+        }
+        val (sentKind, syncInput, sentText) = when (localContent) {
+            is LocalClipboardContent.Image -> {
+                val encoded = clipboardBridge.readImagePayload(localContent.uri, localContent.mimeType)
+                Triple(SyncSentKind.IMAGE, SyncClipboardInput.Image(encoded.bytes), null)
+            }
+
+            is LocalClipboardContent.Text -> {
+                Triple(SyncSentKind.TEXT, SyncClipboardInput.Text(localContent.text), localContent.text)
+            }
+
+            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> {
+                Triple(SyncSentKind.EMPTY, SyncClipboardInput.Text(""), "")
+            }
+        }
+
         val localName = settings.value.localDeviceName
-        val result = actionExecutor.execute(
+        val swapped = actionExecutor.execute(
             deviceId = deviceId,
             actionName = "syncClipboard",
             localDeviceName = localName,
@@ -323,16 +523,44 @@ class AppGraph(
         ) { profile ->
             client.syncClipboard(
                 profile = profile,
-                input = SyncClipboardInput.Text(localText),
+                input = syncInput,
                 localDeviceName = localName,
             )
         }
-        if (result is SyncClipboardPayload.Text && result.text.isNotEmpty() && result.text != localText) {
-            withContext(Dispatchers.Main.immediate) {
-                clipboardBridge.writeText("WindSend", result.text)
+
+        return when (swapped) {
+            is SyncClipboardPayload.Text -> {
+                if (swapped.text.isNotEmpty() && swapped.text != sentText) {
+                    withContext(Dispatchers.Main.immediate) {
+                        clipboardBridge.writeText("WindSend", swapped.text)
+                    }
+                }
+                SyncActionResult.TextReceived(sentKind = sentKind, receivedText = swapped.text)
+            }
+
+            is SyncClipboardPayload.Image -> {
+                if (swapped.pngBytes.isEmpty()) {
+                    SyncActionResult.TextReceived(sentKind = sentKind, receivedText = "")
+                } else {
+                    val saved = downloadStorageStore.saveClipboardImage(
+                        rawFileName = swapped.fileName,
+                        pngBytes = swapped.pngBytes,
+                    )
+                    val copiedToClipboard = runCatching {
+                        clipboardBridge.writeImageBytes(
+                            fileName = saved.displayName,
+                            bytes = swapped.pngBytes,
+                            mimeType = saved.mimeType,
+                        ) != null
+                    }.getOrDefault(false)
+                    SyncActionResult.ImageReceived(
+                        sentKind = sentKind,
+                        saved = saved,
+                        copiedToClipboard = copiedToClipboard,
+                    )
+                }
             }
         }
-        return result
     }
 
     suspend fun exportDiagnosticBundle(): File = withContext(Dispatchers.IO) {
@@ -352,6 +580,21 @@ class AppGraph(
         )
     }
 
+    private fun takePersistableTreePermission(treeUri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            applicationContext.contentResolver.takePersistableUriPermission(treeUri, flags)
+        }
+    }
+
+    private fun releaseOldTreePermissionIfUnused(previousUriString: String?, keepUris: Set<String>) {
+        if (previousUriString.isNullOrBlank() || previousUriString in keepUris) return
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            applicationContext.contentResolver.releasePersistableUriPermission(previousUriString.toUri(), flags)
+        }
+    }
+
     private fun hydrateSettingsAsync() {
         backgroundScope.launch {
             val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -363,6 +606,8 @@ class AppGraph(
             val level = prefs.getString(KEY_LOG_LEVEL, null)
                 ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
             val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
+            val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
+            val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
 
             val merged = settingsStore.applyHydrated(
                 themePreference = theme,
@@ -370,6 +615,8 @@ class AppGraph(
                 useDynamicColor = dynamic,
                 diagnosticMinLevel = level,
                 localDeviceName = localName,
+                fileSaveTreeUri = fileSaveTree,
+                imageSaveTreeUri = imageSaveTree,
             )
             diagnostics.minLevel = merged.diagnosticMinLevel
         }
@@ -379,6 +626,15 @@ class AppGraph(
         backgroundScope.launch {
             applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit { putString(key, value) }
+        }
+    }
+
+    private fun persistNullableSettingAsync(key: String, value: String?) {
+        backgroundScope.launch {
+            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit {
+                    if (value.isNullOrBlank()) remove(key) else putString(key, value)
+                }
         }
     }
 
@@ -393,5 +649,7 @@ class AppGraph(
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_LOG_LEVEL = "diagnostic_min_level"
         private const val KEY_LOCAL_DEVICE_NAME = "local_device_name"
+        private const val KEY_FILE_SAVE_TREE_URI = "file_save_tree_uri"
+        private const val KEY_IMAGE_SAVE_TREE_URI = "image_save_tree_uri"
     }
 }
