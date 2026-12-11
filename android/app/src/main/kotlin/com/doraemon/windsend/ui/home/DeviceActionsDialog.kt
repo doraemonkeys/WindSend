@@ -50,6 +50,7 @@ internal fun DeviceActionsDialog(
     clipboardActionsEnabled: Boolean,
     transferActionsEnabled: Boolean,
     onTransferFolder: () -> Unit,
+    onTransferMedia: () -> Unit,
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
     onOpenClipboardSync: () -> Unit,
@@ -114,6 +115,15 @@ internal fun DeviceActionsDialog(
                         onClick = {
                             onDismiss()
                             onTransferFolder()
+                        },
+                    )
+                    DeviceActionDialogRow(
+                        iconRes = R.drawable.ic_image,
+                        label = stringResource(R.string.device_menu_send_media),
+                        enabled = transferActionsEnabled,
+                        onClick = {
+                            onDismiss()
+                            onTransferMedia()
                         },
                     )
                 }

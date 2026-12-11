@@ -1,6 +1,7 @@
 package com.doraemon.windsend
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -36,6 +37,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
+import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
@@ -202,6 +205,7 @@ internal fun MainAppContent(
                         onRecordActionFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.device_action.failed", deviceId, opId, err)
                         },
+                        onRecordPickerDiagnostic = { event -> recordPickerDiagnostic(graph, event) },
                         onToggleBrightness = {
                             val next = if (effectiveDark) ThemePreference.LIGHT else ThemePreference.DARK
                             settingsStore.updateThemePreference(next)
@@ -262,6 +266,7 @@ internal fun MainAppContent(
                         onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
                         onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
                         onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
+                        onFilePickerPreferenceChanged = settingsStore::updateFilePickerPreference,
                         onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
                         onEnableTransferNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -292,6 +297,25 @@ internal fun MainAppContent(
                         onOpenDiagnostics = {
                             onRouteChange(
                                 AppRoute.Diagnostics(initialQuery = "", returnRoute = AppRoute.Settings),
+                            )
+                        },
+                        onPostFeedback = ::postFeedback,
+                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                        onRecordPickerFailure = { purpose, opId, err ->
+                            recordPickerDiagnostic(
+                                graph = graph,
+                                event = PickerDiagnosticEvent(
+                                    level = DiagnosticLevel.ERROR,
+                                    event = "ui.folder_picker.launch_failed",
+                                    opId = opId,
+                                    errorKind = FilePickerLaunchCoordinator.classifyLaunchError(err),
+                                    fields = mapOf(
+                                        "purpose" to purpose,
+                                        "action" to Intent.ACTION_OPEN_DOCUMENT_TREE,
+                                        "errorType" to err::class.java.simpleName,
+                                        "errorMessage" to (err.message ?: "no message"),
+                                    ),
+                                ),
                             )
                         },
                     )
@@ -532,6 +556,21 @@ private fun recordUiFailure(
             "errorType" to err::class.java.simpleName,
             "errorMessage" to (err.message ?: "no message"),
         ),
+    )
+}
+
+private fun recordPickerDiagnostic(
+    graph: AppGraph,
+    event: PickerDiagnosticEvent,
+) {
+    graph.diagnostics.record(
+        level = event.level,
+        stage = DiagnosticStage.UI,
+        event = event.event,
+        opId = event.opId?.takeIf { it.isNotBlank() },
+        deviceId = event.deviceId?.takeIf { it.isNotBlank() },
+        errorKind = event.errorKind,
+        fields = event.fields,
     )
 }
 

@@ -3,6 +3,7 @@ package com.doraemon.windsend.runtime
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -28,6 +29,7 @@ data class AppUiSettings(
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
     val fileSaveTreeUri: String? = null,
     val imageSaveTreeUri: String? = null,
+    val filePickerPreference: FilePickerPreference = FilePickerPreference.SystemDocument,
     val pullSyncPolicy: PullSyncPolicy = PullSyncPolicy.FIRST_DEVICE,
     val pullSyncDeviceId: String? = null,
     val notificationPermissionPrompted: Boolean = false,
@@ -61,6 +63,7 @@ enum class SettingField {
     LOCAL_DEVICE_NAME,
     FILE_SAVE_TREE_URI,
     IMAGE_SAVE_TREE_URI,
+    FILE_PICKER,
     PULL_SYNC_TARGET,
     NOTIFICATION_PERMISSION_PROMPTED,
     APP_LANGUAGE,
@@ -95,6 +98,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         localDeviceName: String?,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
+        filePickerPreference: FilePickerPreference? = null,
         pullSyncPolicy: PullSyncPolicy? = null,
         pullSyncDeviceId: String? = null,
         notificationPermissionPrompted: Boolean? = null,
@@ -152,6 +156,11 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     current.imageSaveTreeUri
                 } else {
                     imageSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.imageSaveTreeUri
+                },
+                filePickerPreference = if (SettingField.FILE_PICKER in dirtyFields) {
+                    current.filePickerPreference
+                } else {
+                    filePickerPreference ?: current.filePickerPreference
                 },
                 pullSyncPolicy = resolvedPolicy,
                 pullSyncDeviceId = resolvedSyncDeviceId,

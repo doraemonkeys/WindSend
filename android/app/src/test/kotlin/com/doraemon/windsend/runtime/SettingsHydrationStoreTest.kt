@@ -2,6 +2,7 @@ package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -30,6 +31,9 @@ class SettingsHydrationStoreTest {
         store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) { it.copy(notificationPermissionPrompted = true) }
         store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = AppLanguage.CHINESE) }
         store.mutate(SettingField.HISTORY_MAX_DAYS) { it.copy(historyMaxDays = 90) }
+        store.mutate(SettingField.FILE_PICKER) {
+            it.copy(filePickerPreference = FilePickerPreference.CustomApp("bin.mt.plus"))
+        }
 
         val merged = store.applyHydrated(
             themePreference = ThemePreference.LIGHT,
@@ -39,6 +43,7 @@ class SettingsHydrationStoreTest {
             localDeviceName = "OldPhoneName",
             fileSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FCustom",
             imageSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
+            filePickerPreference = FilePickerPreference.SystemContent,
             notificationPermissionPrompted = false,
             appLanguage = AppLanguage.ENGLISH,
             historyMaxDays = 7,
@@ -52,6 +57,7 @@ class SettingsHydrationStoreTest {
             "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
             merged.imageSaveTreeUri,
         )
+        assertEquals(FilePickerPreference.CustomApp("bin.mt.plus"), merged.filePickerPreference)
         assertEquals(AppColorSeed.MINT_GREEN, merged.colorSeed)
         assertTrue(merged.useDynamicColor)
         assertEquals(DiagnosticLevel.WARN, merged.diagnosticMinLevel)
@@ -110,5 +116,19 @@ class SettingsHydrationStoreTest {
 
         assertEquals(AppColorSeed.SKY_BLUE, merged.colorSeed)
         assertEquals(false, merged.useDynamicColor)
+    }
+
+    @Test
+    fun appliesHydratedFilePickerPreferenceWhenClean() {
+        val store = SettingsHydrationStore(initial = AppUiSettings())
+        val merged = store.applyHydrated(
+            themePreference = null,
+            colorSeed = null,
+            useDynamicColor = null,
+            diagnosticMinLevel = null,
+            localDeviceName = null,
+            filePickerPreference = FilePickerPreference.SystemContent,
+        )
+        assertEquals(FilePickerPreference.SystemContent, merged.filePickerPreference)
     }
 }

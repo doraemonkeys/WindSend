@@ -2,8 +2,6 @@ package com.doraemon.windsend.ui.home
 
 import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +54,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
@@ -89,6 +87,7 @@ fun HomeScreen(
     onPostFeedback: (ActionFeedback) -> Unit,
     nextDiagnosticOpId: () -> String,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onEnableDynamicColor: () -> Unit,
@@ -130,28 +129,14 @@ fun HomeScreen(
     var deletingDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var busyDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pullRefreshingDeviceId by remember { mutableStateOf<String?>(null) }
-    // Save across Activity state save/restore while the system document picker is in foreground.
-    var pendingTransferDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val multiFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        val targetDeviceId = pendingTransferDeviceId
-        pendingTransferDeviceId = null
-        if (targetDeviceId != null && uris.isNotEmpty()) {
-            onUploadFilesToDevice(targetDeviceId, uris)
-        }
-    }
-
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri ->
-        val targetDeviceId = pendingTransferDeviceId
-        pendingTransferDeviceId = null
-        if (targetDeviceId != null && treeUri != null) {
-            onUploadFolderToDevice(targetDeviceId, treeUri)
-        }
-    }
+    val filePickers = rememberHomeFilePickers(
+        onUploadFilesToDevice = onUploadFilesToDevice,
+        onUploadFolderToDevice = onUploadFolderToDevice,
+        onPostFeedback = onPostFeedback,
+        nextDiagnosticOpId = nextDiagnosticOpId,
+        onRecordPickerDiagnostic = onRecordPickerDiagnostic,
+    )
 
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
@@ -409,12 +394,16 @@ fun HomeScreen(
                                             }
                                         },
                                         onTransferFile = {
-                                            pendingTransferDeviceId = device.id
-                                            multiFilePicker.launch(arrayOf("*/*"))
+                                            filePickers.pickFiles(
+                                                deviceId = device.id,
+                                                preference = settings.filePickerPreference,
+                                            )
+                                        },
+                                        onTransferMedia = {
+                                            filePickers.pickVisualMedia(deviceId = device.id)
                                         },
                                         onTransferFolder = {
-                                            pendingTransferDeviceId = device.id
-                                            folderPicker.launch(null)
+                                            filePickers.pickFolder(deviceId = device.id)
                                         },
                                         onCancelTransfer = { onCancelDeviceTransfer(device.id) },
                                         onQuickText = { onOpenTextComposer(device.id) },

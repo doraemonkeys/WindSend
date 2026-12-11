@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,10 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.platform.FilePickerAppDiscovery
+import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
+import com.doraemon.windsend.platform.FilePickerPreference
+import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncPolicy
@@ -62,9 +67,12 @@ import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
+import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +85,7 @@ fun SettingsScreen(
     onLocalDeviceNameChanged: (String) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
+    onFilePickerPreferenceChanged: (FilePickerPreference) -> Unit,
     onPullSyncTargetChanged: (PullSyncPolicy, String?) -> Unit,
     onEnableTransferNotifications: () -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
@@ -87,6 +96,9 @@ fun SettingsScreen(
     onOpenHistory: () -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onPostFeedback: (ActionFeedback) -> Unit,
+    nextDiagnosticOpId: () -> String,
+    onRecordPickerFailure: (purpose: String, opId: String, err: Throwable) -> Unit,
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
@@ -94,6 +106,7 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
+    var showFilePickerDialog by remember { mutableStateOf(false) }
     var showPullSyncDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showHistoryDaysDialog by remember { mutableStateOf(false) }
@@ -133,6 +146,36 @@ fun SettingsScreen(
     }
     val imageSaveDisplay = remember(settings.imageSaveTreeUri) {
         DownloadStorageStore.formatSafTreeDisplayName(settings.imageSaveTreeUri)
+    }
+    val customPickerPackage = (settings.filePickerPreference as? FilePickerPreference.CustomApp)?.packageName
+    val customPickerLabel by produceState<String?>(
+        initialValue = null,
+        key1 = customPickerPackage,
+        key2 = settings.appLanguage,
+    ) {
+        value = if (customPickerPackage == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                FilePickerAppDiscovery.resolveAppLabel(context, customPickerPackage)
+            }
+        }
+    }
+
+    fun launchDirectoryPicker(purpose: String, launch: () -> Unit) {
+        val outcome = FilePickerLaunchCoordinator.launchGuarded(primary = launch)
+        if (outcome is GuardedPickerAttemptOutcome.Failed) {
+            val opId = nextDiagnosticOpId()
+            onRecordPickerFailure(purpose, opId, outcome.error)
+            onPostFeedback(
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(R.string.err_folder_picker_unavailable),
+                    isError = true,
+                    diagnosticOpId = opId,
+                ),
+            )
+        }
     }
 
     Scaffold(
@@ -184,7 +227,11 @@ fun SettingsScreen(
                     )
                     HorizontalDivider()
                     ListItem(
-                        modifier = Modifier.clickable { fileDirPicker.launch(null) },
+                        modifier = Modifier.clickable {
+                            launchDirectoryPicker(purpose = PURPOSE_SAVE_FILE_DIR) {
+                                fileDirPicker.launch(null)
+                            }
+                        },
                         colors = listItemColorsForEnabled(true),
                         headlineContent = { Text(stringResource(R.string.settings_file_save_dir)) },
                         supportingContent = {
@@ -209,7 +256,11 @@ fun SettingsScreen(
                     )
                     HorizontalDivider()
                     ListItem(
-                        modifier = Modifier.clickable { imageDirPicker.launch(null) },
+                        modifier = Modifier.clickable {
+                            launchDirectoryPicker(purpose = PURPOSE_SAVE_IMAGE_DIR) {
+                                imageDirPicker.launch(null)
+                            }
+                        },
                         colors = listItemColorsForEnabled(true),
                         headlineContent = { Text(stringResource(R.string.settings_image_save_dir)) },
                         supportingContent = {
@@ -230,6 +281,37 @@ fun SettingsScreen(
                             } else {
                                 Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                             }
+                        },
+                    )
+                    HorizontalDivider()
+                    val filePickerSummary = when (val pref = settings.filePickerPreference) {
+                        FilePickerPreference.SystemDocument -> {
+                            stringResource(R.string.settings_file_picker_system_document)
+                        }
+
+                        FilePickerPreference.SystemContent -> {
+                            stringResource(R.string.settings_file_picker_system_content)
+                        }
+
+                        is FilePickerPreference.CustomApp -> {
+                            stringResource(
+                                R.string.settings_file_picker_custom_summary,
+                                customPickerLabel ?: pref.packageName,
+                            )
+                        }
+                    }
+                    ListItem(
+                        modifier = Modifier.clickable { showFilePickerDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_file_picker)) },
+                        supportingContent = {
+                            Text(text = filePickerSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_file_present), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
                     HorizontalDivider()
@@ -416,6 +498,17 @@ fun SettingsScreen(
         }
     }
 
+    if (showFilePickerDialog) {
+        FilePickerSettingDialog(
+            currentPreference = settings.filePickerPreference,
+            onConfirm = { preference ->
+                showFilePickerDialog = false
+                onFilePickerPreferenceChanged(preference)
+            },
+            onDismiss = { showFilePickerDialog = false },
+        )
+    }
+
     if (showLanguageDialog) {
         AlertDialog(
             onDismissRequest = { showLanguageDialog = false },
@@ -585,3 +678,6 @@ private fun SectionTitle(title: String) {
         modifier = Modifier.padding(horizontal = 4.dp),
     )
 }
+
+private const val PURPOSE_SAVE_FILE_DIR = "save_file_dir"
+private const val PURPOSE_SAVE_IMAGE_DIR = "save_image_dir"

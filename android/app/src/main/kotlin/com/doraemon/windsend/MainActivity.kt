@@ -31,6 +31,8 @@ import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
+import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.StartupSplashGate
@@ -160,6 +162,24 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            fun requestNotificationPermissionSafely() {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+                val outcome = FilePickerLaunchCoordinator.launchGuarded(
+                    primary = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                )
+                if (outcome is GuardedPickerAttemptOutcome.Failed) {
+                    graph.diagnostics.record(
+                        level = DiagnosticLevel.WARN,
+                        stage = DiagnosticStage.UI,
+                        event = "notifications.permission.launch_failed",
+                        fields = mapOf(
+                            "errorType" to outcome.error::class.java.simpleName,
+                            "errorMessage" to (outcome.error.message ?: "no message"),
+                        ),
+                    )
+                }
+            }
+
             // Prompt POST_NOTIFICATIONS at most once, non-blockingly, only when an active transfer
             // promotes to Foreground Service in MainActivity (never on cold start or quick clips).
             LaunchedEffect(graph.transferForegroundController) {
@@ -169,7 +189,7 @@ class MainActivity : ComponentActivity() {
                         !settingsStore.settings.value.notificationPermissionPrompted
                     ) {
                         settingsStore.markNotificationPermissionPrompted()
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        requestNotificationPermissionSafely()
                     }
                 }
             }
@@ -216,11 +236,7 @@ class MainActivity : ComponentActivity() {
                         pendingTransferCompletions = pendingTransferCompletions,
                         pendingCrashNotice = pendingCrashNotice,
                         onAcknowledgeCrashNotice = graph::acknowledgeCrashNotice,
-                        onRequestNotificationPermission = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        },
+                        onRequestNotificationPermission = ::requestNotificationPermissionSafely,
                         onOpenNotificationSettings = ::openNotificationSettings,
                         onExportDiagnostics = { shareDiagnosticBundle(graph) },
                         onExportFilteredDiagnostics = { events, filterSummary, deviceNamesById ->

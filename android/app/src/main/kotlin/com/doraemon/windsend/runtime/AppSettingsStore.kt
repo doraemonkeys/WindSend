@@ -12,6 +12,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.AppLocaleManager
+import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CompletableDeferred
@@ -66,6 +67,13 @@ class AppSettingsStore(
             val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
             val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
             val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
+            val filePickerMode = prefs.getString(KEY_FILE_PICKER_MODE, null)
+            val filePickerPackage = prefs.getString(KEY_FILE_PICKER_PACKAGE, null)
+            val filePickerPreference = if (filePickerMode != null || filePickerPackage != null) {
+                FilePickerPreference.fromPersisted(filePickerMode, filePickerPackage)
+            } else {
+                null
+            }
             val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
                 ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
             val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
@@ -86,6 +94,7 @@ class AppSettingsStore(
                 localDeviceName = localName,
                 fileSaveTreeUri = fileSaveTree,
                 imageSaveTreeUri = imageSaveTree,
+                filePickerPreference = filePickerPreference,
                 pullSyncPolicy = pullSyncPolicy,
                 pullSyncDeviceId = pullSyncDeviceId,
                 notificationPermissionPrompted = notificationPrompted,
@@ -229,6 +238,33 @@ class AppSettingsStore(
         releaseOldTreePermissionIfUnused(previous, keepUris = setOfNotNull(next, settings.value.fileSaveTreeUri))
     }
 
+    fun updateFilePickerPreference(preference: FilePickerPreference) {
+        store.mutate(SettingField.FILE_PICKER) { it.copy(filePickerPreference = preference) }
+        val customPackage = (preference as? FilePickerPreference.CustomApp)?.packageName
+        backgroundScope.launch {
+            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_FILE_PICKER_MODE, preference.wireMode)
+                if (customPackage == null) {
+                    remove(KEY_FILE_PICKER_PACKAGE)
+                } else {
+                    putString(KEY_FILE_PICKER_PACKAGE, customPackage)
+                }
+            }
+        }
+        val fields = LinkedHashMap<String, String>(2).apply {
+            put("mode", preference.wireMode)
+            if (customPackage != null) {
+                put("targetPackage", customPackage)
+            }
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.UI,
+            event = "ui.file_picker.changed",
+            fields = fields,
+        )
+    }
+
     fun updatePullSyncTarget(policy: PullSyncPolicy, deviceId: String? = null) {
         val effectiveId = if (policy == PullSyncPolicy.SPECIFIC_DEVICE) {
             deviceId?.takeIf { it.isNotBlank() }
@@ -298,6 +334,8 @@ class AppSettingsStore(
         private const val KEY_LOCAL_DEVICE_NAME = "local_device_name"
         private const val KEY_FILE_SAVE_TREE_URI = "file_save_tree_uri"
         private const val KEY_IMAGE_SAVE_TREE_URI = "image_save_tree_uri"
+        private const val KEY_FILE_PICKER_MODE = "file_picker_mode"
+        private const val KEY_FILE_PICKER_PACKAGE = "file_picker_package"
         private const val KEY_PULL_SYNC_POLICY = "pull_sync_policy"
         private const val KEY_PULL_SYNC_DEVICE_ID = "pull_sync_device_id"
         private const val KEY_NOTIFICATION_PROMPTED = "notification_permission_prompted"
