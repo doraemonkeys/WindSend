@@ -1,0 +1,498 @@
+package com.doraemon.windsend.history
+
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
+
+/**
+ * Consumer-side fire-and-forget recording contract injected into [com.doraemon.windsend.runtime.DeviceOperations]
+ * and [com.doraemon.windsend.transfer.TransferCoordinator] (the two single-source-of-truth domain
+ * chokepoints so UI screens and ShareReceiverActivity never double-record).
+ */
+interface TransferHistoryRecorder {
+    fun recordTextAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        text: String,
+        diagnosticOpId: String? = null,
+    )
+
+    fun recordClipboardImageAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        fileName: String,
+        sizeBytes: Long,
+        mimeType: String,
+        locationUri: String?,
+        uriAccess: HistoryUriAccess,
+        diagnosticOpId: String? = null,
+    )
+
+    fun recordFileTransferAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        items: List<HistoryFileItem>,
+        totalBytes: Long,
+        diagnosticOpId: String? = null,
+    )
+
+    companion object {
+        val NoOp: TransferHistoryRecorder = object : TransferHistoryRecorder {
+            override fun recordTextAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                text: String,
+                diagnosticOpId: String?,
+            ) = Unit
+
+            override fun recordClipboardImageAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                fileName: String,
+                sizeBytes: Long,
+                mimeType: String,
+                locationUri: String?,
+                uriAccess: HistoryUriAccess,
+                diagnosticOpId: String?,
+            ) = Unit
+
+            override fun recordFileTransferAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                items: List<HistoryFileItem>,
+                totalBytes: Long,
+                diagnosticOpId: String?,
+            ) = Unit
+        }
+    }
+}
+
+/**
+ * Coordinates strictly lazy, non-blocking transfer history persistence, querying, spill-file
+ * lifecycle, and piggybacked throttled retention cleanup.
+ *
+ * Hot-path isolation:
+ * - Recording APIs dispatch immediately onto a single-lane [writeDispatcher] so rapid Copy / Push /
+ *   Share completions never block on SQLite and chronological write ordering stays deterministic
+ *   without lock contention.
+ * - Automatic retention cleanup piggybacks onto actual writes (throttled by write count / wall-clock
+ *   interval) instead of running on cold start, so launches that never touch history never open SQLite.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TransferHistoryRepository(
+    private val store: TransferHistoryStore,
+    private val spillStore: HistoryTextSpillStore,
+    private val scope: CoroutineScope,
+    private val retentionPolicyProvider: () -> HistoryRetentionPolicy,
+    private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val writeDispatcher: CoroutineDispatcher = ioDispatcher.limitedParallelism(1),
+    private val nowEpochMs: () -> Long = System::currentTimeMillis,
+    private val autoCleanupWriteInterval: Int = DEFAULT_AUTO_CLEANUP_WRITE_INTERVAL,
+    private val autoCleanupTimeIntervalMs: Long = DEFAULT_AUTO_CLEANUP_TIME_INTERVAL_MS,
+) : TransferHistoryRecorder {
+    private val _changeVersion = MutableStateFlow(0L)
+    val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
+
+    // Owned exclusively by the single-lane [writeDispatcher].
+    private var writesSinceAutoCleanup: Int = 0
+    private var lastAutoCleanupEpochMs: Long = 0L
+
+    override fun recordTextAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        text: String,
+        diagnosticOpId: String?,
+    ) {
+        if (text.isEmpty() || peerDeviceId.isBlank()) return
+        val timestampMs = nowEpochMs()
+        scope.launch(writeDispatcher) {
+            recordTextInternal(
+                timestampMs = timestampMs,
+                direction = direction,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName,
+                text = text,
+                diagnosticOpId = diagnosticOpId,
+            )
+        }
+    }
+
+    override fun recordClipboardImageAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        fileName: String,
+        sizeBytes: Long,
+        mimeType: String,
+        locationUri: String?,
+        uriAccess: HistoryUriAccess,
+        diagnosticOpId: String?,
+    ) {
+        if (peerDeviceId.isBlank()) return
+        val safeName = fileName.ifBlank { DEFAULT_IMAGE_NAME }
+        val safeSize = sizeBytes.coerceAtLeast(0L)
+        val item = HistoryFileItem(
+            name = safeName,
+            relativePath = safeName,
+            sizeBytes = safeSize,
+            isDirectory = false,
+            mimeType = mimeType.ifBlank { DEFAULT_IMAGE_MIME },
+            locationUri = locationUri,
+            uriAccess = if (locationUri.isNullOrBlank()) HistoryUriAccess.UNAVAILABLE else uriAccess,
+        )
+        val timestampMs = nowEpochMs()
+        scope.launch(writeDispatcher) {
+            recordFilesInternal(
+                timestampMs = timestampMs,
+                direction = direction,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName,
+                items = listOf(item),
+                totalBytes = safeSize,
+                explicitType = HistoryContentType.IMAGE,
+                diagnosticOpId = diagnosticOpId,
+            )
+        }
+    }
+
+    override fun recordFileTransferAsync(
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        items: List<HistoryFileItem>,
+        totalBytes: Long,
+        diagnosticOpId: String?,
+    ) {
+        if (items.isEmpty() || peerDeviceId.isBlank()) return
+        val timestampMs = nowEpochMs()
+        scope.launch(writeDispatcher) {
+            recordFilesInternal(
+                timestampMs = timestampMs,
+                direction = direction,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName,
+                items = items,
+                totalBytes = totalBytes.coerceAtLeast(0L),
+                explicitType = null,
+                diagnosticOpId = diagnosticOpId,
+            )
+        }
+    }
+
+    suspend fun queryPage(query: HistoryQuery): HistoryPageResult = withContext(ioDispatcher) {
+        store.queryPage(query)
+    }
+
+    suspend fun getDistinctPeers(): List<HistoryPeerOption> = withContext(ioDispatcher) {
+        store.getDistinctPeers()
+    }
+
+    suspend fun loadFullText(entry: TransferHistoryEntry): String? {
+        if (entry.contentType != HistoryContentType.TEXT) return null
+        entry.inlineText?.let { return it }
+        if (entry.previewContainsFullText) {
+            return entry.textPreview
+        }
+        return withContext(ioDispatcher) {
+            val payloadFile = entry.payloadFileName
+            if (!payloadFile.isNullOrBlank()) {
+                spillStore.readSpilledText(payloadFile)?.let { return@withContext it }
+            }
+            val fullEntry = store.getById(entry.id)
+            fullEntry?.inlineText
+                ?: fullEntry?.payloadFileName?.let(spillStore::readSpilledText)
+                ?: fullEntry?.textPreview
+                ?: entry.textPreview
+        }
+    }
+
+    suspend fun setPinned(id: Long, pinned: Boolean): Boolean = withContext(writeDispatcher) {
+        val updated = store.setPinned(id, pinned)
+        if (updated) {
+            bumpChangeVersion()
+        }
+        updated
+    }
+
+    suspend fun deleteEntry(id: Long): Boolean = withContext(writeDispatcher) {
+        val batch = store.deleteById(id)
+        if (batch.removedPayloadFiles.isNotEmpty()) {
+            spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
+        }
+        if (batch.deletedRows > 0) {
+            bumpChangeVersion()
+        }
+        batch.deletedRows > 0
+    }
+
+    suspend fun clearHistory(includePinned: Boolean): Int = withContext(writeDispatcher) {
+        val batch = store.deleteAll(includePinned = includePinned)
+        if (batch.removedPayloadFiles.isNotEmpty()) {
+            spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
+        }
+        val orphans = spillStore.deleteOrphanFiles(store.listReferencedPayloadFiles())
+        if (batch.deletedRows > 0) {
+            bumpChangeVersion()
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.STORAGE,
+            event = "history.cleared",
+            fields = mapOf(
+                "deletedRows" to batch.deletedRows.toString(),
+                "includePinned" to includePinned.toString(),
+                "orphanFilesRemoved" to orphans.toString(),
+            ),
+        )
+        batch.deletedRows
+    }
+
+    suspend fun runCleanup(
+        policy: HistoryRetentionPolicy = retentionPolicyProvider(),
+        sweepOrphans: Boolean = true,
+    ): HistoryCleanupSummary = withContext(writeDispatcher) {
+        runCleanupLocked(policy = policy, sweepOrphans = sweepOrphans, trigger = "manual")
+    }
+
+    private fun recordTextInternal(
+        timestampMs: Long,
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        text: String,
+        diagnosticOpId: String?,
+    ) {
+        var spilledFile: String? = null
+        try {
+            val prepared = spillStore.prepareForStorage(rawText = text, peerDeviceName = peerDeviceName)
+            spilledFile = prepared.payloadFileName
+            val record = NewHistoryRecord(
+                createdAtEpochMs = timestampMs,
+                direction = direction,
+                contentType = HistoryContentType.TEXT,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName.ifBlank { peerDeviceId },
+                dataSizeBytes = prepared.byteSize,
+                textPreview = prepared.preview,
+                inlineText = prepared.inlineText,
+                textCharCount = prepared.charCount,
+                payloadFileName = prepared.payloadFileName,
+                filesJson = null,
+                searchText = prepared.searchText,
+                diagnosticOpId = diagnosticOpId,
+            )
+            store.insert(record)
+            spilledFile = null
+            bumpChangeVersion()
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STORAGE,
+                event = "history.recorded",
+                opId = diagnosticOpId,
+                deviceId = peerDeviceId,
+                fields = mapOf(
+                    "type" to HistoryContentType.TEXT.name,
+                    "direction" to direction.name,
+                    "sizeBytes" to prepared.byteSize.toString(),
+                    "spilled" to (prepared.payloadFileName != null).toString(),
+                ),
+            )
+            maybeRunPiggybackedCleanup(timestampMs)
+        } catch (err: Throwable) {
+            if (spilledFile != null) {
+                spillStore.deleteSpilledFile(spilledFile)
+            }
+            recordWriteFailure(err, diagnosticOpId, peerDeviceId, HistoryContentType.TEXT)
+        }
+    }
+
+    private fun recordFilesInternal(
+        timestampMs: Long,
+        direction: HistoryDirection,
+        peerDeviceId: String,
+        peerDeviceName: String,
+        items: List<HistoryFileItem>,
+        totalBytes: Long,
+        explicitType: HistoryContentType?,
+        diagnosticOpId: String?,
+    ) {
+        try {
+            val payload = HistoryFilesCodec.buildPayload(items = items, totalBytes = totalBytes)
+            val contentType = explicitType ?: HistoryFilesCodec.classifyFileTransferType(items)
+            val filesJson = HistoryFilesCodec.encode(payload)
+            val searchText = HistoryFilesCodec.buildFileSearchText(
+                items = payload.items,
+                peerDeviceName = peerDeviceName,
+            )
+            val record = NewHistoryRecord(
+                createdAtEpochMs = timestampMs,
+                direction = direction,
+                contentType = contentType,
+                peerDeviceId = peerDeviceId,
+                peerDeviceName = peerDeviceName.ifBlank { peerDeviceId },
+                dataSizeBytes = payload.totalBytes,
+                filesJson = filesJson,
+                searchText = searchText,
+                diagnosticOpId = diagnosticOpId,
+            )
+            store.insert(record)
+            bumpChangeVersion()
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STORAGE,
+                event = "history.recorded",
+                opId = diagnosticOpId,
+                deviceId = peerDeviceId,
+                fields = mapOf(
+                    "type" to contentType.name,
+                    "direction" to direction.name,
+                    "sizeBytes" to payload.totalBytes.toString(),
+                    "itemCount" to (payload.totalFileCount + payload.totalDirectoryCount).toString(),
+                ),
+            )
+            maybeRunPiggybackedCleanup(timestampMs)
+        } catch (err: Throwable) {
+            recordWriteFailure(err, diagnosticOpId, peerDeviceId, explicitType ?: HistoryContentType.BATCH)
+        }
+    }
+
+    private fun maybeRunPiggybackedCleanup(nowMs: Long) {
+        writesSinceAutoCleanup++
+        val hitWriteQuota = writesSinceAutoCleanup >= autoCleanupWriteInterval
+        val hitTimeQuota = lastAutoCleanupEpochMs == 0L ||
+            (nowMs - lastAutoCleanupEpochMs) >= autoCleanupTimeIntervalMs
+        if (!hitWriteQuota && !hitTimeQuota) return
+
+        writesSinceAutoCleanup = 0
+        lastAutoCleanupEpochMs = nowMs
+        runCatching {
+            runCleanupLocked(
+                policy = retentionPolicyProvider(),
+                sweepOrphans = false,
+                trigger = "auto",
+            )
+        }.onFailure { err ->
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.STORAGE,
+                event = "history.cleanup.failed",
+                errorKind = DiagnosticErrorKind.IO_SOURCE,
+                fields = mapOf(
+                    "trigger" to "auto",
+                    "error" to (err.message ?: err::class.java.simpleName),
+                ),
+            )
+        }
+    }
+
+    private fun runCleanupLocked(
+        policy: HistoryRetentionPolicy,
+        sweepOrphans: Boolean,
+        trigger: String,
+    ): HistoryCleanupSummary {
+        val maxDays = policy.sanitizedMaxDays
+        val maxCount = policy.sanitizedMaxCount
+        val removedPayloadFiles = ArrayList<String>()
+
+        val deletedByAge = if (maxDays > 0) {
+            val cutoffMs = nowEpochMs() - TimeUnit.DAYS.toMillis(maxDays.toLong())
+            val batch = store.deleteExpired(cutoffMs)
+            removedPayloadFiles.addAll(batch.removedPayloadFiles)
+            batch.deletedRows
+        } else {
+            0
+        }
+
+        val deletedByCount = if (maxCount > 0) {
+            val batch = store.deleteExcess(maxCount)
+            removedPayloadFiles.addAll(batch.removedPayloadFiles)
+            batch.deletedRows
+        } else {
+            0
+        }
+
+        if (removedPayloadFiles.isNotEmpty()) {
+            spillStore.deleteSpilledFiles(removedPayloadFiles)
+        }
+        val deletedOrphans = if (sweepOrphans) {
+            spillStore.deleteOrphanFiles(store.listReferencedPayloadFiles())
+        } else {
+            0
+        }
+
+        val summary = HistoryCleanupSummary(
+            deletedByAge = deletedByAge,
+            deletedByCount = deletedByCount,
+            deletedOrphanFiles = deletedOrphans,
+        )
+        if (summary.totalDeletedRecords > 0) {
+            bumpChangeVersion()
+        }
+        if (trigger == "manual" || summary.totalDeletedRecords > 0 || summary.deletedOrphanFiles > 0) {
+            diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.STORAGE,
+                event = "history.cleanup.complete",
+                fields = mapOf(
+                    "trigger" to trigger,
+                    "deletedByAge" to deletedByAge.toString(),
+                    "deletedByCount" to deletedByCount.toString(),
+                    "deletedOrphans" to deletedOrphans.toString(),
+                ),
+            )
+        }
+        return summary
+    }
+
+    private fun recordWriteFailure(
+        err: Throwable,
+        opId: String?,
+        peerDeviceId: String,
+        contentType: HistoryContentType,
+    ) {
+        diagnostics.record(
+            level = DiagnosticLevel.WARN,
+            stage = DiagnosticStage.STORAGE,
+            event = "history.write.failed",
+            opId = opId,
+            deviceId = peerDeviceId,
+            errorKind = DiagnosticErrorKind.IO_SOURCE,
+            fields = mapOf(
+                "type" to contentType.name,
+                "errorType" to err::class.java.simpleName,
+                "errorMessage" to (err.message ?: "no message"),
+            ),
+        )
+    }
+
+    private fun bumpChangeVersion() {
+        _changeVersion.update { it + 1L }
+    }
+
+    companion object {
+        const val DEFAULT_AUTO_CLEANUP_WRITE_INTERVAL: Int = 20
+        val DEFAULT_AUTO_CLEANUP_TIME_INTERVAL_MS: Long = TimeUnit.HOURS.toMillis(6L)
+        private const val DEFAULT_IMAGE_NAME: String = "clipboard_image.png"
+        private const val DEFAULT_IMAGE_MIME: String = "image/png"
+    }
+}

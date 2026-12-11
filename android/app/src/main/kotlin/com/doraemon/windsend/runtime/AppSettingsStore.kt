@@ -73,6 +73,8 @@ class AppSettingsStore(
                 context = applicationContext,
                 fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
             )
+            val historyMaxDays = prefs.getString(KEY_HISTORY_MAX_DAYS, null)?.toIntOrNull()?.coerceAtLeast(0)
+            val historyMaxCount = prefs.getString(KEY_HISTORY_MAX_COUNT, null)?.toIntOrNull()?.coerceAtLeast(0)
 
             val merged = store.applyHydrated(
                 themePreference = theme,
@@ -86,6 +88,8 @@ class AppSettingsStore(
                 pullSyncDeviceId = pullSyncDeviceId,
                 notificationPermissionPrompted = notificationPrompted,
                 appLanguage = effectiveLanguage,
+                historyMaxDays = historyMaxDays,
+                historyMaxCount = historyMaxCount,
             )
             diagnostics.minLevel = merged.diagnosticMinLevel
         } finally {
@@ -168,6 +172,18 @@ class AppSettingsStore(
         val sanitized = rawName.trim().ifEmpty { defaultLocalDeviceName }
         store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = sanitized) }
         persistSettingAsync(KEY_LOCAL_DEVICE_NAME, sanitized)
+    }
+
+    fun updateHistoryMaxDays(days: Int) {
+        val sanitized = days.coerceAtLeast(0)
+        store.mutate(SettingField.HISTORY_MAX_DAYS) { it.copy(historyMaxDays = sanitized) }
+        persistSettingAsync(KEY_HISTORY_MAX_DAYS, sanitized.toString())
+    }
+
+    fun updateHistoryMaxCount(count: Int) {
+        val sanitized = count.coerceAtLeast(0)
+        store.mutate(SettingField.HISTORY_MAX_COUNT) { it.copy(historyMaxCount = sanitized) }
+        persistSettingAsync(KEY_HISTORY_MAX_COUNT, sanitized.toString())
     }
 
     fun updateFileSaveTreeUri(treeUri: Uri?) {
@@ -265,5 +281,7 @@ class AppSettingsStore(
         private const val KEY_PULL_SYNC_DEVICE_ID = "pull_sync_device_id"
         private const val KEY_NOTIFICATION_PROMPTED = "notification_permission_prompted"
         private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_HISTORY_MAX_DAYS = "history_max_days"
+        private const val KEY_HISTORY_MAX_COUNT = "history_max_count"
     }
 }

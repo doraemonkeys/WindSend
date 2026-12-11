@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -59,6 +60,8 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncPolicy
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.transfer.TransferNotificationManager
+import com.doraemon.windsend.ui.history.formatRetentionCount
+import com.doraemon.windsend.ui.history.formatRetentionDays
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -79,16 +82,22 @@ fun SettingsScreen(
     onLanguageChanged: (AppLanguage) -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
+    onHistoryMaxDaysChanged: (Int) -> Unit,
+    onHistoryMaxCountChanged: (Int) -> Unit,
+    onOpenHistory: () -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
+    val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
     var showPullSyncDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showHistoryDaysDialog by remember { mutableStateOf(false) }
+    var showHistoryCountDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember {
         mutableStateOf(TransferNotificationManager.hasNotificationPermission(context))
     }
@@ -305,6 +314,48 @@ fun SettingsScreen(
                     }
                 }
 
+                SectionTitle(stringResource(R.string.settings_section_history))
+                SettingsSectionCard {
+                    ListItem(
+                        modifier = Modifier.clickable(onClick = onOpenHistory),
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_history_open)) },
+                        supportingContent = { Text(stringResource(R.string.settings_history_open_subtitle)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_history), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { showHistoryDaysDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_history_max_days)) },
+                        supportingContent = { Text(formatRetentionDays(resources, settings.historyMaxDays)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_calendar_today), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { showHistoryCountDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_history_max_count)) },
+                        supportingContent = { Text(formatRetentionCount(resources, settings.historyMaxCount)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_storage), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                }
+
                 SectionTitle(stringResource(R.string.settings_section_diagnostics))
                 SettingsSectionCard {
                     Box {
@@ -436,6 +487,28 @@ fun SettingsScreen(
                     Text(stringResource(R.string.common_close))
                 }
             },
+        )
+    }
+
+    if (showHistoryDaysDialog) {
+        HistoryRetentionDaysDialog(
+            currentDays = settings.historyMaxDays,
+            onSelectDays = { days ->
+                showHistoryDaysDialog = false
+                onHistoryMaxDaysChanged(days)
+            },
+            onDismiss = { showHistoryDaysDialog = false },
+        )
+    }
+
+    if (showHistoryCountDialog) {
+        HistoryRetentionCountDialog(
+            currentCount = settings.historyMaxCount,
+            onSelectCount = { count ->
+                showHistoryCountDialog = false
+                onHistoryMaxCountChanged(count)
+            },
+            onDismiss = { showHistoryCountDialog = false },
         )
     }
 

@@ -14,6 +14,11 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
+import com.doraemon.windsend.history.HistoryRetentionPolicy
+import com.doraemon.windsend.history.HistoryTextSpillStore
+import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.SqliteTransferHistoryStore
+import com.doraemon.windsend.history.TransferHistoryRepository
 import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SaveDirectoryConfig
@@ -80,6 +85,7 @@ class AppGraph(
     private val diagnosticsDir = File(applicationContext.filesDir, DIAGNOSTICS_DIR)
     private val exportDir = File(applicationContext.cacheDir, DIAGNOSTICS_EXPORT_DIR)
     private val spoolDir = File(applicationContext.cacheDir, TRANSFER_SPOOL_DIR)
+    private val historyPayloadsDir = File(applicationContext.filesDir, HISTORY_PAYLOADS_DIR)
     private val devicesFile = File(applicationContext.filesDir, DEVICES_FILE)
 
     val diagnostics: DiagnosticRecorder = DiagnosticRecorder(
@@ -201,6 +207,26 @@ class AppGraph(
             diagnostics = diagnostics,
         )
     }
+    val transferHistory: TransferHistoryRepository by lazy {
+        TransferHistoryRepository(
+            store = SqliteTransferHistoryStore(
+                context = applicationContext,
+                diagnostics = diagnostics,
+            ),
+            spillStore = HistoryTextSpillStore(
+                spillDir = historyPayloadsDir,
+            ),
+            scope = backgroundScope,
+            retentionPolicyProvider = {
+                val current = settings.value
+                HistoryRetentionPolicy(
+                    maxDays = current.historyMaxDays,
+                    maxCount = current.historyMaxCount,
+                )
+            },
+            diagnostics = diagnostics,
+        )
+    }
     private val transferCoordinatorDelegate = lazy {
         TransferCoordinator(
             scope = backgroundScope,
@@ -237,6 +263,7 @@ class AppGraph(
             executionObserver = transferForegroundController,
             diagnostics = diagnostics,
             onCompletionEvent = transferCompletionRouter::route,
+            historyRecorder = transferHistory,
             activeTransfersStore = activeTransfersStore,
         )
     }
@@ -255,6 +282,7 @@ class AppGraph(
             downloadStorageStore = downloadStorageStore,
             transferCoordinator = transferCoordinator,
             shareShortcuts = shareShortcuts,
+            historyRecorder = transferHistory,
             awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
         )
     }
@@ -378,10 +406,11 @@ class AppGraph(
         uris: List<Uri>,
         emitGlobalCompletionEvent: Boolean = true,
         opId: String? = null,
+        uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
         return transferCoordinator.startUpload(
             deviceId = deviceId,
-            resolveBatch = { uploadResolver.resolveFiles(uris) },
+            resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             opId = opId,
@@ -560,6 +589,7 @@ class AppGraph(
         private const val DIAGNOSTICS_DIR = "diagnostics"
         private const val DIAGNOSTICS_EXPORT_DIR = "diagnostics-export"
         private const val TRANSFER_SPOOL_DIR = "transfer-spool"
+        private const val HISTORY_PAYLOADS_DIR = "history-payloads"
         internal const val DIAGNOSTICS_EXPORT_PREFIX = "windsend-diagnostics-"
         internal const val DIAGNOSTICS_EXPORT_SUFFIX = ".txt"
         internal const val MAX_EXPORT_BUNDLE_FILES = 3

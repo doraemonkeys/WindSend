@@ -29,6 +29,7 @@ class SettingsHydrationStoreTest {
         store.mutate(SettingField.FILE_SAVE_TREE_URI) { it.copy(fileSaveTreeUri = null) }
         store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) { it.copy(notificationPermissionPrompted = true) }
         store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = AppLanguage.CHINESE) }
+        store.mutate(SettingField.HISTORY_MAX_DAYS) { it.copy(historyMaxDays = 90) }
 
         val merged = store.applyHydrated(
             themePreference = ThemePreference.LIGHT,
@@ -40,6 +41,8 @@ class SettingsHydrationStoreTest {
             imageSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
             notificationPermissionPrompted = false,
             appLanguage = AppLanguage.ENGLISH,
+            historyMaxDays = 7,
+            historyMaxCount = 500,
         )
 
         assertEquals(ThemePreference.DARK, merged.themePreference)
@@ -54,6 +57,8 @@ class SettingsHydrationStoreTest {
         assertEquals(DiagnosticLevel.WARN, merged.diagnosticMinLevel)
         assertTrue(merged.notificationPermissionPrompted)
         assertEquals(AppLanguage.CHINESE, merged.appLanguage)
+        assertEquals(90, merged.historyMaxDays)
+        assertEquals(500, merged.historyMaxCount)
     }
 
     @Test

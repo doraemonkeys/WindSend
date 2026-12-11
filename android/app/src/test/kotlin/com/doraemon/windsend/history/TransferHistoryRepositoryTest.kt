@@ -1,0 +1,358 @@
+package com.doraemon.windsend.history
+
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TransferHistoryRepositoryTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun recordsFiltersPaginatesAndResolvesFullTextWithoutLeakingTextToDiagnostics() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillStore = HistoryTextSpillStore(
+            spillDir = tempFolder.newFolder("repo-spill"),
+            inlineMaxBytes = 64,
+            previewMaxChars = 24,
+        )
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+        val clock = AtomicLong(1_700_000_000_000L)
+
+        try {
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 30, maxCount = 100) },
+                diagnostics = diagnostics,
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { clock.getAndAdd(1_000L) },
+            )
+
+            // 1. Record short inline text, large spilled text, incoming image, and outgoing batch
+            repo.recordTextAsync(
+                direction = HistoryDirection.INCOMING,
+                peerDeviceId = "dev-a",
+                peerDeviceName = "MacBook",
+                text = "short-secret-clipboard",
+                diagnosticOpId = "op-1",
+            )
+            val hugeText = "LONG_PAYLOAD_" + "x".repeat(200)
+            repo.recordTextAsync(
+                direction = HistoryDirection.OUTGOING,
+                peerDeviceId = "dev-b",
+                peerDeviceName = "WindowsPC",
+                text = hugeText,
+                diagnosticOpId = "op-2",
+            )
+            repo.recordClipboardImageAsync(
+                direction = HistoryDirection.INCOMING,
+                peerDeviceId = "dev-a",
+                peerDeviceName = "MacBook",
+                fileName = "shot.png",
+                sizeBytes = 2048L,
+                mimeType = "image/png",
+                locationUri = "content://media/external/images/42",
+                uriAccess = HistoryUriAccess.PERSISTENT,
+                diagnosticOpId = "op-3",
+            )
+            repo.recordFileTransferAsync(
+                direction = HistoryDirection.OUTGOING,
+                peerDeviceId = "dev-b",
+                peerDeviceName = "WindowsPC",
+                items = listOf(
+                    HistoryFileItem(name = "a.pdf", sizeBytes = 500L, uriAccess = HistoryUriAccess.TEMPORARY),
+                    HistoryFileItem(name = "b.pdf", sizeBytes = 700L, uriAccess = HistoryUriAccess.TEMPORARY),
+                ),
+                totalBytes = 1200L,
+                diagnosticOpId = "op-4",
+            )
+
+            // Verify all 4 entries stored and ordered newest-first.
+            val allPage = repo.queryPage(HistoryQuery(limit = 10, offset = 0))
+            assertEquals(4, allPage.items.size)
+            assertFalse(allPage.hasMore)
+            assertEquals(HistoryContentType.BATCH, allPage.items[0].contentType)
+            assertEquals(HistoryContentType.IMAGE, allPage.items[1].contentType)
+            assertEquals(HistoryContentType.TEXT, allPage.items[2].contentType)
+            assertEquals(HistoryContentType.TEXT, allPage.items[3].contentType)
+
+            // SQL-level FILES tab filters directly without empty pages.
+            val filesPage = repo.queryPage(HistoryQuery(tab = HistoryTabFilter.FILES, limit = 1, offset = 0))
+            assertEquals(1, filesPage.items.size)
+            assertTrue(filesPage.hasMore)
+            assertEquals(HistoryContentType.BATCH, filesPage.items[0].contentType)
+
+            // Direction + peer + search filters combine cleanly.
+            val incomingFromA = repo.queryPage(
+                HistoryQuery(
+                    direction = HistoryDirectionFilter.INCOMING,
+                    peerDeviceId = "dev-a",
+                    searchQuery = "shot",
+                ),
+            )
+            assertEquals(1, incomingFromA.items.size)
+            assertEquals("shot.png", incomingFromA.items.first().filesPayload.firstItem?.name)
+
+            // Full text loads from preview fast-path AND from spill file.
+            assertEquals("short-secret-clipboard", repo.loadFullText(allPage.items[3]))
+            assertEquals(hugeText, repo.loadFullText(allPage.items[2]))
+
+            // Diagnostics must record metadata but NEVER raw clipboard text.
+            val events = diagnostics.recentEvents(query = "history.recorded")
+            assertEquals(4, events.size)
+            assertFalse(events.any { it.toString().contains("short-secret-clipboard") })
+            assertFalse(events.any { it.toString().contains("LONG_PAYLOAD_") })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun enforcesPinOrderingRetentionCleanupAndDeletesSpillFiles() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillDir = tempFolder.newFolder("cleanup-spill")
+        val spillStore = HistoryTextSpillStore(spillDir = spillDir, inlineMaxBytes = 16)
+        val baseTime = 1_700_000_000_000L
+        var nowMs = baseTime
+
+        try {
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 7, maxCount = 2) },
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { nowMs },
+                autoCleanupWriteInterval = 100,
+                autoCleanupTimeIntervalMs = TimeUnit.DAYS.toMillis(365),
+            )
+
+            // Old record (10 days ago) - pinned, must survive age & count cleanup!
+            nowMs = baseTime - TimeUnit.DAYS.toMillis(10)
+            repo.recordTextAsync(HistoryDirection.INCOMING, "dev-1", "PC", "pinned-old-spilled-payload-0123456789")
+            val pinnedId = repo.queryPage(HistoryQuery()).items.first().id
+            assertTrue(repo.setPinned(pinnedId, true))
+
+            // Old unpinned record (10 days ago) - should be removed by age cleanup.
+            nowMs = baseTime - TimeUnit.DAYS.toMillis(10) + 1_000L
+            repo.recordTextAsync(HistoryDirection.INCOMING, "dev-1", "PC", "expired-spilled-payload-0123456789")
+            val expiredFile = repo.queryPage(HistoryQuery()).items.first { !it.isPinned }.payloadFileName
+            assertNotNull(expiredFile)
+
+            // 3 recent unpinned records (exceeds maxCount = 2 by 1).
+            nowMs = baseTime - 3_000L
+            repo.recordTextAsync(HistoryDirection.OUTGOING, "dev-1", "PC", "recent-1")
+            nowMs = baseTime - 2_000L
+            repo.recordTextAsync(HistoryDirection.OUTGOING, "dev-1", "PC", "recent-2")
+            nowMs = baseTime - 1_000L
+            repo.recordTextAsync(HistoryDirection.OUTGOING, "dev-1", "PC", "recent-3")
+
+            nowMs = baseTime
+            val summary = repo.runCleanup(policy = HistoryRetentionPolicy(maxDays = 7, maxCount = 2))
+            assertEquals(1, summary.deletedByAge)
+            assertEquals(1, summary.deletedByCount)
+            assertEquals(null, spillStore.readSpilledText(expiredFile))
+
+            val remaining = repo.queryPage(HistoryQuery()).items
+            assertEquals(3, remaining.size)
+            assertTrue("Pinned entry must come first", remaining[0].isPinned)
+            assertEquals(pinnedId, remaining[0].id)
+            assertEquals("recent-3", remaining[1].textPreview)
+            assertEquals("recent-2", remaining[2].textPreview)
+
+            // Clear unpinned preserves pinned entry; clear all removes everything including spill file.
+            val clearedUnpinned = repo.clearHistory(includePinned = false)
+            assertEquals(2, clearedUnpinned)
+            assertEquals(1, repo.queryPage(HistoryQuery()).items.size)
+
+            val clearedAll = repo.clearHistory(includePinned = true)
+            assertEquals(1, clearedAll)
+            assertEquals(0, repo.queryPage(HistoryQuery()).items.size)
+            assertEquals(0, spillDir.listFiles()?.size ?: 0)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun unlimitedRetentionPolicySkipsBothAgeAndCountPruning() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillStore = HistoryTextSpillStore(spillDir = tempFolder.newFolder("unlimited"))
+        val nowMs = 1_700_000_000_000L
+
+        try {
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 0, maxCount = 0) },
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { nowMs - TimeUnit.DAYS.toMillis(500) },
+            )
+            repeat(5) { idx ->
+                repo.recordTextAsync(HistoryDirection.INCOMING, "dev-1", "PC", "msg-$idx")
+            }
+            val summary = repo.runCleanup(policy = HistoryRetentionPolicy(maxDays = 0, maxCount = 0))
+            assertEquals(0, summary.totalDeletedRecords)
+            assertEquals(5, repo.queryPage(HistoryQuery()).items.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private class InMemoryHistoryStore : TransferHistoryStore {
+        private data class StoredRow(
+            val entry: TransferHistoryEntry,
+            val searchText: String,
+        )
+
+        private var nextId: Long = 1L
+        private val rows = mutableListOf<StoredRow>()
+
+        override fun insert(record: NewHistoryRecord): Long {
+            val id = nextId++
+            rows.add(
+                StoredRow(
+                    entry = TransferHistoryEntry(
+                        id = id,
+                        createdAtEpochMs = record.createdAtEpochMs,
+                        direction = record.direction,
+                        contentType = record.contentType,
+                        peerDeviceId = record.peerDeviceId,
+                        peerDeviceName = record.peerDeviceName,
+                        dataSizeBytes = record.dataSizeBytes,
+                        isPinned = false,
+                        pinOrder = null,
+                        textPreview = record.textPreview,
+                        inlineText = record.inlineText,
+                        textCharCount = record.textCharCount,
+                        payloadFileName = record.payloadFileName,
+                        filesPayload = HistoryFilesCodec.decode(record.filesJson),
+                        diagnosticOpId = record.diagnosticOpId,
+                    ),
+                    searchText = record.searchText,
+                ),
+            )
+            return id
+        }
+
+        override fun queryPage(query: HistoryQuery): HistoryPageResult {
+            val dir = query.direction.toDirectionOrNull()
+            val keyword = query.searchQuery.trim()
+            val filtered = rows.filter { row ->
+                val e = row.entry
+                val tabMatch = when (query.tab) {
+                    HistoryTabFilter.ALL -> true
+                    HistoryTabFilter.TEXT -> e.contentType == HistoryContentType.TEXT
+                    HistoryTabFilter.FILES -> e.contentType != HistoryContentType.TEXT
+                }
+                val dirMatch = dir == null || e.direction == dir
+                val peerMatch = query.peerDeviceId.isNullOrBlank() || e.peerDeviceId == query.peerDeviceId
+                val searchMatch = keyword.isEmpty() || row.searchText.contains(keyword, ignoreCase = true)
+                tabMatch && dirMatch && peerMatch && searchMatch
+            }.sortedWith(
+                compareByDescending<StoredRow> { it.entry.isPinned }
+                    .thenByDescending { it.entry.pinOrder ?: Double.NEGATIVE_INFINITY }
+                    .thenByDescending { it.entry.createdAtEpochMs }
+                    .thenByDescending { it.entry.id },
+            )
+            val slice = filtered.drop(query.offset).take(query.limit + 1).map {
+                // Mirror SqliteTransferHistoryStore list projection omitting inlineText.
+                it.entry.copy(inlineText = null)
+            }
+            val hasMore = slice.size > query.limit
+            return HistoryPageResult(
+                items = if (hasMore) slice.take(query.limit) else slice,
+                hasMore = hasMore,
+            )
+        }
+
+        override fun getById(id: Long): TransferHistoryEntry? = rows.firstOrNull { it.entry.id == id }?.entry
+
+        override fun getDistinctPeers(): List<HistoryPeerOption> {
+            return rows.groupBy { it.entry.peerDeviceId }
+                .values
+                .map { group -> group.maxBy { it.entry.id }.entry }
+                .sortedByDescending { it.createdAtEpochMs }
+                .map { HistoryPeerOption(it.peerDeviceId, it.peerDeviceName) }
+        }
+
+        override fun setPinned(id: Long, pinned: Boolean): Boolean {
+            val idx = rows.indexOfFirst { it.entry.id == id }
+            if (idx < 0) return false
+            val maxOrder = rows.mapNotNull { if (it.entry.isPinned) it.entry.pinOrder else null }.maxOrNull() ?: 0.0
+            val next = rows[idx].entry.copy(
+                isPinned = pinned,
+                pinOrder = if (pinned) maxOrder + 1.0 else null,
+            )
+            rows[idx] = rows[idx].copy(entry = next)
+            return true
+        }
+
+        override fun deleteById(id: Long): HistoryDeletionBatch {
+            val removed = rows.filter { it.entry.id == id }
+            rows.removeAll(removed)
+            return HistoryDeletionBatch(
+                deletedRows = removed.size,
+                removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
+            )
+        }
+
+        override fun deleteAll(includePinned: Boolean): HistoryDeletionBatch {
+            val removed = rows.filter { includePinned || !it.entry.isPinned }
+            rows.removeAll(removed)
+            return HistoryDeletionBatch(
+                deletedRows = removed.size,
+                removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
+            )
+        }
+
+        override fun deleteExpired(cutoffEpochMs: Long): HistoryDeletionBatch {
+            val removed = rows.filter { !it.entry.isPinned && it.entry.createdAtEpochMs < cutoffEpochMs }
+            rows.removeAll(removed)
+            return HistoryDeletionBatch(
+                deletedRows = removed.size,
+                removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
+            )
+        }
+
+        override fun deleteExcess(maxUnpinnedCount: Int): HistoryDeletionBatch {
+            val unpinned = rows.filter { !it.entry.isPinned }
+                .sortedWith(compareBy<StoredRow> { it.entry.createdAtEpochMs }.thenBy { it.entry.id })
+            val excess = (unpinned.size - maxUnpinnedCount).coerceAtLeast(0)
+            val removed = unpinned.take(excess)
+            rows.removeAll(removed)
+            return HistoryDeletionBatch(
+                deletedRows = removed.size,
+                removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
+            )
+        }
+
+        override fun listReferencedPayloadFiles(): Set<String> {
+            return rows.mapNotNullTo(HashSet()) { it.entry.payloadFileName }
+        }
+    }
+}

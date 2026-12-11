@@ -16,6 +16,7 @@ internal sealed interface AppRoute {
     ) : AppRoute
 
     data object DeviceSort : AppRoute
+    data class TransferHistory(val returnRoute: AppRoute = Home) : AppRoute
     data class DeviceSettings(val deviceId: String) : AppRoute
     data class CertificateDetail(val deviceId: String) : AppRoute
     data class TextComposer(val deviceId: String) : AppRoute
@@ -23,6 +24,7 @@ internal sealed interface AppRoute {
     fun parent(): AppRoute = when (this) {
         Home -> Home
         Settings, DeviceSort, is DeviceSettings, is TextComposer -> Home
+        is TransferHistory -> returnRoute
         is Diagnostics -> returnRoute
         is CertificateDetail -> DeviceSettings(deviceId)
     }
@@ -30,6 +32,7 @@ internal sealed interface AppRoute {
     fun depth(): Int = when (this) {
         Home -> 0
         Settings, DeviceSort, is DeviceSettings, is TextComposer -> 1
+        is TransferHistory -> returnRoute.depth() + 1
         is CertificateDetail -> 2
         is Diagnostics -> returnRoute.depth() + 1
     }
@@ -38,6 +41,7 @@ internal sealed interface AppRoute {
         Home -> "home"
         Settings -> "settings"
         DeviceSort -> "device_sort"
+        is TransferHistory -> "transfer_history"
         is DeviceSettings -> "device_settings:$deviceId"
         is CertificateDetail -> "cert_detail:$deviceId"
         is TextComposer -> "text_composer:$deviceId"
@@ -49,6 +53,7 @@ internal sealed interface AppRoute {
             Home -> listOf("home")
             Settings -> listOf("settings")
             DeviceSort -> listOf("device_sort")
+            is TransferHistory -> listOf("transfer_history") + encodeSimpleRoute(route.returnRoute)
             is DeviceSettings -> listOf("device_settings", route.deviceId)
             is CertificateDetail -> listOf("cert_detail", route.deviceId)
             is TextComposer -> listOf("text_composer", route.deviceId)
@@ -58,6 +63,10 @@ internal sealed interface AppRoute {
         private fun decodeSimpleRoute(tokens: List<String>): AppRoute = when (tokens.firstOrNull()) {
             "settings" -> Settings
             "device_sort" -> DeviceSort
+            "transfer_history" -> {
+                val returnTokens = if (tokens.size > 1) tokens.drop(1) else listOf("home")
+                TransferHistory(returnRoute = decodeSimpleRoute(returnTokens))
+            }
             "device_settings" -> tokens.getOrNull(1)?.let(::DeviceSettings) ?: Home
             "cert_detail" -> tokens.getOrNull(1)?.let(::CertificateDetail) ?: Home
             "text_composer" -> tokens.getOrNull(1)?.let(::TextComposer) ?: Home

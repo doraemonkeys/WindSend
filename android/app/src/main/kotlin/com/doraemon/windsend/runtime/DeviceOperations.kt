@@ -4,6 +4,9 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SavedMediaHandle
@@ -94,6 +97,7 @@ class DeviceOperations(
     private val downloadStorageStore: DownloadStorageStore,
     private val transferCoordinator: TransferCoordinator,
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
+    private val historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
     private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit = {},
 ) {
     private val localDeviceName: String
@@ -285,6 +289,8 @@ class DeviceOperations(
     suspend fun copyFromDevice(deviceId: String): CopyActionResult {
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
+        val opId = currentDiagnosticOpId()
+        var peerDeviceName = deviceRepository.findById(deviceId)?.name ?: deviceId
         val payload = actionExecutor.execute(
             deviceId = deviceId,
             actionName = "copy",
@@ -292,6 +298,7 @@ class DeviceOperations(
             resolveProfile = { deviceRepository.findById(deviceId) },
             onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
+            peerDeviceName = profile.name
             client.copy(profile = profile, localDeviceName = localName)
         }
 
@@ -299,6 +306,15 @@ class DeviceOperations(
             is CopyPayload.Text -> {
                 withContext(Dispatchers.Main.immediate) {
                     clipboardBridge.writeText("WindSend", payload.text)
+                }
+                if (payload.text.isNotEmpty()) {
+                    historyRecorder.recordTextAsync(
+                        direction = HistoryDirection.INCOMING,
+                        peerDeviceId = deviceId,
+                        peerDeviceName = peerDeviceName,
+                        text = payload.text,
+                        diagnosticOpId = opId,
+                    )
                 }
                 CopyActionResult.TextCopied(payload.text)
             }
@@ -315,6 +331,17 @@ class DeviceOperations(
                         mimeType = saved.mimeType,
                     ) != null
                 }.getOrDefault(false)
+                historyRecorder.recordClipboardImageAsync(
+                    direction = HistoryDirection.INCOMING,
+                    peerDeviceId = deviceId,
+                    peerDeviceName = peerDeviceName,
+                    fileName = saved.displayName,
+                    sizeBytes = saved.sizeBytes,
+                    mimeType = saved.mimeType,
+                    locationUri = saved.uri.toString(),
+                    uriAccess = HistoryUriAccess.PERSISTENT,
+                    diagnosticOpId = opId,
+                )
                 CopyActionResult.ImageSaved(saved = saved, copiedToClipboard = copiedToClipboard)
             }
 
@@ -324,7 +351,7 @@ class DeviceOperations(
                     deviceId = deviceId,
                     items = payload.items,
                     emitGlobalCompletionEvent = true,
-                    opId = currentDiagnosticOpId(),
+                    opId = opId,
                 )
                 CopyActionResult.DownloadStarted(
                     fileCount = plan.totalFiles,
@@ -338,6 +365,8 @@ class DeviceOperations(
     suspend fun sendTextToDevice(deviceId: String, text: String) {
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
+        val opId = currentDiagnosticOpId()
+        var peerDeviceName = deviceRepository.findById(deviceId)?.name ?: deviceId
         actionExecutor.execute(
             deviceId = deviceId,
             actionName = "pasteText",
@@ -345,7 +374,17 @@ class DeviceOperations(
             resolveProfile = { deviceRepository.findById(deviceId) },
             onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
+            peerDeviceName = profile.name
             client.pasteText(profile = profile, text = text, localDeviceName = localName)
+        }
+        if (text.isNotEmpty()) {
+            historyRecorder.recordTextAsync(
+                direction = HistoryDirection.OUTGOING,
+                peerDeviceId = deviceId,
+                peerDeviceName = peerDeviceName,
+                text = text,
+                diagnosticOpId = opId,
+            )
         }
     }
 
@@ -407,9 +446,16 @@ class DeviceOperations(
         val localContent = withContext(Dispatchers.Main.immediate) {
             clipboardBridge.readContent()
         }
+        var sentImageMeta: SentImageHistoryMeta? = null
         val (sentKind, syncInput, sentText) = when (localContent) {
             is LocalClipboardContent.Image -> {
                 val encoded = clipboardBridge.readImagePayload(localContent.uri, localContent.mimeType)
+                sentImageMeta = SentImageHistoryMeta(
+                    fileName = "clipboard_image.${encoded.fileExtension}",
+                    mimeType = encoded.mimeType,
+                    sizeBytes = encoded.bytes.size.toLong(),
+                    locationUri = localContent.uri.toString(),
+                )
                 Triple(SyncSentKind.IMAGE, SyncClipboardInput.Image(encoded.bytes), null)
             }
 
@@ -424,6 +470,8 @@ class DeviceOperations(
 
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
+        val opId = currentDiagnosticOpId()
+        var peerDeviceName = deviceRepository.findById(deviceId)?.name ?: deviceId
         val swapped = actionExecutor.execute(
             deviceId = deviceId,
             actionName = "syncClipboard",
@@ -431,10 +479,33 @@ class DeviceOperations(
             resolveProfile = { deviceRepository.findById(deviceId) },
             onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
+            peerDeviceName = profile.name
             client.syncClipboard(
                 profile = profile,
                 input = syncInput,
                 localDeviceName = localName,
+            )
+        }
+
+        if (sentKind == SyncSentKind.TEXT && !sentText.isNullOrEmpty()) {
+            historyRecorder.recordTextAsync(
+                direction = HistoryDirection.OUTGOING,
+                peerDeviceId = deviceId,
+                peerDeviceName = peerDeviceName,
+                text = sentText,
+                diagnosticOpId = opId,
+            )
+        } else if (sentKind == SyncSentKind.IMAGE && sentImageMeta != null) {
+            historyRecorder.recordClipboardImageAsync(
+                direction = HistoryDirection.OUTGOING,
+                peerDeviceId = deviceId,
+                peerDeviceName = peerDeviceName,
+                fileName = sentImageMeta.fileName,
+                sizeBytes = sentImageMeta.sizeBytes,
+                mimeType = sentImageMeta.mimeType,
+                locationUri = sentImageMeta.locationUri,
+                uriAccess = HistoryUriAccess.TEMPORARY,
+                diagnosticOpId = opId,
             )
         }
 
@@ -444,6 +515,13 @@ class DeviceOperations(
                     withContext(Dispatchers.Main.immediate) {
                         clipboardBridge.writeText("WindSend", swapped.text)
                     }
+                    historyRecorder.recordTextAsync(
+                        direction = HistoryDirection.INCOMING,
+                        peerDeviceId = deviceId,
+                        peerDeviceName = peerDeviceName,
+                        text = swapped.text,
+                        diagnosticOpId = opId,
+                    )
                 }
                 SyncActionResult.TextReceived(sentKind = sentKind, receivedText = swapped.text)
             }
@@ -463,6 +541,17 @@ class DeviceOperations(
                             mimeType = saved.mimeType,
                         ) != null
                     }.getOrDefault(false)
+                    historyRecorder.recordClipboardImageAsync(
+                        direction = HistoryDirection.INCOMING,
+                        peerDeviceId = deviceId,
+                        peerDeviceName = peerDeviceName,
+                        fileName = saved.displayName,
+                        sizeBytes = saved.sizeBytes,
+                        mimeType = saved.mimeType,
+                        locationUri = saved.uri.toString(),
+                        uriAccess = HistoryUriAccess.PERSISTENT,
+                        diagnosticOpId = opId,
+                    )
                     SyncActionResult.ImageReceived(
                         sentKind = sentKind,
                         saved = saved,
@@ -481,4 +570,11 @@ class DeviceOperations(
     private suspend fun persistDiscoveredIp(profile: DeviceProfile, newIp: String): DeviceProfile {
         return deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
     }
+
+    private data class SentImageHistoryMeta(
+        val fileName: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val locationUri: String,
+    )
 }

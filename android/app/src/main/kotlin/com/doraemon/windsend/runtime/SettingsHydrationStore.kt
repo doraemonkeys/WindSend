@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
@@ -32,6 +33,9 @@ data class AppUiSettings(
     val notificationPermissionPrompted: Boolean = false,
     // Used on API 26-32; on API 33+ platform LocaleManager is the source of truth.
     val appLanguage: AppLanguage = AppLanguage.FOLLOW_SYSTEM,
+    // 0 means keep forever / unlimited, preserving pinned entries in all automatic cleanups.
+    val historyMaxDays: Int = HistoryRetentionPolicy.DEFAULT_MAX_DAYS,
+    val historyMaxCount: Int = HistoryRetentionPolicy.DEFAULT_MAX_COUNT,
 ) {
     fun resolvePullSyncTarget(devices: List<DeviceProfile>): DeviceProfile? {
         return when (pullSyncPolicy) {
@@ -60,6 +64,8 @@ enum class SettingField {
     PULL_SYNC_TARGET,
     NOTIFICATION_PERMISSION_PROMPTED,
     APP_LANGUAGE,
+    HISTORY_MAX_DAYS,
+    HISTORY_MAX_COUNT,
 }
 
 /**
@@ -93,6 +99,8 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         pullSyncDeviceId: String? = null,
         notificationPermissionPrompted: Boolean? = null,
         appLanguage: AppLanguage? = null,
+        historyMaxDays: Int? = null,
+        historyMaxCount: Int? = null,
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
@@ -156,6 +164,16 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     current.appLanguage
                 } else {
                     appLanguage ?: current.appLanguage
+                },
+                historyMaxDays = if (SettingField.HISTORY_MAX_DAYS in dirtyFields) {
+                    current.historyMaxDays
+                } else {
+                    historyMaxDays?.coerceAtLeast(0) ?: current.historyMaxDays
+                },
+                historyMaxCount = if (SettingField.HISTORY_MAX_COUNT in dirtyFields) {
+                    current.historyMaxCount
+                } else {
+                    historyMaxCount?.coerceAtLeast(0) ?: current.historyMaxCount
                 },
             )
             _settings.value = merged

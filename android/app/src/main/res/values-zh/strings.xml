@@ -14,6 +14,7 @@
     <string name="home_toggle_brightness">切换浅色/深色模式</string>
     <string name="home_select_color">选择主题色</string>
     <string name="home_more_options">更多选项</string>
+    <string name="home_menu_history">传输历史</string>
     <string name="home_menu_settings">设置</string>
     <string name="home_menu_sort">设备排序</string>
     <string name="home_menu_about">关于</string>
@@ -234,6 +235,20 @@
     <string name="settings_follow_system_theme">跟随系统主题</string>
     <string name="settings_dynamic_color">动态取色（Material You）</string>
     <string name="settings_dynamic_color_subtitle">根据系统壁纸自动调整主题色</string>
+    <string name="settings_section_history">传输历史</string>
+    <string name="settings_history_open">查看传输历史</string>
+    <string name="settings_history_open_subtitle">浏览、搜索、置顶与二次发送历史记录</string>
+    <string name="settings_history_max_days">保留天数</string>
+    <string name="settings_history_max_count">最大保留条数</string>
+    <string name="settings_history_days_forever">永久保留</string>
+    <string name="settings_history_days_forever_hint">不按时间自动过期删除</string>
+    <string name="settings_history_days_value">%1$d 天</string>
+    <string name="settings_history_count_unlimited">不限制</string>
+    <string name="settings_history_count_unlimited_hint">不按条数自动清理旧记录</string>
+    <string name="settings_history_count_value">%1$s 条</string>
+    <string name="settings_history_custom_value">自定义…</string>
+    <string name="settings_history_custom_days_hint">输入天数（0 表示永久保留）</string>
+    <string name="settings_history_custom_count_hint">输入最大条数（0 表示不限制）</string>
     <string name="settings_section_diagnostics">诊断与调试</string>
     <string name="settings_min_log_level">最低日志级别</string>
     <string name="settings_diagnostics_entry">诊断与调试日志</string>
@@ -242,6 +257,94 @@
     </plurals>
     <string name="settings_first_frame_ms">首帧耗时 %1$d ms</string>
     <string name="settings_measuring_cold_start">正在统计冷启耗时</string>
+
+    <!-- Transfer History -->
+    <string name="history_title">传输历史</string>
+    <string name="history_search">搜索历史</string>
+    <string name="history_search_placeholder">搜索文本、文件名或设备名</string>
+    <string name="history_more_actions">历史记录操作</string>
+    <string name="history_tab_all">全部</string>
+    <string name="history_tab_text">文本</string>
+    <string name="history_tab_files">文件</string>
+    <string name="history_filter_all">全部</string>
+    <string name="history_filter_sent">发送</string>
+    <string name="history_filter_received">接收</string>
+    <string name="history_filter_device_all">全部设备</string>
+    <string name="history_filter_reset">重置筛选</string>
+    <string name="history_section_pinned">已置顶（%1$d）</string>
+    <string name="history_date_today">今天</string>
+    <string name="history_date_yesterday">昨天</string>
+    <string name="history_date_last_7_days">近 7 天</string>
+    <string name="history_type_text">文本</string>
+    <string name="history_type_file">文件</string>
+    <string name="history_type_image">图片</string>
+    <string name="history_type_batch">批量传输</string>
+    <plurals name="history_char_count">
+        <item quantity="other">%1$s 字符</item>
+    </plurals>
+    <plurals name="history_file_count">
+        <item quantity="other">%1$d 个文件</item>
+    </plurals>
+    <plurals name="history_folder_count">
+        <item quantity="other">%1$d 个文件夹</item>
+    </plurals>
+    <plurals name="history_image_count">
+        <item quantity="other">%1$d 张图片</item>
+    </plurals>
+    <string name="history_empty_title">暂无传输历史</string>
+    <string name="history_empty_body">复制或推送文本、收发图片与文件后会自动记录在此处。</string>
+    <string name="history_filtered_empty_title">未找到匹配记录</string>
+    <string name="history_filtered_empty_body">尝试更换关键词或重置当前筛选条件。</string>
+    <string name="history_end_of_list">已显示全部记录</string>
+    <string name="history_action_copy">复制</string>
+    <string name="history_action_open">打开</string>
+    <string name="history_action_preview">预览</string>
+    <string name="history_action_open_folder">打开目录</string>
+    <string name="history_action_share">分享</string>
+    <string name="history_action_resend">发送到设备</string>
+    <string name="history_action_details">详情</string>
+    <string name="history_action_pin">置顶</string>
+    <string name="history_action_unpin">取消置顶</string>
+    <string name="history_action_delete">删除</string>
+    <string name="history_action_view_all_items">查看全部 %1$d 项</string>
+    <string name="history_copied_text">已复制到剪贴板</string>
+    <string name="history_copied_image">图片已复制到剪贴板</string>
+    <string name="history_copy_image_failed">无法将图片复制到剪贴板</string>
+    <string name="history_text_unavailable">文本内容已不可用</string>
+    <string name="history_file_unavailable">原始文件已无法访问（已删除或临时授权已失效）</string>
+    <string name="history_source_expired_badge">临时来源</string>
+    <string name="history_folder_label">文件夹</string>
+    <string name="history_omitted_items_notice">另有 %1$d 项未展开</string>
+    <string name="history_detail_sent_to">发送至</string>
+    <string name="history_detail_received_from">接收自</string>
+    <string name="history_detail_size">大小</string>
+    <string name="history_detail_content">内容</string>
+    <string name="history_detail_loading">正在加载内容…</string>
+    <string name="history_detail_trace_op">追踪 %1$s</string>
+    <string name="history_menu_cleanup">清理过期记录</string>
+    <string name="history_menu_clear">清空历史</string>
+    <string name="history_cleanup_title">清理过期传输历史？</string>
+    <string name="history_cleanup_message">将按当前保留策略（%1$s · %2$s）清理未置顶的过期记录及孤立临时文件。</string>
+    <string name="history_cleanup_confirm">开始清理</string>
+    <plurals name="history_cleanup_result">
+        <item quantity="other">已清理 %1$d 条记录</item>
+    </plurals>
+    <string name="history_cleanup_nothing">当前历史均在保留范围内，无需清理</string>
+    <string name="history_clear_title">清空传输历史？</string>
+    <string name="history_clear_message">仅清除未置顶的历史记录，不会删除已保存到下载或相册中的文件。</string>
+    <string name="history_clear_include_pinned">同时清除已置顶记录</string>
+    <plurals name="history_clear_result">
+        <item quantity="other">已清空 %1$d 条记录</item>
+    </plurals>
+    <string name="history_delete_title">删除这条记录？</string>
+    <string name="history_delete_message">仅从传输历史中移除，不会删除手机存储中的实际文件。</string>
+    <string name="history_resend_select_device">选择目标设备</string>
+    <string name="history_resend_confirm_title">发送到 %1$s？</string>
+    <string name="history_resend_no_devices">请先配对一台桌面设备后再发送</string>
+    <string name="history_resend_sent">已发送到 %1$s</string>
+    <string name="history_resend_upload_started">正在发送到 %1$s…</string>
+    <string name="history_resend_files_unavailable">文件已无法读取，无法重新发送</string>
+    <string name="history_share_no_files">没有可访问的文件可供分享</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">诊断日志</string>

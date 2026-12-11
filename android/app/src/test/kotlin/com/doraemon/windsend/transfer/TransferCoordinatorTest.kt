@@ -3,6 +3,10 @@ package com.doraemon.windsend.transfer
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.ProtocolException
@@ -467,6 +471,104 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun recordsOutgoingUploadAndIncomingDownloadExactlyOnceInHistoryRecorder() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverPool = Executors.newCachedThreadPool()
+        val dev = sampleProfile("dev-hist", "Desktop-Hist")
+        val remotePath = """C:\Temp\report.png"""
+        val fileBytes = ByteArray(2048) { (it and 0xFF).toByte() }
+        val outputRoot = tempFolder.newFolder("hist-dl")
+        val recordedTransfers = mutableListOf<Triple<HistoryDirection, List<HistoryFileItem>, String?>>()
+        val fakeHistory = object : TransferHistoryRecorder {
+            override fun recordTextAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                text: String,
+                diagnosticOpId: String?,
+            ) = Unit
+
+            override fun recordClipboardImageAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                fileName: String,
+                sizeBytes: Long,
+                mimeType: String,
+                locationUri: String?,
+                uriAccess: HistoryUriAccess,
+                diagnosticOpId: String?,
+            ) = Unit
+
+            override fun recordFileTransferAsync(
+                direction: HistoryDirection,
+                peerDeviceId: String,
+                peerDeviceName: String,
+                items: List<HistoryFileItem>,
+                totalBytes: Long,
+                diagnosticOpId: String?,
+            ) {
+                synchronized(recordedTransfers) {
+                    recordedTransfers.add(Triple(direction, items, diagnosticOpId))
+                }
+            }
+        }
+
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    val transport = createInMemoryAutoAckTransport(
+                        executor = serverPool,
+                        downloadableFiles = mapOf(remotePath to fileBytes),
+                    )
+                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+                    val session = WindSendSession(
+                        connection = transport,
+                        localDeviceName = "Pixel-Unit",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    )
+                    OpenedSession(session, ConnectionMode.DIRECT)
+                },
+                destinationFactory = tempDestinationFactory(outputRoot),
+                historyRecorder = fakeHistory,
+            )
+
+            val uploadOutcome = coordinator.startUpload(
+                deviceId = dev.id,
+                opId = "op-up-hist",
+                emitGlobalCompletionEvent = false,
+                resolveBatch = { ResolvedUploadBatch(singleFilePlan("notes.txt", ByteArray(512))) },
+            ).awaitOutcome()
+            assertTrue(uploadOutcome is TransferOutcome.Success)
+
+            val downloadOutcome = coordinator.startDownload(
+                deviceId = dev.id,
+                opId = "op-dl-hist",
+                items = listOf(RouteTransferInfo(remotePath, fileBytes.size.toLong(), PathType.FILE)),
+            ).awaitOutcome()
+            assertTrue(downloadOutcome is TransferOutcome.Success)
+
+            val snapshot = synchronized(recordedTransfers) { recordedTransfers.toList() }
+            assertEquals(2, snapshot.size)
+            assertEquals(HistoryDirection.OUTGOING, snapshot[0].first)
+            assertEquals("notes.txt", snapshot[0].second.single().name)
+            assertEquals("op-up-hist", snapshot[0].third)
+
+            assertEquals(HistoryDirection.INCOMING, snapshot[1].first)
+            assertEquals("report.png", snapshot[1].second.single().name)
+            assertEquals(HistoryUriAccess.PERSISTENT, snapshot[1].second.single().uriAccess)
+            assertEquals("op-dl-hist", snapshot[1].third)
+        } finally {
+            scope.cancel()
+            serverPool.shutdownNow()
+        }
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,
@@ -477,6 +579,7 @@ class TransferCoordinatorTest {
         executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
+        historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
         activeTransfersStore: MutableStateFlow<Map<String, ActiveTransferState>> = MutableStateFlow(emptyMap()),
     ): TransferCoordinator {
         val discovery = object : DeviceDiscoveryService {
@@ -508,6 +611,7 @@ class TransferCoordinatorTest {
             executionObserver = executionObserver,
             diagnostics = diagnostics,
             onCompletionEvent = onCompletionEvent,
+            historyRecorder = historyRecorder,
             activeTransfersStore = activeTransfersStore,
         )
     }

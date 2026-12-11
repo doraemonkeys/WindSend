@@ -92,6 +92,7 @@ fun HomeScreen(
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onEnableDynamicColor: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onOpenDeviceSort: () -> Unit,
@@ -302,6 +303,16 @@ fun HomeScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false },
                         ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.home_menu_history)) },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_history), contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenHistory()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.home_menu_settings)) },
                                 leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },

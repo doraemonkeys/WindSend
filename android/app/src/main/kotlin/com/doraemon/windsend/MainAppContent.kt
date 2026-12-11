@@ -1,0 +1,461 @@
+package com.doraemon.windsend
+
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.runtime.StartupMetrics
+import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.ui.device.CertificateDetailScreen
+import com.doraemon.windsend.ui.device.DeviceSettingsScreen
+import com.doraemon.windsend.ui.device.DeviceSortScreen
+import com.doraemon.windsend.ui.device.TextComposerScreen
+import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
+import com.doraemon.windsend.ui.history.HistoryScreen
+import com.doraemon.windsend.ui.home.ActionFeedback
+import com.doraemon.windsend.ui.home.ActionFeedbackBar
+import com.doraemon.windsend.ui.home.FeedbackOpenTarget
+import com.doraemon.windsend.ui.home.FeedbackShareTarget
+import com.doraemon.windsend.ui.home.HomeFeedbackMapper
+import com.doraemon.windsend.ui.home.HomeScreen
+import com.doraemon.windsend.ui.settings.SettingsScreen
+import com.doraemon.windsend.ui.theme.ThemePreference
+
+/**
+ * Root Compose navigation shell and shared [ActionFeedbackBar] host for [MainActivity], separated
+ * from Android Activity lifecycle & splash-gate plumbing so both remain compact and readable.
+ */
+@Composable
+internal fun MainAppContent(
+    activityContext: Context,
+    graph: AppGraph,
+    route: AppRoute,
+    onRouteChange: (AppRoute) -> Unit,
+    effectiveDark: Boolean,
+    settings: AppUiSettings,
+    startupMetrics: StartupMetrics,
+    deviceStoreState: DeviceStoreState,
+    devices: List<DeviceProfile>,
+    activeTransfers: Map<String, ActiveTransferState>,
+    pendingTransferCompletions: List<TransferCompletionEvent>,
+    onRequestNotificationPermission: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onExportDiagnostics: suspend () -> Result<Unit>,
+) {
+    val localizedResources = LocalResources.current
+    val settingsStore = graph.settingsStore
+    var feedbackSeq by remember { mutableLongStateOf(0L) }
+    var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
+
+    fun postFeedback(feedback: ActionFeedback) {
+        feedbackSeq += 1L
+        activeFeedback = feedback.copy(id = feedbackSeq)
+    }
+
+    // Consume foreground transfer completion events at the Activity root so results
+    // are surfaced immediately even while viewing Settings, History, Device Settings, or Composer.
+    LaunchedEffect(
+        pendingTransferCompletions,
+        settings.fileSaveTreeUri,
+        settings.imageSaveTreeUri,
+        localizedResources,
+    ) {
+        val nextEvent = pendingTransferCompletions.firstOrNull() ?: return@LaunchedEffect
+        postFeedback(
+            HomeFeedbackMapper.fromTransferOutcome(
+                resources = localizedResources,
+                outcome = nextEvent.outcome,
+                fileSaveTreeUri = settings.fileSaveTreeUri,
+                imageSaveTreeUri = settings.imageSaveTreeUri,
+            ),
+        )
+        graph.acknowledgeForegroundTransferCompletion(nextEvent.transferId)
+    }
+
+    BackHandler(enabled = route != AppRoute.Home) {
+        onRouteChange(route.parent())
+    }
+
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val feedbackBottomClearance by animateDpAsState(
+        targetValue = if (route == AppRoute.Home) HOME_FAB_FEEDBACK_CLEARANCE_DP else 0.dp,
+        animationSpec = tween(durationMillis = ROUTE_TRANSITION_MS),
+        label = "feedbackBottomClearance",
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                val movingForward = targetState.depth() >= initialState.depth()
+                val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                    durationMillis = ROUTE_TRANSITION_MS,
+                    easing = FastOutSlowInEasing,
+                )
+                val fadeSpec = tween<Float>(durationMillis = ROUTE_FADE_MS)
+                if (movingForward) {
+                    (slideInHorizontally(enterSpec) { it / 5 } + fadeIn(fadeSpec))
+                        .togetherWith(slideOutHorizontally(enterSpec) { -it / 10 } + fadeOut(fadeSpec))
+                } else {
+                    (slideInHorizontally(enterSpec) { -it / 10 } + fadeIn(fadeSpec))
+                        .togetherWith(slideOutHorizontally(enterSpec) { it / 5 } + fadeOut(fadeSpec))
+                }
+            },
+            label = "mainRouteTransition",
+        ) { current ->
+            saveableStateHolder.SaveableStateProvider(key = current.stateKey()) {
+                when (current) {
+                    AppRoute.Home -> HomeScreen(
+                        isDarkTheme = effectiveDark,
+                        settings = settings,
+                        deviceStoreState = deviceStoreState,
+                        activeTransfers = activeTransfers,
+                        onPostFeedback = ::postFeedback,
+                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                        onRecordActionFailure = { deviceId, opId, err ->
+                            recordUiFailure(graph, "ui.device_action.failed", deviceId, opId, err)
+                        },
+                        onToggleBrightness = {
+                            val next = if (effectiveDark) ThemePreference.LIGHT else ThemePreference.DARK
+                            settingsStore.updateThemePreference(next)
+                        },
+                        onSelectColorSeed = settingsStore::updateColorSeed,
+                        onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
+                        onOpenHistory = {
+                            onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Home))
+                        },
+                        onOpenSettings = { onRouteChange(AppRoute.Settings) },
+                        onOpenDiagnostics = { opId ->
+                            onRouteChange(
+                                AppRoute.Diagnostics(initialQuery = opId, returnRoute = AppRoute.Home),
+                            )
+                        },
+                        onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
+                        onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
+                        onOpenTextComposer = { deviceId -> onRouteChange(AppRoute.TextComposer(deviceId)) },
+                        onDiscoverDevice = { graph.deviceOperations.discoverDevice() },
+                        onPairDeviceAt = { endpoint -> graph.deviceOperations.pairDeviceAt(endpoint) },
+                        onCreateFromMatch = { outcome, autoSelect, customName, existing ->
+                            graph.deviceOperations.createProfileFromMatch(
+                                outcome = outcome,
+                                autoSelect = autoSelect,
+                                customName = customName,
+                                updateExistingDevice = existing,
+                            )
+                        },
+                        onSaveDevice = { profile -> graph.deviceOperations.saveDeviceAsync(profile) },
+                        onDeleteDevice = { deviceId -> graph.deviceOperations.deleteDeviceAsync(deviceId) },
+                        onToggleDeviceExpanded = { deviceId, expanded ->
+                            graph.deviceOperations.toggleDeviceExpanded(deviceId, expanded)
+                        },
+                        onPingDevice = { deviceId -> graph.deviceOperations.pingDevice(deviceId) },
+                        onCopyFromDevice = { deviceId -> graph.deviceOperations.copyFromDevice(deviceId) },
+                        onPushClipboardToDevice = { deviceId ->
+                            graph.deviceOperations.pushClipboardToDevice(deviceId)
+                        },
+                        onSyncClipboardWithDevice = { deviceId ->
+                            graph.deviceOperations.syncClipboardWithDevice(deviceId)
+                        },
+                        onUploadFilesToDevice = { deviceId, uris ->
+                            graph.startFileUpload(deviceId = deviceId, uris = uris)
+                        },
+                        onUploadFolderToDevice = { deviceId, treeUri ->
+                            graph.startFolderUpload(deviceId = deviceId, treeUri = treeUri)
+                        },
+                        onCancelDeviceTransfer = graph::cancelDeviceTransfer,
+                    )
+
+                    AppRoute.Settings -> SettingsScreen(
+                        settings = settings,
+                        devices = devices,
+                        startupMetrics = startupMetrics,
+                        recordedEventCount = graph.diagnostics.recordedCount(),
+                        onBack = { onRouteChange(AppRoute.Home) },
+                        onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
+                        onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
+                        onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
+                        onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
+                        onEnableTransferNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !settingsStore.settings.value.notificationPermissionPrompted
+                            ) {
+                                settingsStore.markNotificationPermissionPrompted()
+                                onRequestNotificationPermission()
+                            } else {
+                                onOpenNotificationSettings()
+                            }
+                        },
+                        onLanguageChanged = settingsStore::updateAppLanguage,
+                        onFollowSystemThemeChanged = { followSystem ->
+                            val next = when {
+                                followSystem -> ThemePreference.FOLLOW_SYSTEM
+                                effectiveDark -> ThemePreference.DARK
+                                else -> ThemePreference.LIGHT
+                            }
+                            settingsStore.updateThemePreference(next)
+                        },
+                        onDynamicColorChanged = settingsStore::updateUseDynamicColor,
+                        onHistoryMaxDaysChanged = settingsStore::updateHistoryMaxDays,
+                        onHistoryMaxCountChanged = settingsStore::updateHistoryMaxCount,
+                        onOpenHistory = {
+                            onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Settings))
+                        },
+                        onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
+                        onOpenDiagnostics = {
+                            onRouteChange(
+                                AppRoute.Diagnostics(initialQuery = "", returnRoute = AppRoute.Settings),
+                            )
+                        },
+                    )
+
+                    is AppRoute.Diagnostics -> DiagnosticsScreen(
+                        recorder = graph.diagnostics,
+                        startupMetrics = startupMetrics,
+                        initialQuery = current.initialQuery,
+                        deepLinkToken = current.deepLinkToken,
+                        onBack = { onRouteChange(current.parent()) },
+                        onCopyEvent = { text ->
+                            graph.clipboardBridge.writeText("WindSend Diagnostics", text)
+                        },
+                        onExportBundle = onExportDiagnostics,
+                    )
+
+                    AppRoute.DeviceSort -> DeviceSortScreen(
+                        devices = devices,
+                        onBack = { onRouteChange(AppRoute.Home) },
+                        onConfirmOrder = { orderedIds ->
+                            graph.deviceOperations.reorderDevicesAsync(orderedIds)
+                        },
+                    )
+
+                    is AppRoute.TransferHistory -> HistoryScreen(
+                        repository = graph.transferHistory,
+                        settings = settings,
+                        devices = devices,
+                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                        onRecordActionFailure = { deviceId, opId, err ->
+                            recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
+                        },
+                        onCopyText = { text ->
+                            graph.clipboardBridge.writeText("WindSend", text)
+                        },
+                        onCopyImage = { uri, fileName, mimeType ->
+                            graph.clipboardBridge.writeImageFromUri(uri, fileName, mimeType) != null
+                        },
+                        onSendTextToDevice = { deviceId, text ->
+                            graph.deviceOperations.sendTextToDevice(deviceId, text)
+                        },
+                        onUploadFilesToDevice = { deviceId, uris, uriAccess ->
+                            graph.startFileUpload(
+                                deviceId = deviceId,
+                                uris = uris,
+                                uriAccess = uriAccess,
+                            )
+                        },
+                        onPostFeedback = ::postFeedback,
+                        onOpenDiagnostics = { opId ->
+                            onRouteChange(
+                                AppRoute.Diagnostics(initialQuery = opId, returnRoute = current),
+                            )
+                        },
+                        onBack = { onRouteChange(current.parent()) },
+                    )
+
+                    is AppRoute.DeviceSettings -> DeviceSettingsScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        existingDevices = devices,
+                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                        onRecordActionFailure = { deviceId, opId, err ->
+                            recordUiFailure(graph, "ui.relay_push.failed", deviceId, opId, err)
+                        },
+                        onOpenDiagnostics = { opId ->
+                            onRouteChange(
+                                AppRoute.Diagnostics(
+                                    initialQuery = opId,
+                                    returnRoute = AppRoute.DeviceSettings(current.deviceId),
+                                ),
+                            )
+                        },
+                        onBack = { onRouteChange(AppRoute.Home) },
+                        onUpdateDevice = { deviceId, transform ->
+                            graph.deviceOperations.updateDeviceAsync(deviceId, transform)
+                        },
+                        onOpenCertificateDetail = { deviceId ->
+                            onRouteChange(AppRoute.CertificateDetail(deviceId))
+                        },
+                        onTestRelay = { host, port, secret, cached ->
+                            graph.deviceOperations.testRelayConnection(host, port, secret, cached)
+                        },
+                        onPushRelayConfig = { draft ->
+                            graph.deviceOperations.pushRelayConfigToDevice(draft)
+                        },
+                    )
+
+                    is AppRoute.CertificateDetail -> CertificateDetailScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        onBack = { onRouteChange(AppRoute.DeviceSettings(current.deviceId)) },
+                        onSaveCertificate = { device, pem ->
+                            graph.deviceOperations.updateDeviceAsync(device.id) {
+                                it.copy(trustedCertificatePem = pem)
+                            }
+                        },
+                    )
+
+                    is AppRoute.TextComposer -> TextComposerScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                        onRecordSendFailure = { deviceId, opId, err ->
+                            recordUiFailure(graph, "ui.text_composer.failed", deviceId, opId, err)
+                        },
+                        onOpenDiagnostics = { opId ->
+                            onRouteChange(
+                                AppRoute.Diagnostics(
+                                    initialQuery = opId,
+                                    returnRoute = AppRoute.TextComposer(current.deviceId),
+                                ),
+                            )
+                        },
+                        onBack = { onRouteChange(AppRoute.Home) },
+                        onSendText = { deviceId, text ->
+                            graph.deviceOperations.sendTextToDevice(deviceId, text)
+                        },
+                    )
+                }
+            }
+        }
+
+        // Single root feedback host avoids duplicate bars and timer resets across route transitions.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = feedbackBottomClearance),
+        ) {
+            ActionFeedbackBar(
+                feedback = activeFeedback,
+                onOpen = { target ->
+                    val opened = when (target) {
+                        is FeedbackOpenTarget.SingleFile -> {
+                            FileActionLauncher.openFile(activityContext, target.uri, target.mimeType)
+                        }
+
+                        is FeedbackOpenTarget.SavedDirectory -> {
+                            FileActionLauncher.openSavedDirectory(
+                                context = activityContext,
+                                customTreeUriString = target.customTreeUri,
+                                isImagesBucket = target.isImagesBucket,
+                            )
+                        }
+                    }
+                    if (!opened) {
+                        postFeedback(
+                            ActionFeedback(
+                                id = 0L,
+                                message = localizedResources.getString(R.string.feedback_open_failed),
+                                isError = true,
+                            ),
+                        )
+                    }
+                    opened
+                },
+                onShare = { target ->
+                    val chooserTitle = localizedResources.getString(R.string.feedback_share_chooser)
+                    val shared = when (target) {
+                        is FeedbackShareTarget.Text -> {
+                            FileActionLauncher.shareText(activityContext, target.text, chooserTitle)
+                        }
+
+                        is FeedbackShareTarget.Files -> {
+                            FileActionLauncher.shareFiles(
+                                activityContext,
+                                target.uris,
+                                target.mimeType,
+                                chooserTitle,
+                            )
+                        }
+                    }
+                    if (!shared) {
+                        postFeedback(
+                            ActionFeedback(
+                                id = 0L,
+                                message = localizedResources.getString(R.string.feedback_share_failed),
+                                isError = true,
+                            ),
+                        )
+                    }
+                    shared
+                },
+                onOpenDiagnostics = if (route !is AppRoute.Diagnostics) {
+                    { opId ->
+                        onRouteChange(
+                            AppRoute.Diagnostics(initialQuery = opId, returnRoute = route),
+                        )
+                    }
+                } else {
+                    null
+                },
+                onDismiss = { activeFeedback = null },
+            )
+        }
+    }
+}
+
+private fun recordUiFailure(
+    graph: AppGraph,
+    event: String,
+    deviceId: String,
+    opId: String,
+    err: Throwable,
+) {
+    graph.diagnostics.record(
+        level = DiagnosticLevel.ERROR,
+        stage = DiagnosticStage.UI,
+        event = event,
+        opId = opId,
+        deviceId = deviceId,
+        errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+        fields = mapOf(
+            "errorType" to err::class.java.simpleName,
+            "errorMessage" to (err.message ?: "no message"),
+        ),
+    )
+}
+
+private const val ROUTE_TRANSITION_MS: Int = 200
+private const val ROUTE_FADE_MS: Int = 160
+private val HOME_FAB_FEEDBACK_CLEARANCE_DP = 76.dp

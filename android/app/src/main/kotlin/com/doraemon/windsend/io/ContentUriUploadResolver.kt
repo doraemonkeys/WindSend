@@ -10,6 +10,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
@@ -38,6 +40,7 @@ import kotlin.coroutines.coroutineContext
  */
 class ResolvedUploadBatch(
     val plan: UploadPlan,
+    val historyItems: List<HistoryFileItem> = emptyList(),
     private val tempSpoolFiles: List<File> = emptyList(),
     private val onReleaseTempFile: (File) -> Unit = {},
 ) : Closeable {
@@ -50,7 +53,10 @@ class ResolvedUploadBatch(
 }
 
 interface UploadBatchResolver {
-    suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch
+    suspend fun resolveFiles(
+        uris: List<Uri>,
+        uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
+    ): ResolvedUploadBatch
 
     suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch
 
@@ -99,10 +105,14 @@ class ContentUriUploadResolver(
         removed
     }
 
-    override suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch = withContext(ioDispatcher) {
+    override suspend fun resolveFiles(
+        uris: List<Uri>,
+        uriAccess: HistoryUriAccess,
+    ): ResolvedUploadBatch = withContext(ioDispatcher) {
         val opId = currentDiagnosticOpId()
         val startNanos = System.nanoTime()
         val entries = ArrayList<UploadSourceEntry>(uris.size)
+        val historyItems = ArrayList<HistoryFileItem>(uris.size)
         val tempFiles = mutableListOf<File>()
 
         try {
@@ -121,6 +131,17 @@ class ContentUriUploadResolver(
                     opId = opId,
                 )
                 entries.add(entry)
+                historyItems.add(
+                    HistoryFileItem(
+                        name = entry.displayName,
+                        relativePath = entry.relativePath,
+                        sizeBytes = entry.sizeBytes,
+                        isDirectory = false,
+                        mimeType = meta.mimeType,
+                        locationUri = uri.toString(),
+                        uriAccess = uriAccess,
+                    ),
+                )
             }
         } catch (err: SecurityException) {
             releaseTempFiles(tempFiles)
@@ -139,6 +160,7 @@ class ContentUriUploadResolver(
         )
         ResolvedUploadBatch(
             plan = plan,
+            historyItems = historyItems,
             tempSpoolFiles = tempFiles,
             onReleaseTempFile = { liveSpoolFiles.remove(it) },
         )
@@ -210,8 +232,18 @@ class ContentUriUploadResolver(
             startNanos = startNanos,
             opId = opId,
         )
+        val historyItem = HistoryFileItem(
+            name = entry.displayName,
+            relativePath = entry.relativePath,
+            sizeBytes = entry.sizeBytes,
+            isDirectory = false,
+            mimeType = if (entry.readMode == UploadReadMode.MEMORY) "image/png" else effectiveMime,
+            locationUri = uri.toString(),
+            uriAccess = HistoryUriAccess.TEMPORARY,
+        )
         ResolvedUploadBatch(
             plan = plan,
+            historyItems = listOf(historyItem),
             tempSpoolFiles = tempFiles,
             onReleaseTempFile = { liveSpoolFiles.remove(it) },
         )
@@ -233,6 +265,7 @@ class ContentUriUploadResolver(
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = queryRootTreeName(treeUri, rootDocId)
         val entries = mutableListOf<UploadSourceEntry>()
+        val historyItems = mutableListOf<HistoryFileItem>()
         val emptyDirs = mutableListOf<String>()
         val tempFiles = mutableListOf<File>()
 
@@ -303,11 +336,31 @@ class ContentUriUploadResolver(
                                 opId = opId,
                             )
                             entries.add(entry)
+                            historyItems.add(
+                                HistoryFileItem(
+                                    name = entry.displayName,
+                                    relativePath = entry.relativePath,
+                                    sizeBytes = entry.sizeBytes,
+                                    isDirectory = false,
+                                    mimeType = mimeType,
+                                    locationUri = childUri.toString(),
+                                    uriAccess = HistoryUriAccess.TEMPORARY,
+                                ),
+                            )
                         }
                     }
                 }
                 if (childCount == 0) {
                     emptyDirs.add(current.relativeDirPath)
+                    historyItems.add(
+                        HistoryFileItem(
+                            name = current.relativeDirPath.substringAfterLast('/'),
+                            relativePath = current.relativeDirPath,
+                            sizeBytes = 0L,
+                            isDirectory = true,
+                            uriAccess = HistoryUriAccess.UNAVAILABLE,
+                        ),
+                    )
                 }
             }
         } catch (err: SecurityException) {
@@ -327,6 +380,7 @@ class ContentUriUploadResolver(
         )
         ResolvedUploadBatch(
             plan = plan,
+            historyItems = historyItems,
             tempSpoolFiles = tempFiles,
             onReleaseTempFile = { liveSpoolFiles.remove(it) },
         )
