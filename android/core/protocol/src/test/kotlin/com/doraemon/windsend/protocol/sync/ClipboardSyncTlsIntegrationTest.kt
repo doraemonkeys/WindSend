@@ -152,4 +152,83 @@ class ClipboardSyncTlsIntegrationTest {
             assertEquals(ClipboardSyncStatus.CLOSED, session.state.value.status)
         }
     }
+
+    @Test
+    fun `unblocks stalled subscribeAck read on timeout and reconnects cleanly over real TLS sockets`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair("windsend-sync-timeout.local")
+        val server = MockWindSendTlsServer(certPair = certPair)
+        val attachCount = AtomicInteger(0)
+
+        server.clipboardSyncTakeOverHandler.set { input, output ->
+            val currentAttach = attachCount.incrementAndGet()
+            val subFrame = SyncFrameCodec.readFrameOrNull(input) ?: return@set
+            val subHead = subFrame.head as SyncFrameHead.Subscribe
+            if (currentAttach == 1) {
+                // Deliberately stall without sending subscribeAck until client cancels & closes socket.
+                runCatching { SyncFrameCodec.readFrameOrNull(input) }
+                return@set
+            }
+            SyncFrameCodec.writeFrame(
+                output,
+                SyncFrame.headOnly(
+                    SyncFrameHead.SubscribeAck(
+                        version = 1,
+                        sessionId = subHead.request.sessionId,
+                        accepted = SubscribeAccepted.Start(resumeToken = "tok-recovered"),
+                        capabilities = SyncCapabilities.defaultV1().intersect(subHead.capabilities),
+                    ),
+                ),
+            )
+            while (true) {
+                val incoming = runCatching { SyncFrameCodec.readFrameOrNull(input) }.getOrNull() ?: break
+                if (incoming.head is SyncFrameHead.Close) break
+            }
+        }
+
+        server.use {
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val client = WindSendClient(
+                connectionFactory = JvmTlsSocketConnector(),
+                diagnostics = diagnostics,
+            )
+            val profile = DeviceProfile(
+                id = "dev-tls-timeout",
+                name = "Desktop-Stall",
+                ip = "127.0.0.1",
+                port = server.port,
+                secretKeyHex = server.secretKeyHex,
+                trustedCertificatePem = certPair.caPem,
+            )
+            val session = ClipboardSyncSession(
+                deviceId = profile.id,
+                scope = this,
+                transportConnector = {
+                    client.openClipboardSyncTransport(
+                        profile = profile,
+                        localDeviceName = "Android-Test",
+                    )
+                },
+                onInboundEvent = {},
+                config = ClipboardSyncSessionConfig(
+                    reconnectBackoffMs = listOf(50L),
+                    reconnectJitterRatio = 0.0,
+                    subscribeAckTimeoutMs = 250L,
+                    closeFlushTimeoutMs = 200L,
+                ),
+                diagnostics = diagnostics,
+                sessionId = "sync-tls-timeout",
+            )
+            session.start()
+
+            // Must NOT hang in SUBSCRIBING: timeout cancels blocking readFrame, closes socket, and reconnects.
+            val active = withTimeout(5_000L) {
+                session.state.first { it.status == ClipboardSyncStatus.ACTIVE }
+            }
+            assertEquals(2, active.attachEpoch)
+            assertEquals(2, attachCount.get())
+
+            session.close(SyncCloseCode.USER_STOPPED)
+            assertEquals(ClipboardSyncStatus.CLOSED, session.state.value.status)
+        }
+    }
 }

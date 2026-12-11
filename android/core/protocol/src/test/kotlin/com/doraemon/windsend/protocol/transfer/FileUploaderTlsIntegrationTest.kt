@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -87,6 +88,9 @@ class FileUploaderTlsIntegrationTest {
             val uploaded = server.receivedUploads.values.single()
             assertEquals("photo.jpg", uploaded.path)
             assertArrayEquals(payload, uploaded.bytes)
+            val sentOpInfo = server.receivedOpInfos[result.opId]
+            assertNotNull(sentOpInfo)
+            assertNull(sentOpInfo!!.uploadPaths, "uploadInfo must omit unused uploadPaths to avoid large JSON overhead")
         }
     }
 

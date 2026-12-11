@@ -21,11 +21,15 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -719,6 +723,41 @@ class LanDiscoveryAndExecutorTest {
                 assertEquals("127.0.0.1", foundIp)
             }
         }
+
+    @Test
+    fun `single-flight rediscovery hands over to surviving follower when leader is cancelled`() = runBlocking {
+        val state = com.doraemon.windsend.protocol.device.DeviceConnectionState()
+        val scanCalls = AtomicInteger(0)
+        val leaderStarted = CompletableDeferred<Unit>()
+
+        val leader = launch(Dispatchers.Default) {
+            state.runSingleFlightRediscovery {
+                scanCalls.incrementAndGet()
+                leaderStarted.complete(Unit)
+                delay(5_000L)
+                "192.168.1.2"
+            }
+        }
+        leaderStarted.await()
+
+        val follower = async(Dispatchers.Default) {
+            state.runSingleFlightRediscovery {
+                scanCalls.incrementAndGet()
+                "192.168.1.99"
+            }
+        }
+        delay(30L)
+        leader.cancel()
+        leader.join()
+
+        val discovered = withTimeout(2_000L) { follower.await() }
+        assertEquals("192.168.1.99", discovered)
+        assertEquals(2, scanCalls.get())
+
+        // Subsequent scan must not be stuck on any stale inFlightRediscovery reference.
+        val next = state.runSingleFlightRediscovery { "192.168.1.100" }
+        assertEquals("192.168.1.100", next)
+    }
 
     private fun scriptedMatchConnection(
         certPair: TestCertificateAuthority.IssuedCertPair,

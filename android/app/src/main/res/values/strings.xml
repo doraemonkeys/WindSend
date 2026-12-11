@@ -146,6 +146,7 @@
     <string name="device_settings_cert_not_set">No certificate configured</string>
     <string name="device_settings_relay_enable">Enable relay fallback</string>
     <string name="device_settings_relay_enable_subtitle">Use relay server when direct LAN is unreachable</string>
+    <string name="device_settings_relay_disable_needs_host">Set a direct IP address first before disabling relay</string>
     <string name="device_settings_relay_info_title">About Relay Service</string>
     <string name="device_settings_relay_info_body">Direct LAN is always preferred on local networks. When you switch to cellular or another network, WindSend transparently falls back to your relay server while keeping full end-to-end TLS encryption.</string>
     <string name="device_settings_relay_force">Only use relay</string>
@@ -498,6 +499,7 @@
     <string name="sync_image_evicted_hint">Image preview released to save memory</string>
     <string name="sync_apply_failed">Failed to apply to local clipboard</string>
     <string name="sync_clipboard_write_failed">Could not write to local clipboard</string>
+    <string name="sync_manual_sent_local_clipboard_skipped">Sent to desktop (too large for local clipboard)</string>
     <string name="sync_image_saved">Saved image %1$s</string>
     <string name="sync_image_save_failed">Failed to save image</string>
     <string name="sync_source_watcher">Live watch</string>

@@ -137,6 +137,13 @@ data class ClipboardSyncUiState(
             (phase == ClipboardSyncUiPhase.CLOSED && !isPausedByUser)
 }
 
+sealed interface ManualTextSendOutcome {
+    data class Sent(val mirroredToLocalClipboard: Boolean = true) : ManualTextSendOutcome
+    data object Empty : ManualTextSendOutcome
+    data object SessionNotRunning : ManualTextSendOutcome
+    data class Rejected(val kind: SyncQueueRejectionKind) : ManualTextSendOutcome
+}
+
 sealed interface ManualClipboardPushOutcome {
     data object SentText : ManualClipboardPushOutcome
     data object SentImage : ManualClipboardPushOutcome

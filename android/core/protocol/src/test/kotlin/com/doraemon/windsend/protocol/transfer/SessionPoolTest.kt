@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -310,6 +311,100 @@ class SessionPoolTest {
         )
         relayPool.release(heldRelay)
         assertEquals(0, relayPool.stats().activeConnections)
+    }
+
+    @Test
+    fun `closing pool bounds wedged relay endConnection write timeout inside NonCancellable`() = runBlocking {
+        val writeBlocked = CompletableDeferred<Unit>()
+        val closedLatch = java.util.concurrent.CountDownLatch(1)
+        val wedgedTransport = object : TransportConnection {
+            val closedFlag = AtomicBoolean(false)
+            override val input: InputStream = ByteArrayInputStream(ByteArray(0))
+            override val output: OutputStream = object : OutputStream() {
+                override fun write(b: Int) {
+                    blockUntilClosed()
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    blockUntilClosed()
+                }
+
+                private fun blockUntilClosed() {
+                    writeBlocked.complete(Unit)
+                    closedLatch.await()
+                    throw java.net.SocketException("Socket closed")
+                }
+            }
+            override val peerCertificates: List<X509Certificate> = emptyList()
+            override val sniHost: String = "relay.example"
+            override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
+            override fun close() {
+                closedFlag.set(true)
+                closedLatch.countDown()
+            }
+        }
+
+        val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+        val pool = SessionPool(
+            connector = SessionConnector {
+                OpenedSession(
+                    WindSendSession(
+                        connection = wedgedTransport,
+                        localDeviceName = "Pixel-Test",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    ),
+                    ConnectionMode.RELAY,
+                )
+            },
+            maxDirectConnections = 2,
+            maxRelayConnections = 2,
+            relayEndTimeoutMs = 150,
+        )
+
+        val opened = pool.acquire()
+        pool.release(opened)
+
+        withTimeout(2_000L) {
+            pool.close()
+        }
+        assertTrue(writeBlocked.isCompleted)
+        assertTrue(wedgedTransport.closedFlag.get(), "Timed-out relay endConnection must close wedged socket")
+    }
+
+    @Test
+    fun `cancelling initial probe leader wakes surviving follower to take over probe`() = runBlocking {
+        val attempts = AtomicInteger(0)
+        val leaderEntered = CompletableDeferred<Unit>()
+        val pool = SessionPool(
+            connector = SessionConnector {
+                val n = attempts.incrementAndGet()
+                if (n == 1) {
+                    leaderEntered.complete(Unit)
+                    delay(5_000L)
+                }
+                OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.DIRECT)
+            },
+            maxDirectConnections = 2,
+        )
+
+        val leader = launch(Dispatchers.Default) {
+            pool.acquire()
+        }
+        leaderEntered.await()
+
+        val follower = async(Dispatchers.Default) {
+            pool.acquire()
+        }
+        delay(30L)
+        leader.cancelAndJoin()
+
+        val acquired = withTimeout(2_000L) { follower.await() }
+        assertEquals(ConnectionMode.DIRECT, acquired.mode)
+        assertEquals(2, attempts.get())
+        pool.release(acquired)
+        pool.close()
     }
 
     private fun buildSession(transport: FakeTransportConnection): WindSendSession {

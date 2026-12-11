@@ -387,13 +387,15 @@ class TransferCoordinator(
                         },
                     )
                 }
-                val historyItems = TransferHistoryMapper.fromUploadBatch(batch)
+                val mappedHistory = TransferHistoryMapper.fromUploadBatch(batch)
                 historyRecorder.recordFileTransferAsync(
                     direction = HistoryDirection.OUTGOING,
                     peerDeviceId = deviceId,
                     peerDeviceName = deviceName,
-                    items = historyItems,
+                    items = mappedHistory.items,
                     totalBytes = result.totalBytes,
+                    totalFileCount = mappedHistory.totalFileCount,
+                    totalDirectoryCount = mappedHistory.totalDirectoryCount,
                     diagnosticOpId = diagnosticOpId,
                 )
                 TransferOutcome.Success(
@@ -513,13 +515,15 @@ class TransferCoordinator(
                 false
             }
 
-            val downloadedHistoryItems = TransferHistoryMapper.fromDownloadResult(plan, result)
+            val mappedDownloadHistory = TransferHistoryMapper.fromDownloadResult(plan, result)
             historyRecorder.recordFileTransferAsync(
                 direction = HistoryDirection.INCOMING,
                 peerDeviceId = deviceId,
                 peerDeviceName = deviceName,
-                items = downloadedHistoryItems,
+                items = mappedDownloadHistory.items,
                 totalBytes = result.totalBytes,
+                totalFileCount = mappedDownloadHistory.totalFileCount,
+                totalDirectoryCount = mappedDownloadHistory.totalDirectoryCount,
                 diagnosticOpId = diagnosticOpId,
             )
 

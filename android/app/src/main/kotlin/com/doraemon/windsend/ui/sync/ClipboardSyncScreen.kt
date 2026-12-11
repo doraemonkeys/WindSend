@@ -78,6 +78,7 @@ import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.ClipboardSyncUiPhase
 import com.doraemon.windsend.sync.ClipboardSyncUiState
+import com.doraemon.windsend.sync.ManualTextSendOutcome
 import com.doraemon.windsend.ui.history.InlineModalFeedback
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
@@ -114,6 +115,7 @@ internal fun ClipboardSyncScreen(
     val listState = rememberLazyListState()
 
     var draftText by rememberSaveable(state.deviceId) { mutableStateOf("") }
+    var isSendingManualText by remember(state.deviceId) { mutableStateOf(false) }
     var previewImageItem by remember { mutableStateOf<ClipboardSyncTimelineItem.EventItem?>(null) }
     var modalFeedbackSeq by remember { mutableLongStateOf(0L) }
     var modalFeedback by remember { mutableStateOf<InlineModalFeedback?>(null) }
@@ -151,11 +153,15 @@ internal fun ClipboardSyncScreen(
     }
 
     // Auto-scroll to newest entry only when the user is already near the bottom of the timeline.
+    // Key on the last item's monotonic ID (not timeline.size) so scrolling keeps working after
+    // ClipboardSyncTimelinePolicy reaches its 200-item sliding window cap.
     val timelineSize = state.timeline.size
-    LaunchedEffect(timelineSize) {
-        if (timelineSize <= 0) return@LaunchedEffect
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-        val nearBottom = timelineSize <= 2 || lastVisible >= (timelineSize - 2)
+    val lastTimelineItemId = state.timeline.lastOrNull()?.id
+    LaunchedEffect(lastTimelineItemId) {
+        if (timelineSize <= 0 || lastTimelineItemId == null) return@LaunchedEffect
+        val visibleItems = listState.layoutInfo.visibleItemsInfo
+        val lastVisible = visibleItems.lastOrNull()?.index ?: 0
+        val nearBottom = visibleItems.isEmpty() || timelineSize <= 2 || lastVisible >= (timelineSize - 2)
         if (nearBottom) {
             listState.animateScrollToItem(timelineSize)
         }
@@ -165,19 +171,52 @@ internal fun ClipboardSyncScreen(
     val phaseLabel = ClipboardSyncFormatting.formatPhaseLabel(resources, state.phase, state.transportMode)
 
     fun submitManualText() {
-        val text = draftText.trim()
-        if (text.isEmpty() || !state.isRunning) return
-        draftText = ""
+        val rawDraft = draftText
+        val text = rawDraft.trim()
+        if (text.isEmpty() || !state.isRunning || isSendingManualText) return
+        isSendingManualText = true
         scope.launch {
-            val sent = controller.sendManualText(text)
-            if (!sent) {
-                onPostFeedback(
-                    ActionFeedback(
-                        id = 0L,
-                        message = resources.getString(R.string.sync_clipboard_write_failed),
-                        isError = true,
-                    ),
-                )
+            try {
+                when (val outcome = controller.sendManualText(text)) {
+                    is ManualTextSendOutcome.Sent -> {
+                        if (draftText == rawDraft) {
+                            draftText = ""
+                        }
+                        if (!outcome.mirroredToLocalClipboard) {
+                            onPostFeedback(
+                                ActionFeedback(
+                                    id = 0L,
+                                    message = resources.getString(R.string.sync_manual_sent_local_clipboard_skipped),
+                                    isError = false,
+                                ),
+                            )
+                        }
+                    }
+
+                    ManualTextSendOutcome.Empty -> Unit
+
+                    ManualTextSendOutcome.SessionNotRunning -> {
+                        onPostFeedback(
+                            ActionFeedback(
+                                id = 0L,
+                                message = resources.getString(R.string.sync_session_not_running),
+                                isError = true,
+                            ),
+                        )
+                    }
+
+                    is ManualTextSendOutcome.Rejected -> {
+                        onPostFeedback(
+                            ActionFeedback(
+                                id = 0L,
+                                message = ClipboardSyncFormatting.formatRejection(resources, outcome.kind),
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+            } finally {
+                isSendingManualText = false
             }
         }
     }
@@ -296,12 +335,16 @@ internal fun ClipboardSyncScreen(
                                     onCopy = {
                                         scope.launch {
                                             val ok = controller.copyTimelineItem(item)
+                                            val messageRes = when {
+                                                item.isImage && ok -> R.string.history_copied_image
+                                                item.isImage -> R.string.history_copy_image_failed
+                                                ok -> R.string.history_copied_text
+                                                else -> R.string.sync_clipboard_write_failed
+                                            }
                                             onPostFeedback(
                                                 ActionFeedback(
                                                     id = 0L,
-                                                    message = resources.getString(
-                                                        if (ok) R.string.history_copied_text else R.string.sync_clipboard_write_failed,
-                                                    ),
+                                                    message = resources.getString(messageRes),
                                                     isError = !ok,
                                                 ),
                                             )

@@ -507,6 +507,8 @@ class TransferCoordinatorTest {
                 peerDeviceName: String,
                 items: List<HistoryFileItem>,
                 totalBytes: Long,
+                totalFileCount: Int,
+                totalDirectoryCount: Int,
                 diagnosticOpId: String?,
             ) {
                 synchronized(recordedTransfers) {

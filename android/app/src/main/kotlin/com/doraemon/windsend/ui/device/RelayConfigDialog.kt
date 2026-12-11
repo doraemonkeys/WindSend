@@ -89,7 +89,7 @@ fun RelayConfigDialog(
         }
     }
 
-    fun validateInputs(): Triple<String, Int, String?>? {
+    fun validateInputs(): Pair<DeviceEndpoint, String?>? {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty()) {
             testStatus = RelayTestStatus.ERROR
@@ -102,8 +102,14 @@ fun RelayConfigDialog(
             testMessage = resources.getString(R.string.pairing_err_port_invalid)
             return null
         }
+        val endpoint = DeviceEndpoint.parseOrNull(cleanHost, port)
+        if (endpoint == null) {
+            testStatus = RelayTestStatus.ERROR
+            testMessage = resources.getString(R.string.pairing_err_host_empty)
+            return null
+        }
         val secret = if (usePassword) password else null
-        return Triple(cleanHost, port, secret)
+        return endpoint to secret
     }
 
     val isTesting = testStatus == RelayTestStatus.TESTING
@@ -219,11 +225,10 @@ fun RelayConfigDialog(
                 TextButton(
                     enabled = !isTesting,
                     onClick = {
-                        val valid = validateInputs() ?: return@TextButton
-                        val (cleanHost, port, secret) = valid
-                        val key = cacheKey(cleanHost, port, secret)
+                        val (endpoint, secret) = validateInputs() ?: return@TextButton
+                        val key = cacheKey(endpoint.host, endpoint.port, secret)
                         val existingCache = testedKdfCache[key] ?: if (
-                            DeviceEndpoint.create(cleanHost, port).authority == device.relayServerAddress &&
+                            endpoint.authority == device.relayServerAddress &&
                             secret == device.relaySecretKey
                         ) {
                             device.relayKdfCache
@@ -237,7 +242,7 @@ fun RelayConfigDialog(
                         val opId = nextDiagnosticOpId()
                         scope.launch(DiagnosticOperationContext(opId)) {
                             try {
-                                val result = onTestRelay(cleanHost, port, secret, existingCache)
+                                val result = onTestRelay(endpoint.host, endpoint.port, secret, existingCache)
                                 testedKdfCache[key] = result.kdfCache
                                 testStatus = RelayTestStatus.SUCCESS
                                 testMessage = resources.getString(R.string.device_settings_relay_test_ok)
@@ -309,11 +314,9 @@ fun RelayConfigDialog(
             Button(
                 enabled = !isTesting,
                 onClick = {
-                    val valid = validateInputs() ?: return@Button
-                    val (cleanHost, port, secret) = valid
-                    val authority = DeviceEndpoint.create(cleanHost, port).authority
-                    val cached = testedKdfCache[cacheKey(cleanHost, port, secret)]
-                    onSave(authority, secret, cached)
+                    val (endpoint, secret) = validateInputs() ?: return@Button
+                    val cached = testedKdfCache[cacheKey(endpoint.host, endpoint.port, secret)]
+                    onSave(endpoint.authority, secret, cached)
                 },
             ) {
                 Text(stringResource(R.string.common_save))

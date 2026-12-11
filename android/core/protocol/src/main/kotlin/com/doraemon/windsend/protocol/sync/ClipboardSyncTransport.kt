@@ -6,7 +6,13 @@ import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -64,37 +70,68 @@ class StreamClipboardSyncTransport(
     override suspend fun readFrame(
         maxBodyBytes: Int,
         onReadProgress: () -> Unit,
-    ): SyncFrame? = withContext(ioDispatcher) {
-        if (closed.get()) return@withContext null
-        try {
-            SyncFrameCodec.readFrameOrNull(
-                input = connection.input,
-                maxBodyBytes = maxBodyBytes,
-                onProgress = onReadProgress,
-            )
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: ProtocolException) {
-            if (closed.get()) null else throw err
-        } catch (err: Throwable) {
-            if (closed.get()) null else throw mapSessionIoError(err)
-        }
+    ): SyncFrame? = runCancellableTransportIo(
+        onClosedBeforeStart = { null },
+        onErrorAfterClose = { null },
+    ) {
+        SyncFrameCodec.readFrameOrNull(
+            input = connection.input,
+            maxBodyBytes = maxBodyBytes,
+            onProgress = onReadProgress,
+        )
     }
 
     override suspend fun writeFrame(frame: SyncFrame) {
         writeMutex.withLock {
-            withContext(ioDispatcher) {
-                if (closed.get()) {
+            runCancellableTransportIo(
+                onClosedBeforeStart = {
                     throw ProtocolException.NetworkUnreachable("Clipboard sync transport is already closed")
+                },
+                onErrorAfterClose = { err ->
+                    if (err is ProtocolException) throw err else throw mapSessionIoError(err)
+                },
+            ) {
+                SyncFrameCodec.writeFrame(connection.output, frame)
+            }
+        }
+    }
+
+    /**
+     * Bridges coroutine cancellation (including `withTimeoutOrNull` during `subscribeAck` and
+     * close-flush) onto the blocking `SSLSocket` (`soTimeout = 0`) by closing the transport on
+     * [ioDispatcher], so socket teardown never runs on Android's Main thread.
+     */
+    private suspend fun <T> runCancellableTransportIo(
+        onClosedBeforeStart: () -> T,
+        onErrorAfterClose: (Throwable) -> T,
+        block: () -> T,
+    ): T {
+        val completed = AtomicBoolean(false)
+        return withContext(ioDispatcher) {
+            if (closed.get()) return@withContext onClosedBeforeStart()
+            coroutineScope {
+                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (completed.compareAndSet(false, true)) {
+                            close()
+                        }
+                    }
                 }
                 try {
-                    SyncFrameCodec.writeFrame(connection.output, frame)
-                } catch (err: CancellationException) {
-                    throw err
-                } catch (err: ProtocolException) {
-                    throw err
+                    val result = block()
+                    completed.set(true)
+                    result
                 } catch (err: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    if (err is CancellationException) throw err
+                    if (closed.get()) return@coroutineScope onErrorAfterClose(err)
+                    if (err is ProtocolException) throw err
                     throw mapSessionIoError(err)
+                } finally {
+                    completed.set(true)
+                    cancelWatcher.cancel()
                 }
             }
         }

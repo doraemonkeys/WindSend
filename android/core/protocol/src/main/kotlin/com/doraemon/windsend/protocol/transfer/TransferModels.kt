@@ -1,7 +1,5 @@
 package com.doraemon.windsend.protocol.transfer
 
-import com.doraemon.windsend.protocol.PathInfo
-import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.UploadOperationInfo
 import com.doraemon.windsend.protocol.io.PositionedByteSource
 
@@ -47,35 +45,12 @@ data class UploadPlan(
     val isEmpty: Boolean = files.isEmpty() && emptyDirs.isEmpty()
 
     fun toOperationInfo(): UploadOperationInfo {
-        val uploadPaths = if (files.isEmpty() && emptyDirs.isEmpty()) {
-            null
-        } else {
-            LinkedHashMap<String, PathInfo>(files.size + emptyDirs.size).apply {
-                for (file in files) {
-                    put(
-                        file.relativePath,
-                        PathInfo(
-                            path = file.relativePath,
-                            type = PathType.FILE,
-                            size = file.sizeBytes,
-                        ),
-                    )
-                }
-                for (dir in emptyDirs) {
-                    put(
-                        dir,
-                        PathInfo(
-                            path = dir,
-                            type = PathType.DIR,
-                        ),
-                    )
-                }
-            }
-        }
+        // Omit uploadPaths: windSend-rs never consumes it (Option<HashMap<String, PathInfo>>) and
+        // serializing every nested path adds multi-megabyte JSON overhead on large folder uploads.
         return UploadOperationInfo(
             filesSizeInThisOp = totalBytes,
             filesCountInThisOp = files.size,
-            uploadPaths = uploadPaths,
+            uploadPaths = null,
             emptyDirs = emptyDirs.ifEmpty { null },
         )
     }

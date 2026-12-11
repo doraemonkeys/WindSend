@@ -41,6 +41,47 @@ data class DownloadPlan(
     val totalFiles: Int = files.size
     val isEmpty: Boolean = files.isEmpty() && directories.isEmpty()
 
+    /**
+     * Directories that contain at least one planned descendant file and are therefore materialized
+     * implicitly when those files are written (including via MediaStore `RELATIVE_PATH`).
+     */
+    val populatedDirectories: List<String>
+
+    /**
+     * Standalone directories with no planned descendant files; only these require explicit
+     * `createDirectory()` materialization (or count as skipped under MediaStore).
+     */
+    val emptyDirectories: List<String>
+
+    init {
+        if (directories.isEmpty()) {
+            populatedDirectories = emptyList()
+            emptyDirectories = emptyList()
+        } else if (files.isEmpty()) {
+            populatedDirectories = emptyList()
+            emptyDirectories = directories
+        } else {
+            val populatedAncestors = HashSet<String>(directories.size)
+            for (file in files) {
+                var current = file.relativeParentDir
+                while (current.isNotEmpty() && populatedAncestors.add(current)) {
+                    current = current.substringBeforeLast('/', missingDelimiterValue = "")
+                }
+            }
+            val populated = ArrayList<String>(directories.size)
+            val empty = ArrayList<String>()
+            for (dir in directories) {
+                if (dir in populatedAncestors) {
+                    populated.add(dir)
+                } else {
+                    empty.add(dir)
+                }
+            }
+            populatedDirectories = populated
+            emptyDirectories = empty
+        }
+    }
+
     companion object {
         /**
          * Translates `windSend-rs/src/route/copy.rs::send_files` metadata into a safe local plan.
@@ -141,6 +182,7 @@ interface DownloadDestinationFactory {
 data class DownloadResult(
     val fileCount: Int,
     val createdDirectoryCount: Int,
+    val createdEmptyDirectoryCount: Int = createdDirectoryCount,
     val skippedEmptyDirectoryCount: Int = 0,
     val totalBytes: Long,
     val elapsedMs: Long,

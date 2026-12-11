@@ -8,11 +8,15 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
 import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.CrashMarkerStore
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticRedactor
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
 import com.doraemon.windsend.history.HistoryRetentionPolicy
@@ -50,6 +54,7 @@ import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -79,7 +84,6 @@ class AppGraph(
     private val appCreateMonotonicNanos: Long,
     val foregroundTracker: ProcessForegroundTracker,
 ) {
-    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val firstFrameRecorded = AtomicBoolean(false)
     private val startupReady = CompletableDeferred<Unit>()
 
@@ -97,6 +101,41 @@ class AppGraph(
         fileSink = RollingJsonlSink(directory = diagnosticsDir),
         initialMinLevel = if (BuildConfig.DEBUG) DiagnosticLevel.DEBUG else DiagnosticLevel.INFO,
         onCleared = crashMarkerStore::clear,
+    )
+
+    // Guard fire-and-forget background coroutines so non-fatal exceptions record structured
+    // diagnostics instead of terminating the whole app via Thread.defaultUncaughtExceptionHandler.
+    private val backgroundExceptionHandler = CoroutineExceptionHandler { context, throwable ->
+        if (throwable is VirtualMachineError || throwable is LinkageError) {
+            Thread.getDefaultUncaughtExceptionHandler()
+                ?.uncaughtException(Thread.currentThread(), throwable)
+            return@CoroutineExceptionHandler
+        }
+        val rootCause = CrashDiagnosticHandler.findRootCause(throwable)
+        val fields = LinkedHashMap<String, String>(6).apply {
+            put("threadName", Thread.currentThread().name)
+            put("exceptionType", throwable::class.java.name)
+            put("exceptionMessage", throwable.message ?: "no message")
+            if (rootCause !== throwable) {
+                put("rootCauseType", rootCause::class.java.name)
+                put("rootCauseMessage", rootCause.message ?: "no message")
+            }
+            put(
+                DiagnosticRedactor.STACK_TRACE_FIELD_KEY,
+                CrashDiagnosticHandler.formatBoundedStackTrace(throwable),
+            )
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.ERROR,
+            stage = DiagnosticStage.CRASH,
+            event = "app.background_coroutine_failed",
+            opId = context[DiagnosticOperationContext]?.opId,
+            errorKind = DiagnosticErrorKind.UNKNOWN,
+            fields = fields,
+        )
+    }
+    private val backgroundScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler,
     )
 
     private val _pendingCrashNotice = MutableStateFlow<CrashMarker?>(null)
@@ -128,20 +167,22 @@ class AppGraph(
         scope = backgroundScope,
         foregroundState = foregroundTracker,
         diagnostics = diagnostics,
-        startForegroundService = {
-            val activeContentUris = if (transferCoordinatorDelegate.isInitialized()) {
-                transferCoordinator.activeRetainedUriStrings().map { it.toUri() }
-            } else {
-                emptyList()
-            }
+        startForegroundService = { uriStrings ->
             TransferForegroundService.syncRunningState(
                 context = applicationContext,
                 hasActiveTransfers = true,
-                contentUris = activeContentUris,
+                contentUris = uriStrings.map { it.toUri() },
             )
         },
         stopForegroundService = {
             TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = false)
+        },
+        activeRetainedUrisProvider = {
+            if (transferCoordinatorDelegate.isInitialized()) {
+                transferCoordinator.activeRetainedUriStrings()
+            } else {
+                emptyList()
+            }
         },
     )
     val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(

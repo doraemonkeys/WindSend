@@ -30,6 +30,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -422,8 +423,17 @@ class WindSendSession(
             timeIp = auth.encryptedTimeIpHex,
             aad = auth.aad,
         )
-        runCancellableIo(writeTimeoutMs) {
-            WireFrameCodec.writeRequestFrame(connection.output, request)
+        // Socket.soTimeout only bounds blocking reads; enforce an explicit coroutine timeout so
+        // runCancellableIo closes a half-open or backpressured relay socket promptly even inside
+        // NonCancellable teardown blocks.
+        val finished = withTimeoutOrNull(writeTimeoutMs.toLong().coerceAtLeast(1L)) {
+            runCancellableIo(writeTimeoutMs) {
+                WireFrameCodec.writeRequestFrame(connection.output, request)
+            }
+            true
+        }
+        if (finished != true) {
+            throw ProtocolException.Timeout("Timed out sending endConnection after ${writeTimeoutMs}ms")
         }
     }
 
@@ -522,6 +532,7 @@ internal suspend fun <T> runCancellableBlockingIo(
                 if (err is CancellationException || err is ProtocolException) throw err
                 throw mapSessionIoError(err)
             } finally {
+                completed.set(true)
                 cancelWatcher.cancel()
             }
         }

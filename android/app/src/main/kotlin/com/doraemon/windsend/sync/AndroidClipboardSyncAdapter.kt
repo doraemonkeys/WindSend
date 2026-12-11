@@ -6,6 +6,7 @@ import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.sync.ClipboardEchoFilter
+import com.doraemon.windsend.protocol.sync.ClipboardFingerprint
 import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.protocol.sync.ClipboardSnapshot
@@ -50,7 +51,12 @@ interface ClipboardSyncLocalAdapter {
         htmlMode: SyncHtmlMode,
     ): RemoteClipboardApplyOutcome
 
-    suspend fun writeManualTextAndCapture(text: String): ClipboardSnapshot?
+    /**
+     * Best-effort mirror of manually entered text onto the local Android clipboard while
+     * suppressing echo callbacks. Returning `false` (e.g. >1 MiB Binder cap) does not prevent
+     * sending the text to the remote peer.
+     */
+    suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean
 
     suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean
 
@@ -234,29 +240,20 @@ class AndroidClipboardSyncAdapter(
         }
     }
 
-    override suspend fun writeManualTextAndCapture(text: String): ClipboardSnapshot? {
-        val payload = ClipboardPayload.Text(TextBundle(plainText = text, html = null))
-        val fingerprint = payload.fingerprint(imageNormalizer)
+    override suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean {
         // Register suppression before writing to OS clipboard so the foreground watcher does not
         // double-send this manual message.
         echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = true)
         return withSelfWriteGuard {
             try {
-                val wrote = withContext(mainDispatcher) {
+                withContext(mainDispatcher) {
                     clipboardBridge.writeText(CLIP_LABEL, text)
                         .also { if (it) recordCurrentClipTimestampOnMain() }
                 }
-                if (!wrote) return@withSelfWriteGuard null
-                ClipboardSnapshot(
-                    payload = payload,
-                    fingerprint = fingerprint,
-                    observedAtEpochMs = nowEpochMs(),
-                    source = ClipboardObservationSource.MANUAL_INPUT,
-                )
             } catch (err: CancellationException) {
                 throw err
             } catch (_: Throwable) {
-                null
+                false
             }
         }
     }

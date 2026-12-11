@@ -8,6 +8,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -79,7 +81,7 @@ class SessionPool(
     private var closed: Boolean = false
     private var resolvedMode: ConnectionMode? = null
     private var effectiveMaxRelayConnections: Int = maxRelayConnections
-    private var probeDeferred: CompletableDeferred<ConnectionMode>? = null
+    private var probeDeferred: CompletableDeferred<ConnectionMode?>? = null
     private var relayCreateDeferred: CompletableDeferred<Unit>? = null
 
     private var liveConnections: Int = 0
@@ -187,8 +189,16 @@ class SessionPool(
                     }
                 }
             }
-            for (opened in toClose) {
-                closeSessionSafely(opened, gracefulEnd = true)
+            if (toClose.size <= 1) {
+                for (opened in toClose) {
+                    closeSessionSafely(opened, gracefulEnd = true)
+                }
+            } else {
+                coroutineScope {
+                    for (opened in toClose) {
+                        launch { closeSessionSafely(opened, gracefulEnd = true) }
+                    }
+                }
             }
         }
     }
@@ -213,7 +223,7 @@ class SessionPool(
                     if (existingProbe != null) {
                         AcquireAction.WaitProbe(existingProbe)
                     } else {
-                        val created = CompletableDeferred<ConnectionMode>()
+                        val created = CompletableDeferred<ConnectionMode?>()
                         probeDeferred = created
                         liveConnections++
                         peakConnections = maxOf(peakConnections, liveConnections)
@@ -255,7 +265,7 @@ class SessionPool(
 
     private suspend fun executeLeadProbe(
         preference: ConnectionPreference,
-        deferred: CompletableDeferred<ConnectionMode>,
+        deferred: CompletableDeferred<ConnectionMode?>,
     ): OpenedSession {
         val opened = try {
             connector.open(preference)
@@ -267,7 +277,13 @@ class SessionPool(
                         probeDeferred = null
                     }
                     if (!deferred.isCompleted) {
-                        deferred.completeExceptionally(err)
+                        if (err is CancellationException) {
+                            // Wake waiting followers so a surviving worker takes over the probe
+                            // instead of being killed by the leader's cancellation.
+                            deferred.complete(null)
+                        } else {
+                            deferred.completeExceptionally(err)
+                        }
                     }
                     wakeOneWaiterLocked()
                 }
@@ -411,8 +427,8 @@ class SessionPool(
 
     private sealed interface AcquireAction {
         data class Reuse(val session: OpenedSession) : AcquireAction
-        data class WaitProbe(val deferred: CompletableDeferred<ConnectionMode>) : AcquireAction
-        data class LeadProbe(val deferred: CompletableDeferred<ConnectionMode>) : AcquireAction
+        data class WaitProbe(val deferred: CompletableDeferred<ConnectionMode?>) : AcquireAction
+        data class LeadProbe(val deferred: CompletableDeferred<ConnectionMode?>) : AcquireAction
         data object OpenDirect : AcquireAction
         data class WaitRelayCreate(val deferred: CompletableDeferred<Unit>) : AcquireAction
         data class LeadRelayCreate(val deferred: CompletableDeferred<Unit>) : AcquireAction

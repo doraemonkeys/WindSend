@@ -49,6 +49,8 @@ interface TransferHistoryRecorder {
         peerDeviceName: String,
         items: List<HistoryFileItem>,
         totalBytes: Long,
+        totalFileCount: Int = items.count { !it.isDirectory },
+        totalDirectoryCount: Int = items.count { it.isDirectory },
         diagnosticOpId: String? = null,
     )
 
@@ -80,6 +82,8 @@ interface TransferHistoryRecorder {
                 peerDeviceName: String,
                 items: List<HistoryFileItem>,
                 totalBytes: Long,
+                totalFileCount: Int,
+                totalDirectoryCount: Int,
                 diagnosticOpId: String?,
             ) = Unit
         }
@@ -170,6 +174,8 @@ class TransferHistoryRepository(
                 peerDeviceName = peerDeviceName,
                 items = listOf(item),
                 totalBytes = safeSize,
+                totalFileCount = 1,
+                totalDirectoryCount = 0,
                 explicitType = HistoryContentType.IMAGE,
                 diagnosticOpId = diagnosticOpId,
             )
@@ -182,9 +188,11 @@ class TransferHistoryRepository(
         peerDeviceName: String,
         items: List<HistoryFileItem>,
         totalBytes: Long,
+        totalFileCount: Int,
+        totalDirectoryCount: Int,
         diagnosticOpId: String?,
     ) {
-        if (items.isEmpty() || peerDeviceId.isBlank()) return
+        if ((items.isEmpty() && totalFileCount <= 0 && totalDirectoryCount <= 0) || peerDeviceId.isBlank()) return
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordFilesInternal(
@@ -194,6 +202,8 @@ class TransferHistoryRepository(
                 peerDeviceName = peerDeviceName,
                 items = items,
                 totalBytes = totalBytes.coerceAtLeast(0L),
+                totalFileCount = totalFileCount,
+                totalDirectoryCount = totalDirectoryCount,
                 explicitType = null,
                 diagnosticOpId = diagnosticOpId,
             )
@@ -375,12 +385,19 @@ class TransferHistoryRepository(
         peerDeviceName: String,
         items: List<HistoryFileItem>,
         totalBytes: Long,
+        totalFileCount: Int,
+        totalDirectoryCount: Int,
         explicitType: HistoryContentType?,
         diagnosticOpId: String?,
     ) {
         try {
-            val payload = HistoryFilesCodec.buildPayload(items = items, totalBytes = totalBytes)
-            val contentType = explicitType ?: HistoryFilesCodec.classifyFileTransferType(items)
+            val payload = HistoryFilesCodec.buildPayload(
+                items = items,
+                totalBytes = totalBytes,
+                totalFileCount = totalFileCount,
+                totalDirectoryCount = totalDirectoryCount,
+            )
+            val contentType = explicitType ?: HistoryFilesCodec.classifyFileTransferType(payload)
             val filesJson = HistoryFilesCodec.encode(payload)
             val searchText = HistoryFilesCodec.buildFileSearchText(
                 items = payload.items,

@@ -28,19 +28,24 @@ object HistoryFilesCodec {
         ignoreUnknownKeys = true
     }
 
-    fun buildPayload(items: List<HistoryFileItem>, totalBytes: Long): HistoryFilesPayload {
-        val totalFiles = items.count { !it.isDirectory }
-        val totalDirs = items.count { it.isDirectory }
+    fun buildPayload(
+        items: List<HistoryFileItem>,
+        totalBytes: Long,
+        totalFileCount: Int = items.count { !it.isDirectory },
+        totalDirectoryCount: Int = items.count { it.isDirectory },
+    ): HistoryFilesPayload {
         val boundedItems = if (items.size > MAX_STORED_ITEMS) {
             items.take(MAX_STORED_ITEMS)
         } else {
             items
         }
+        val effectiveFiles = maxOf(totalFileCount, boundedItems.count { !it.isDirectory })
+        val effectiveDirs = maxOf(totalDirectoryCount, boundedItems.count { it.isDirectory })
         return HistoryFilesPayload(
             items = boundedItems,
             totalBytes = totalBytes.coerceAtLeast(0L),
-            totalFileCount = totalFiles,
-            totalDirectoryCount = totalDirs,
+            totalFileCount = effectiveFiles,
+            totalDirectoryCount = effectiveDirs,
         )
     }
 
@@ -148,14 +153,20 @@ object HistoryFilesCodec {
         }
     }
 
-    fun classifyFileTransferType(items: List<HistoryFileItem>): HistoryContentType {
-        if (items.size != 1) return HistoryContentType.BATCH
-        val single = items.first()
+    fun classifyFileTransferType(payload: HistoryFilesPayload): HistoryContentType {
+        if (payload.totalFileCount != 1 || payload.totalDirectoryCount != 0) {
+            return HistoryContentType.BATCH
+        }
+        val single = payload.items.firstOrNull() ?: return HistoryContentType.BATCH
         return when {
             single.isDirectory -> HistoryContentType.BATCH
             single.isImage -> HistoryContentType.IMAGE
             else -> HistoryContentType.FILE
         }
+    }
+
+    fun classifyFileTransferType(items: List<HistoryFileItem>): HistoryContentType {
+        return classifyFileTransferType(buildPayload(items, totalBytes = 0L))
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =

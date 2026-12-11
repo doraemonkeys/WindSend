@@ -42,8 +42,9 @@ class TransferForegroundController(
     private val scope: CoroutineScope,
     private val foregroundState: ProcessForegroundState,
     private val diagnostics: DiagnosticRecorder,
-    private val startForegroundService: () -> Boolean,
+    private val startForegroundService: (uriStrings: List<String>) -> Boolean,
     private val stopForegroundService: () -> Unit,
+    private val activeRetainedUrisProvider: () -> List<String> = { emptyList() },
     private val shortTransferGraceMs: Long = SHORT_TRANSFER_GRACE_MS,
     private val immediateFgsBytes: Long = IMMEDIATE_FGS_BYTES,
     private val immediateFgsFileCount: Int = IMMEDIATE_FGS_FILE_COUNT,
@@ -52,6 +53,7 @@ class TransferForegroundController(
     private var latestActive: Map<String, ActiveTransferState> = emptyMap()
     private var fgsActive: Boolean = false
     private var pendingGraceJob: Job? = null
+    private val grantedRetainedUris = HashSet<String>()
 
     private val _notificationPromptEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val notificationPromptEvents: SharedFlow<Unit> = _notificationPromptEvents.asSharedFlow()
@@ -63,12 +65,20 @@ class TransferForegroundController(
         var shouldStop = false
         var promoteReason: String? = null
         var shouldScheduleGrace = false
+        var urisToRefresh: List<String>? = null
+
+        val currentRetainedUris = if (activeTransfers.isEmpty()) {
+            emptyList()
+        } else {
+            activeRetainedUrisProvider()
+        }
 
         synchronized(lock) {
             latestActive = activeTransfers
             if (activeTransfers.isEmpty()) {
                 pendingGraceJob?.cancel()
                 pendingGraceJob = null
+                grantedRetainedUris.clear()
                 if (fgsActive) {
                     fgsActive = false
                     shouldStop = true
@@ -81,6 +91,11 @@ class TransferForegroundController(
                 } else if (pendingGraceJob?.isActive != true) {
                     shouldScheduleGrace = true
                 }
+            } else if (currentRetainedUris.any { it !in grantedRetainedUris }) {
+                // FGS is already running for an earlier transfer, but a concurrent upload added
+                // new content:// URIs whose temporary read grants must also be handed to the
+                // service while the Activity is still in foreground.
+                urisToRefresh = currentRetainedUris
             }
         }
 
@@ -90,6 +105,10 @@ class TransferForegroundController(
         }
         if (promoteReason != null) {
             tryPromote(reason = promoteReason)
+            return
+        }
+        urisToRefresh?.let { refreshUris ->
+            refreshUriGrants(uriStrings = refreshUris, reason = "concurrent_upload_uri_grant")
             return
         }
         if (shouldScheduleGrace) {
@@ -107,6 +126,7 @@ class TransferForegroundController(
      */
     fun promoteForBackgroundHandoff(
         reason: String = "share_background_handoff",
+        grantedUriStrings: List<String> = emptyList(),
         promoteAction: () -> Boolean,
     ): Boolean {
         val wasAlreadyActive = synchronized(lock) {
@@ -130,9 +150,11 @@ class TransferForegroundController(
         val shouldStopImmediately = synchronized(lock) {
             if (latestActive.isEmpty()) {
                 fgsActive = false
+                grantedRetainedUris.clear()
                 true
             } else {
                 fgsActive = true
+                grantedRetainedUris.addAll(grantedUriStrings)
                 false
             }
         }
@@ -154,20 +176,30 @@ class TransferForegroundController(
 
     /**
      * Safety-net hook invoked from `Activity.onUserLeaveHint()` so even a sub-800ms in-progress
-     * transfer promotes while the Activity is still transitioning out of foreground.
+     * transfer promotes (or forwards any newly added `content://` URI grants) while the Activity
+     * is still transitioning out of foreground.
      */
     fun onUserLeavingForeground() {
-        val needsPromotion = synchronized(lock) {
-            if (latestActive.isNotEmpty() && !fgsActive) {
-                pendingGraceJob?.cancel()
-                pendingGraceJob = null
-                true
-            } else {
-                false
+        val currentRetainedUris = activeRetainedUrisProvider()
+        var needsPromotion = false
+        var urisToRefresh: List<String>? = null
+        synchronized(lock) {
+            if (latestActive.isNotEmpty()) {
+                if (!fgsActive) {
+                    pendingGraceJob?.cancel()
+                    pendingGraceJob = null
+                    needsPromotion = true
+                } else if (currentRetainedUris.any { it !in grantedRetainedUris }) {
+                    urisToRefresh = currentRetainedUris
+                }
             }
         }
         if (needsPromotion) {
             tryPromote(reason = "user_leaving_foreground")
+        } else {
+            urisToRefresh?.let { refreshUris ->
+                refreshUriGrants(uriStrings = refreshUris, reason = "user_leaving_uri_grant_refresh")
+            }
         }
     }
 
@@ -197,7 +229,10 @@ class TransferForegroundController(
             )
             return
         }
-        val started = runCatching { startForegroundService() }.getOrDefault(false)
+        // Snapshot the exact URIs passed to startForegroundService so concurrent additions after
+        // this snapshot are not falsely marked as granted.
+        val urisToGrant = activeRetainedUrisProvider()
+        val started = runCatching { startForegroundService(urisToGrant) }.getOrDefault(false)
         if (!started) {
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
@@ -211,9 +246,11 @@ class TransferForegroundController(
         val shouldStopImmediately = synchronized(lock) {
             if (latestActive.isEmpty()) {
                 fgsActive = false
+                grantedRetainedUris.clear()
                 true
             } else {
                 fgsActive = true
+                grantedRetainedUris.addAll(urisToGrant)
                 false
             }
         }
@@ -226,11 +263,66 @@ class TransferForegroundController(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
             event = "transfer_fgs.promoted",
-            fields = mapOf("reason" to reason),
+            fields = mapOf(
+                "reason" to reason,
+                "grantedUriCount" to urisToGrant.size.toString(),
+            ),
         )
         if (foregroundState.isMainActivityResumed) {
             _notificationPromptEvents.tryEmit(Unit)
         }
+    }
+
+    private fun refreshUriGrants(uriStrings: List<String>, reason: String) {
+        if (!foregroundState.isAnyActivityForeground) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer_fgs.uri_grant_refresh_skipped_background",
+                fields = mapOf(
+                    "reason" to reason,
+                    "uriCount" to uriStrings.size.toString(),
+                ),
+            )
+            return
+        }
+        val refreshed = runCatching { startForegroundService(uriStrings) }.getOrDefault(false)
+        if (!refreshed) {
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer_fgs.uri_grant_refresh_failed",
+                fields = mapOf(
+                    "reason" to reason,
+                    "uriCount" to uriStrings.size.toString(),
+                ),
+            )
+            return
+        }
+        val shouldStopImmediately = synchronized(lock) {
+            if (latestActive.isEmpty()) {
+                fgsActive = false
+                grantedRetainedUris.clear()
+                true
+            } else {
+                fgsActive = true
+                grantedRetainedUris.addAll(uriStrings)
+                false
+            }
+        }
+        if (shouldStopImmediately) {
+            runCatching { stopForegroundService() }
+            return
+        }
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.TRANSFER,
+            event = "transfer_fgs.uri_grants_refreshed",
+            fields = mapOf(
+                "reason" to reason,
+                "grantedUriCount" to uriStrings.size.toString(),
+            ),
+        )
     }
 
     private fun shouldPromoteImmediately(transfers: Collection<ActiveTransferState>): Boolean {

@@ -355,6 +355,108 @@ class FileDownloaderTlsIntegrationTest {
             }
         }
 
+    @Test
+    fun `defers directory creation until files succeed and excludes populated directories from MediaStore skip count`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "peer-download.internal")
+            MockWindSendTlsServer(certPair).use { server ->
+                val f1 = """C:\Docs\Proj\readme.txt"""
+                server.downloadableFiles[f1] = "hello".toByteArray()
+
+                val diagnostics = DiagnosticRecorder()
+                val client = WindSendClient(JvmTlsSocketConnector(), diagnostics)
+                val downloader = FileDownloader(diagnostics = diagnostics)
+                val profile = createProfile(certPair.caPem, server.port)
+
+                val mixedPlan = DownloadPlan.fromServerItems(
+                    listOf(
+                        RouteTransferInfo(remotePath = """C:\Docs\Proj""", size = 0L, type = PathType.DIR, savePath = ""),
+                        RouteTransferInfo(
+                            remotePath = """C:\Docs\Proj\empty_only""",
+                            size = 0L,
+                            type = PathType.DIR,
+                            savePath = """Proj\empty_only""",
+                        ),
+                        RouteTransferInfo(remotePath = f1, size = 5L, type = PathType.FILE, savePath = "Proj"),
+                    ),
+                )
+
+                // 1. Failing connect must NOT create any directories prematurely.
+                val createdBeforeFailure = CopyOnWriteArrayList<String>()
+                val spyFactory = object : DownloadDestinationFactory {
+                    override suspend fun createDirectory(relativePath: String): Boolean {
+                        createdBeforeFailure.add(relativePath)
+                        return true
+                    }
+
+                    override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget {
+                        return tempDirDestinationFactory(tempDir.resolve("fail-case"), seekable = true).openFileSink(entry)
+                    }
+                }
+                val failingConnector = SessionConnector {
+                    throw ProtocolException.NetworkUnreachable("stale ip")
+                }
+                val connectErr = runCatching {
+                    downloader.download(
+                        plan = mixedPlan,
+                        deviceId = profile.id,
+                        connector = failingConnector,
+                        destinationFactory = spyFactory,
+                        maxConcurrency = 1,
+                    )
+                }.exceptionOrNull()
+                assertInstanceOf(ProtocolException.NetworkUnreachable::class.java, connectErr)
+                assertTrue(createdBeforeFailure.isEmpty(), "Directories must not be created before network downloads succeed")
+
+                // 2. Under MediaStore (createDirectory == false), populated parent dirs count as created
+                //    via file RELATIVE_PATH; only genuinely empty dirs count as skippedEmptyDirectoryCount.
+                val requestedEmptyDirs = CopyOnWriteArrayList<String>()
+                val mediaStoreFactory = object : DownloadDestinationFactory {
+                    private val delegate = tempDirDestinationFactory(tempDir.resolve("mediastore-case"), seekable = true)
+                    override suspend fun createDirectory(relativePath: String): Boolean {
+                        requestedEmptyDirs.add(relativePath)
+                        return false
+                    }
+
+                    override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget {
+                        return delegate.openFileSink(entry)
+                    }
+                }
+                val mixedMediaStoreResult = downloader.download(
+                    plan = mixedPlan,
+                    deviceId = profile.id,
+                    connector = client.sessionConnector(profile, "Pixel-9"),
+                    destinationFactory = mediaStoreFactory,
+                    maxConcurrency = 1,
+                )
+                assertEquals(listOf("Proj/empty_only"), requestedEmptyDirs)
+                assertEquals(1, mixedMediaStoreResult.createdDirectoryCount)
+                assertEquals(0, mixedMediaStoreResult.createdEmptyDirectoryCount)
+                assertEquals(1, mixedMediaStoreResult.skippedEmptyDirectoryCount)
+                assertEquals(2, mixedMediaStoreResult.totalRequestedDirectoryCount)
+
+                // 3. Populated-only folder under MediaStore must report 0 skipped empty directories.
+                val populatedOnlyPlan = DownloadPlan.fromServerItems(
+                    listOf(
+                        RouteTransferInfo(remotePath = """C:\Docs\Proj""", size = 0L, type = PathType.DIR, savePath = ""),
+                        RouteTransferInfo(remotePath = f1, size = 5L, type = PathType.FILE, savePath = "Proj"),
+                    ),
+                )
+                requestedEmptyDirs.clear()
+                val populatedResult = downloader.download(
+                    plan = populatedOnlyPlan,
+                    deviceId = profile.id,
+                    connector = client.sessionConnector(profile, "Pixel-9"),
+                    destinationFactory = mediaStoreFactory,
+                    maxConcurrency = 1,
+                )
+                assertTrue(requestedEmptyDirs.isEmpty())
+                assertEquals(1, populatedResult.createdDirectoryCount)
+                assertEquals(0, populatedResult.createdEmptyDirectoryCount)
+                assertEquals(0, populatedResult.skippedEmptyDirectoryCount)
+            }
+        }
+
     private fun tempDirDestinationFactory(root: Path, seekable: Boolean): DownloadDestinationFactory {
         val counter = AtomicInteger(0)
         return object : DownloadDestinationFactory {

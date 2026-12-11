@@ -4,9 +4,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.share.shouldDismissSheetDrag
+import com.doraemon.windsend.ui.device.ComposerSendState
+import com.doraemon.windsend.ui.device.TextComposerState
 import com.doraemon.windsend.ui.device.VisibleDragSlot
+import com.doraemon.windsend.ui.device.applyRelayEnabledToggle
+import com.doraemon.windsend.ui.device.canToggleRelayEnabled
 import com.doraemon.windsend.ui.device.computeDragSwapTargetIndex
 import com.doraemon.windsend.ui.device.reconcileOrderedDeviceIds
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -121,6 +126,77 @@ class DeviceNameAndUxHelpersTest {
         assertEquals(64.dp, strippedRtl.calculateTopPadding())
         assertEquals(8.dp, strippedRtl.calculateRightPadding(LayoutDirection.Rtl))
         assertEquals(0.dp, strippedRtl.calculateBottomPadding())
+    }
+
+    @Test
+    fun deviceEndpointRejectsBlankBracketsAndWhitespaceWhilePreservingValidHosts() {
+        assertNull(DeviceEndpoint.parseOrNull("[ ]", 6779))
+        assertNull(DeviceEndpoint.parseOrNull("[]", 6779))
+        assertNull(DeviceEndpoint.parseOrNull("[   ]", 6779))
+        assertNull(DeviceEndpoint.parseOrNull("192.168.1.10 extra", 6779))
+        assertNull(DeviceEndpoint.parseOrNull("   ", 6779))
+
+        assertEquals("::1", DeviceEndpoint.parseOrNull("[::1]", 6779)?.host)
+        assertEquals("192.168.1.10", DeviceEndpoint.parseOrNull(" 192.168.1.10 ", 6779)?.host)
+        assertEquals("desktop.local", DeviceEndpoint.parseOrNull("desktop.local", 6779)?.host)
+    }
+
+    @Test
+    fun textComposerStateKeepsSendingLockedWhileTypingAndDoesNotMarkUnsentEditsAsSent() {
+        val initial = TextComposerState(text = "hello")
+        val (sending, payload) = initial.startSend()!!
+        assertEquals("hello", payload)
+        assertTrue(sending.isSending)
+        assertFalse(sending.canSend)
+        assertFalse(sending.canClear)
+
+        // Typing while SENDING must NOT reset state to IDLE or allow duplicate sends.
+        val editedWhileSending = sending.onTextChanged("hello world")
+        assertEquals("hello world", editedWhileSending.text)
+        assertEquals(ComposerSendState.SENDING, editedWhileSending.sendState)
+        assertFalse(editedWhileSending.canSend)
+        assertNull(editedWhileSending.startSend())
+
+        // Clearing while SENDING must be ignored.
+        assertEquals(editedWhileSending, editedWhileSending.onCleared())
+
+        // When the earlier snapshot completes, unsent edits must return to IDLE (NOT SENT).
+        val afterEditedSuccess = editedWhileSending.onSendSucceeded(payload, "Sent to PC")
+        assertEquals(ComposerSendState.IDLE, afterEditedSuccess.sendState)
+        assertNull(afterEditedSuccess.statusMessage)
+        assertTrue(afterEditedSuccess.canSend)
+
+        // When text was NOT edited during SENDING, completion transitions to SENT.
+        val afterUneditedSuccess = sending.onSendSucceeded(payload, "Sent to PC")
+        assertEquals(ComposerSendState.SENT, afterUneditedSuccess.sendState)
+        assertEquals("Sent to PC", afterUneditedSuccess.statusMessage)
+    }
+
+    @Test
+    fun relayToggleGuardPreventsZombieDeviceWhenDirectHostIsBlank() {
+        val relayOnly = sampleDevice("d-relay", "").copy(
+            enableRelay = true,
+            onlyUseRelay = true,
+            relayServerAddress = "relay.example.com:6778",
+        )
+        assertFalse(canToggleRelayEnabled(relayOnly, targetEnabled = false))
+        assertEquals(relayOnly, applyRelayEnabledToggle(relayOnly, targetEnabled = false))
+
+        // Corrupted/legacy empty-IP device with relay disabled can still turn relay ON.
+        val zombie = relayOnly.copy(enableRelay = false, onlyUseRelay = false)
+        assertTrue(canToggleRelayEnabled(zombie, targetEnabled = true))
+        assertTrue(applyRelayEnabledToggle(zombie, targetEnabled = true).enableRelay)
+
+        // Device with direct IP can disable relay cleanly and clears onlyUseRelay.
+        val dualPath = sampleDevice("d-dual", "192.168.1.20").copy(
+            enableRelay = true,
+            onlyUseRelay = true,
+            relayServerAddress = "relay.example.com:6778",
+        )
+        assertTrue(canToggleRelayEnabled(dualPath, targetEnabled = false))
+        val disabled = applyRelayEnabledToggle(dualPath, targetEnabled = false)
+        assertFalse(disabled.enableRelay)
+        assertFalse(disabled.onlyUseRelay)
     }
 
     private fun sampleDevice(id: String, ip: String): DeviceProfile = DeviceProfile(

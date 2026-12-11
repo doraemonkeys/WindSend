@@ -12,6 +12,7 @@ import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.sync.ClipboardEchoFilter
+import com.doraemon.windsend.protocol.sync.ClipboardFingerprint
 import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.protocol.sync.ClipboardPayloadCodec
@@ -120,18 +121,16 @@ class ClipboardSyncControllerTest {
             return RemoteClipboardApplyOutcome.Applied()
         }
 
-        override suspend fun writeManualTextAndCapture(text: String): ClipboardSnapshot {
-            val payload = ClipboardPayload.Text(TextBundle(text))
-            val fp = payload.fingerprint()
-            echoFilter.shouldEmitLocalObservation(fp, bypassUnchangedCheck = true)
+        @Volatile var mirrorManualShouldSucceed: Boolean = true
+        val mirroredManualTexts = CopyOnWriteArrayList<String>()
+
+        override suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean {
+            echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = true)
+            if (!mirrorManualShouldSucceed) return false
+            mirroredManualTexts.add(text)
             currentText = text
             watcherCallback?.invoke()
-            return ClipboardSnapshot(
-                payload = payload,
-                fingerprint = fp,
-                observedAtEpochMs = 1_700_000_000_000L,
-                source = ClipboardObservationSource.MANUAL_INPUT,
-            )
+            return true
         }
 
         override suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean {
@@ -190,6 +189,8 @@ class ClipboardSyncControllerTest {
             peerDeviceName: String,
             items: List<HistoryFileItem>,
             totalBytes: Long,
+            totalFileCount: Int,
+            totalDirectoryCount: Int,
             diagnosticOpId: String?,
         ) = Unit
     }
@@ -588,7 +589,68 @@ class ClipboardSyncControllerTest {
             SyncHtmlMode.FULL,
         )
         assertTrue(applyOutcome is RemoteClipboardApplyOutcome.Failed)
-        assertNull(adapter.writeManualTextAndCapture("oversized"))
+        assertFalse(
+            adapter.mirrorManualTextSuppressed(
+                text = "oversized",
+                fingerprint = ClipboardPayload.Text(TextBundle("oversized")).fingerprint(),
+            ),
+        )
         assertFalse(adapter.copyTimelinePayloadSuppressed(ClipboardPayload.Text(TextBundle("oversized"))))
     }
+
+    @Test
+    fun `sendManualText still sends to peer when local clipboard mirror fails and skips local write when rejected`() =
+        runBlocking {
+            val transport = FakeTransport()
+            val adapter = FakeLocalAdapter()
+            val controller = ClipboardSyncController(
+                initialDevice = testDevice,
+                parentScope = this,
+                localAdapter = adapter,
+                transportConnectorFactory = { { transport } },
+                diagnostics = DiagnosticRecorder(),
+                sessionConfig = fastConfig,
+                mainDispatcher = Dispatchers.Unconfined,
+            )
+
+            controller.startIfNeeded()
+            controller.onScreenResumed()
+
+            val subFrame = withTimeout(2_000L) { transport.outbound.receive() }
+            val sessionId = (subFrame.head as SyncFrameHead.Subscribe).request.sessionId
+            transport.inbound.send(
+                SyncFrame.headOnly(
+                    SyncFrameHead.SubscribeAck(
+                        version = 1,
+                        sessionId = sessionId,
+                        accepted = SubscribeAccepted.Start("tok-manual"),
+                        capabilities = SyncCapabilities.defaultV1().copy(maxBodyBytes = 64),
+                    ),
+                ),
+            )
+            withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
+
+            // 1. Local Android clipboard rejects (e.g. >1 MiB Binder limit) -> still transmits to peer!
+            adapter.mirrorManualShouldSucceed = false
+            val sentOutcome = controller.sendManualText("hello-peer")
+            assertEquals(ManualTextSendOutcome.Sent(mirroredToLocalClipboard = false), sentOutcome)
+
+            val outboundFrame = withTimeout(2_000L) { transport.outbound.receive() }
+            val outboundEvent = outboundFrame.head as SyncFrameHead.Event
+            val decoded = ClipboardPayloadCodec.decodeBody(outboundEvent.payloadKind, outboundFrame.body)
+            assertEquals("hello-peer", (decoded as ClipboardPayload.Text).bundle.plainText)
+
+            // 2. Payload exceeding negotiated protocol cap -> returns Rejected without touching local clipboard.
+            adapter.mirrorManualShouldSucceed = true
+            adapter.mirroredManualTexts.clear()
+            val tooLarge = "x".repeat(128)
+            val rejectedOutcome = controller.sendManualText(tooLarge)
+            assertEquals(
+                ManualTextSendOutcome.Rejected(com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind.PAYLOAD_TOO_LARGE),
+                rejectedOutcome,
+            )
+            assertTrue(adapter.mirroredManualTexts.isEmpty())
+
+            controller.dispose()
+        }
 }

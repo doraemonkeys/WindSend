@@ -1,7 +1,15 @@
 package com.doraemon.windsend.history
 
 import android.media.ExifInterface
+import com.doraemon.windsend.protocol.PathType
+import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.protocol.transfer.DownloadResult
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.transfer.TransferHistoryMapper
 import com.doraemon.windsend.ui.history.HistoryThumbnailLoader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -190,6 +198,126 @@ class TransferHistoryModelsAndCodecTest {
         assertFalse(HistoryRetentionPolicy(maxDays = 30, maxCount = 0).isStricterThan(defaultPolicy))
         assertFalse(unlimited.isStricterThan(defaultPolicy))
         assertFalse(unlimited.isStricterThan(unlimited))
+    }
+
+    @Test
+    fun downloadHistoryMapperPreservesExactCountsAndOmittedItemsPastCapAndSkipsMediaStoreEmptyDirs() {
+        // 1. Download of 260 files where FileDownloader tracked 200 savedItems -> exact 260 count, 60 omitted.
+        val serverItems = (1..260).map { idx ->
+            RouteTransferInfo(
+                remotePath = "C:/Batch/file_$idx.bin",
+                size = 100L,
+                type = PathType.FILE,
+                savePath = "Batch",
+            )
+        } + RouteTransferInfo(
+            remotePath = "C:/Batch",
+            size = 0L,
+            type = PathType.DIR,
+            savePath = "",
+        )
+        val plan = DownloadPlan.fromServerItems(serverItems)
+        val trackedSaved = plan.files.take(200).mapIndexed { idx, entry ->
+            SavedDownloadItem(
+                displayName = entry.fileName,
+                relativePath = entry.relativePath,
+                sizeBytes = entry.sizeBytes,
+                bucket = entry.bucket,
+                locationUri = "content://media/external/downloads/${idx + 1}",
+                mimeType = "application/octet-stream",
+            )
+        }
+        val largeResult = DownloadResult(
+            fileCount = 260,
+            createdDirectoryCount = 1,
+            createdEmptyDirectoryCount = 0,
+            skippedEmptyDirectoryCount = 0,
+            totalBytes = 26_000L,
+            elapsedMs = 1_000L,
+            averageBytesPerSecond = 26_000L,
+            peakConnections = 4,
+            reusedSessions = 256,
+            connectionMode = ConnectionMode.DIRECT,
+            savedItems = trackedSaved,
+        )
+
+        val mappedLarge = TransferHistoryMapper.fromDownloadResult(plan, largeResult)
+        val largePayload = HistoryFilesCodec.buildPayload(
+            items = mappedLarge.items,
+            totalBytes = largeResult.totalBytes,
+            totalFileCount = mappedLarge.totalFileCount,
+            totalDirectoryCount = mappedLarge.totalDirectoryCount,
+        )
+        assertEquals(HistoryFilesCodec.MAX_STORED_ITEMS, largePayload.items.size)
+        assertEquals(260, largePayload.totalFileCount)
+        assertEquals(0, largePayload.totalDirectoryCount)
+        assertEquals(60, largePayload.omittedItemCount)
+        assertEquals(HistoryContentType.BATCH, HistoryFilesCodec.classifyFileTransferType(largePayload))
+
+        // 2. Backfill when savedItems < MAX_STORED_ITEMS (e.g. 50 tracked out of 80 files).
+        val partialResult = largeResult.copy(
+            fileCount = 80,
+            savedItems = trackedSaved.take(50),
+        )
+        val plan80 = DownloadPlan(files = plan.files.take(80), directories = listOf("Batch"))
+        val mapped80 = TransferHistoryMapper.fromDownloadResult(plan80, partialResult)
+        val payload80 = HistoryFilesCodec.buildPayload(
+            items = mapped80.items,
+            totalBytes = 8_000L,
+            totalFileCount = mapped80.totalFileCount,
+            totalDirectoryCount = mapped80.totalDirectoryCount,
+        )
+        assertEquals(80, payload80.items.size)
+        assertEquals(80, payload80.totalFileCount)
+        assertEquals(0, payload80.omittedItemCount)
+        assertEquals(50, payload80.items.count { it.uriAccess == HistoryUriAccess.PERSISTENT })
+        assertEquals(30, payload80.items.count { it.uriAccess == HistoryUriAccess.UNAVAILABLE })
+
+        // 3. Mixed folder under MediaStore vs SAF: MediaStore-skipped empty dirs must NOT be recorded.
+        val mixedPlan = DownloadPlan.fromServerItems(
+            listOf(
+                RouteTransferInfo("C:/Proj", 0L, PathType.DIR, ""),
+                RouteTransferInfo("C:/Proj/empty_sub", 0L, PathType.DIR, "Proj/empty_sub"),
+                RouteTransferInfo("C:/Proj/a.txt", 12L, PathType.FILE, "Proj"),
+            ),
+        )
+        val savedOne = listOf(
+            SavedDownloadItem(
+                displayName = "a.txt",
+                relativePath = "Proj/a.txt",
+                sizeBytes = 12L,
+                bucket = DownloadTargetBucket.FILES,
+                locationUri = "content://media/1",
+                mimeType = "text/plain",
+            ),
+        )
+        val mediaStoreMapped = TransferHistoryMapper.fromDownloadResult(
+            plan = mixedPlan,
+            result = largeResult.copy(
+                fileCount = 1,
+                createdDirectoryCount = 1,
+                createdEmptyDirectoryCount = 0,
+                skippedEmptyDirectoryCount = 1,
+                savedItems = savedOne,
+            ),
+        )
+        assertEquals(1, mediaStoreMapped.totalFileCount)
+        assertEquals(0, mediaStoreMapped.totalDirectoryCount)
+        assertFalse(mediaStoreMapped.items.any { it.isDirectory })
+
+        val safMapped = TransferHistoryMapper.fromDownloadResult(
+            plan = mixedPlan,
+            result = largeResult.copy(
+                fileCount = 1,
+                createdDirectoryCount = 2,
+                createdEmptyDirectoryCount = 1,
+                skippedEmptyDirectoryCount = 0,
+                savedItems = savedOne,
+            ),
+        )
+        assertEquals(1, safMapped.totalFileCount)
+        assertEquals(1, safMapped.totalDirectoryCount)
+        assertEquals(listOf("Proj/empty_sub"), safMapped.items.filter { it.isDirectory }.map { it.relativePath })
     }
 
     private fun sampleEntry(

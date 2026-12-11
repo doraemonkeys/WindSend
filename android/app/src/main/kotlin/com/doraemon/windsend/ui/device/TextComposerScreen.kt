@@ -51,11 +51,75 @@ import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class ComposerSendState {
+internal enum class ComposerSendState {
     IDLE,
     SENDING,
     SENT,
     FAILED,
+}
+
+internal data class TextComposerState(
+    val text: String = "",
+    val sendState: ComposerSendState = ComposerSendState.IDLE,
+    val statusMessage: String? = null,
+    val failedOpId: String? = null,
+) {
+    val isSending: Boolean get() = sendState == ComposerSendState.SENDING
+    val canSend: Boolean get() = text.isNotEmpty() && !isSending
+    val canClear: Boolean get() = text.isNotEmpty() && !isSending
+
+    fun onTextChanged(next: String): TextComposerState {
+        // Keep SENDING locked while a request is in flight so continuing to edit never enables
+        // duplicate sends or dismisses the soft keyboard; clear stale banners once idle.
+        return if (isSending) {
+            copy(text = next)
+        } else {
+            copy(
+                text = next,
+                sendState = ComposerSendState.IDLE,
+                statusMessage = null,
+                failedOpId = null,
+            )
+        }
+    }
+
+    fun onCleared(): TextComposerState = if (isSending) this else TextComposerState()
+
+    fun startSend(): Pair<TextComposerState, String>? {
+        if (!canSend) return null
+        val snapshot = text
+        return copy(
+            sendState = ComposerSendState.SENDING,
+            statusMessage = null,
+            failedOpId = null,
+        ) to snapshot
+    }
+
+    fun onSendSucceeded(sentPayload: String, successMessage: String): TextComposerState {
+        // If the user modified the draft while sentPayload was in flight, fall back to IDLE
+        // rather than falsely marking unsent edits as sent.
+        return if (text == sentPayload) {
+            copy(
+                sendState = ComposerSendState.SENT,
+                statusMessage = successMessage,
+                failedOpId = null,
+            )
+        } else {
+            copy(
+                sendState = ComposerSendState.IDLE,
+                statusMessage = null,
+                failedOpId = null,
+            )
+        }
+    }
+
+    fun onSendFailed(errorMessage: String, opId: String): TextComposerState {
+        return copy(
+            sendState = ComposerSendState.FAILED,
+            statusMessage = errorMessage,
+            failedOpId = opId,
+        )
+    }
 }
 
 /**
@@ -100,10 +164,8 @@ fun TextComposerScreen(
         return
     }
 
-    var text by rememberSaveable(device.id) { mutableStateOf("") }
-    var sendState by remember(device.id) { mutableStateOf(ComposerSendState.IDLE) }
-    var statusMessage by remember(device.id) { mutableStateOf<String?>(null) }
-    var failedOpId by remember(device.id) { mutableStateOf<String?>(null) }
+    var savedText by rememberSaveable(device.id) { mutableStateOf("") }
+    var composerState by remember(device.id) { mutableStateOf(TextComposerState(text = savedText)) }
 
     LaunchedEffect(device.id) {
         runCatching { focusRequester.requestFocus() }
@@ -122,13 +184,11 @@ fun TextComposerScreen(
                     }
                 },
                 actions = {
-                    if (text.isNotEmpty() && sendState != ComposerSendState.SENDING) {
+                    if (composerState.canClear) {
                         IconButton(
                             onClick = {
-                                text = ""
-                                sendState = ComposerSendState.IDLE
-                                statusMessage = null
-                                failedOpId = null
+                                composerState = composerState.onCleared()
+                                savedText = composerState.text
                             },
                         ) {
                             Icon(
@@ -138,31 +198,33 @@ fun TextComposerScreen(
                         }
                     }
                     IconButton(
-                        enabled = text.isNotEmpty() && sendState != ComposerSendState.SENDING,
+                        enabled = composerState.canSend,
                         onClick = {
-                            sendState = ComposerSendState.SENDING
-                            statusMessage = null
-                            failedOpId = null
+                            val (sendingState, payload) = composerState.startSend() ?: return@IconButton
+                            composerState = sendingState
                             val opId = nextDiagnosticOpId()
                             scope.launch(DiagnosticOperationContext(opId)) {
                                 try {
-                                    onSendText(device.id, text)
-                                    sendState = ComposerSendState.SENT
-                                    statusMessage = resources.getString(R.string.text_composer_sent, device.name)
+                                    onSendText(device.id, payload)
+                                    composerState = composerState.onSendSucceeded(
+                                        sentPayload = payload,
+                                        successMessage = resources.getString(R.string.text_composer_sent, device.name),
+                                    )
                                 } catch (err: CancellationException) {
                                     throw err
                                 } catch (err: Throwable) {
                                     if (err !is ProtocolException) {
                                         onRecordSendFailure(device.id, opId, err)
                                     }
-                                    sendState = ComposerSendState.FAILED
-                                    failedOpId = opId
-                                    statusMessage = UserErrorMessageMapper.formatThrowable(resources, err)
+                                    composerState = composerState.onSendFailed(
+                                        errorMessage = UserErrorMessageMapper.formatThrowable(resources, err),
+                                        opId = opId,
+                                    )
                                 }
                             }
                         },
                     ) {
-                        when (sendState) {
+                        when (composerState.sendState) {
                             ComposerSendState.SENDING -> CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp,
@@ -205,23 +267,24 @@ fun TextComposerScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                statusMessage?.let { msg ->
-                    val (bg, fg) = if (sendState == ComposerSendState.FAILED) {
+                composerState.statusMessage?.let { msg ->
+                    val isFailed = composerState.sendState == ComposerSendState.FAILED
+                    val (bg, fg) = if (isFailed) {
                         MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
                     } else {
                         MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
                     }
-                    val opId = failedOpId
+                    val opId = composerState.failedOpId
                     StatusBanner(
                         containerColor = bg,
                         contentColor = fg,
                         text = msg,
-                        actionLabel = if (sendState == ComposerSendState.FAILED && !opId.isNullOrBlank()) {
+                        actionLabel = if (isFailed && !opId.isNullOrBlank()) {
                             stringResource(R.string.feedback_action_diagnostics)
                         } else {
                             null
                         },
-                        onAction = if (sendState == ComposerSendState.FAILED && !opId.isNullOrBlank()) {
+                        onAction = if (isFailed && !opId.isNullOrBlank()) {
                             { onOpenDiagnostics(opId) }
                         } else {
                             null
@@ -230,14 +293,10 @@ fun TextComposerScreen(
                 }
 
                 OutlinedTextField(
-                    value = text,
+                    value = composerState.text,
                     onValueChange = { next ->
-                        text = next
-                        if (sendState != ComposerSendState.IDLE) {
-                            sendState = ComposerSendState.IDLE
-                            statusMessage = null
-                            failedOpId = null
-                        }
+                        composerState = composerState.onTextChanged(next)
+                        savedText = next
                     },
                     placeholder = { Text(stringResource(R.string.quick_text_placeholder)) },
                     modifier = Modifier
@@ -252,7 +311,11 @@ fun TextComposerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = pluralStringResource(R.plurals.text_composer_char_count, text.length, text.length),
+                        text = pluralStringResource(
+                            R.plurals.text_composer_char_count,
+                            composerState.text.length,
+                            composerState.text.length,
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

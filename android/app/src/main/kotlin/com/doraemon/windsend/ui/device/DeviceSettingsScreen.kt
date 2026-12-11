@@ -145,6 +145,12 @@ fun DeviceSettingsScreen(
         onUpdateDevice(device.id, transform)
     }
 
+    fun resetPushStatus() {
+        pushStatus = PushRelayStatus.IDLE
+        pushMessage = null
+        pushFailedOpId = null
+    }
+
     val certSubtitle = remember(device.trustedCertificatePem) {
         runCatching {
             val summary = CertificateInspector.inspect(device.trustedCertificatePem)
@@ -203,7 +209,13 @@ fun DeviceSettingsScreen(
                         headlineContent = { Text(stringResource(R.string.pairing_field_host)) },
                         supportingContent = {
                             Text(
-                                text = device.ip.ifBlank { stringResource(R.string.device_settings_host_empty_relay_only) },
+                                text = device.ip.ifBlank {
+                                    if (device.canUseRelay) {
+                                        stringResource(R.string.device_settings_host_empty_relay_only)
+                                    } else {
+                                        stringResource(R.string.device_settings_relay_not_configured)
+                                    }
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -255,6 +267,8 @@ fun DeviceSettingsScreen(
 
                 SectionHeader(stringResource(R.string.device_settings_section_relay))
                 SettingsSectionCard {
+                    val canDisableRelay = device.hasDirectEndpoint
+                    val relaySwitchEnabled = canDisableRelay || !device.enableRelay
                     SwitchSettingRow(
                         leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
                         headlineContent = {
@@ -276,15 +290,25 @@ fun DeviceSettingsScreen(
                                 }
                             }
                         },
-                        supportingContent = { Text(stringResource(R.string.device_settings_relay_enable_subtitle)) },
+                        supportingContent = {
+                            Text(
+                                stringResource(
+                                    if (!canDisableRelay && device.enableRelay) {
+                                        R.string.device_settings_relay_disable_needs_host
+                                    } else {
+                                        R.string.device_settings_relay_enable_subtitle
+                                    },
+                                ),
+                            )
+                        },
                         checked = device.enableRelay,
+                        enabled = relaySwitchEnabled,
                         onCheckedChange = { enabled ->
-                            updateDevice { current ->
-                                current.copy(
-                                    enableRelay = enabled,
-                                    onlyUseRelay = if (enabled) current.onlyUseRelay else false,
-                                )
+                            if (!canToggleRelayEnabled(device, enabled) || enabled == device.enableRelay) {
+                                return@SwitchSettingRow
                             }
+                            resetPushStatus()
+                            updateDevice { current -> applyRelayEnabledToggle(current, enabled) }
                         },
                     )
                     HorizontalDivider()
@@ -465,9 +489,7 @@ fun DeviceSettingsScreen(
             onTestRelay = onTestRelay,
             onSave = { address, secret, cache ->
                 showRelayConfigDialog = false
-                pushStatus = PushRelayStatus.IDLE
-                pushMessage = null
-                pushFailedOpId = null
+                resetPushStatus()
                 updateDevice { current ->
                     current.withRelayServer(serverAddress = address, secretKey = secret, kdfCache = cache)
                 }
@@ -703,4 +725,19 @@ private fun SectionHeader(title: String) {
 private fun maskSecretKey(hex: String): String {
     if (hex.length <= 8) return "••••"
     return "${hex.take(4)}••••••••${hex.takeLast(4)}"
+}
+
+/**
+ * Prevents creating a zombie device with neither a direct LAN endpoint nor relay enabled.
+ */
+internal fun canToggleRelayEnabled(device: DeviceProfile, targetEnabled: Boolean): Boolean {
+    return targetEnabled || device.hasDirectEndpoint
+}
+
+internal fun applyRelayEnabledToggle(device: DeviceProfile, targetEnabled: Boolean): DeviceProfile {
+    if (!canToggleRelayEnabled(device, targetEnabled)) return device
+    return device.copy(
+        enableRelay = targetEnabled,
+        onlyUseRelay = if (targetEnabled) device.onlyUseRelay else false,
+    )
 }

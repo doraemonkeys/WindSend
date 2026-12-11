@@ -12,6 +12,7 @@ data class DeviceEndpoint(
 ) {
     init {
         require(host.isNotBlank()) { "Endpoint host must not be blank" }
+        require(host.none { it.isWhitespace() }) { "Endpoint host must not contain whitespace" }
         require(port in MIN_PORT..MAX_PORT) { "Endpoint port must be in $MIN_PORT..$MAX_PORT, got $port" }
     }
 
@@ -25,7 +26,7 @@ data class DeviceEndpoint(
 
         fun create(rawHost: String, port: Int = DEFAULT_PORT): DeviceEndpoint {
             var normalized = rawHost.trim()
-            if (normalized.startsWith('[') && normalized.endsWith(']') && normalized.length > 2) {
+            if (normalized.startsWith('[') && normalized.endsWith(']') && normalized.length >= 2) {
                 normalized = normalized.substring(1, normalized.length - 1).trim()
             }
             return DeviceEndpoint(host = normalized, port = port)

@@ -92,7 +92,7 @@ class CrashDiagnosticHandler(
             return installed
         }
 
-        internal fun findRootCause(throwable: Throwable): Throwable {
+        fun findRootCause(throwable: Throwable): Throwable {
             var current = throwable
             var depth = 0
             while (depth < MAX_CAUSE_DEPTH) {
@@ -108,7 +108,10 @@ class CrashDiagnosticHandler(
          * Formats a stack trace prioritizing the top frames of every cause in the chain so a deep
          * outer wrapper never pushes the underlying `Caused by` root cause past the truncation cap.
          */
-        internal fun formatBoundedStackTrace(throwable: Throwable, maxChars: Int): String {
+        fun formatBoundedStackTrace(
+            throwable: Throwable,
+            maxChars: Int = DiagnosticRedactor.DEFAULT_MAX_STACK_TRACE_LENGTH,
+        ): String {
             if (maxChars <= 0) return ""
             val rawFull = runCatching {
                 StringWriter().also { sw -> throwable.printStackTrace(PrintWriter(sw)) }.toString().trimEnd()

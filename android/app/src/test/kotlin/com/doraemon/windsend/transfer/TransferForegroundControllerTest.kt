@@ -33,7 +33,7 @@ class TransferForegroundControllerTest {
                 scope = scope,
                 foregroundState = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true),
                 diagnostics = DiagnosticRecorder(),
-                startForegroundService = { starts.incrementAndGet(); true },
+                startForegroundService = { _ -> starts.incrementAndGet(); true },
                 stopForegroundService = { stops.incrementAndGet() },
                 shortTransferGraceMs = 150L,
             )
@@ -74,7 +74,7 @@ class TransferForegroundControllerTest {
                 scope = scope,
                 foregroundState = fg,
                 diagnostics = DiagnosticRecorder(),
-                startForegroundService = { starts.incrementAndGet(); true },
+                startForegroundService = { _ -> starts.incrementAndGet(); true },
                 stopForegroundService = { stops.incrementAndGet() },
                 shortTransferGraceMs = 500L,
             )
@@ -130,7 +130,7 @@ class TransferForegroundControllerTest {
                 scope = scope,
                 foregroundState = fg,
                 diagnostics = DiagnosticRecorder(),
-                startForegroundService = { starts.incrementAndGet(); true },
+                startForegroundService = { _ -> starts.incrementAndGet(); true },
                 stopForegroundService = {},
                 shortTransferGraceMs = 80L,
             )
@@ -167,7 +167,7 @@ class TransferForegroundControllerTest {
                 scope = scope,
                 foregroundState = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = false),
                 diagnostics = DiagnosticRecorder(),
-                startForegroundService = { starts.incrementAndGet(); true },
+                startForegroundService = { _ -> starts.incrementAndGet(); true },
                 stopForegroundService = { stops.incrementAndGet() },
                 shortTransferGraceMs = 5_000L,
             )
@@ -205,15 +205,95 @@ class TransferForegroundControllerTest {
         }
     }
 
+    @Test
+    fun concurrentSecondDeviceUploadRefreshesUriGrantsWhileFgsAlreadyActiveWithoutReprompting() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val grantedBatches = mutableListOf<List<String>>()
+        val prompts = AtomicInteger(0)
+        var currentUris: List<String> = listOf("content://provider/dev1/a")
+        val fg = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true)
+
+        try {
+            val controller = TransferForegroundController(
+                scope = scope,
+                foregroundState = fg,
+                diagnostics = DiagnosticRecorder(),
+                startForegroundService = { uris ->
+                    grantedBatches.add(uris)
+                    true
+                },
+                stopForegroundService = {},
+                activeRetainedUrisProvider = { currentUris },
+                shortTransferGraceMs = 5_000L,
+            )
+            val collector = scope.launch {
+                controller.notificationPromptEvents.collect { prompts.incrementAndGet() }
+            }
+            delay(20L)
+
+            // 1. Device 1 large upload promotes FGS with dev1 URI and emits 1 notification prompt.
+            val dev1 = sampleState(
+                transferId = "tx-1",
+                deviceId = "dev-1",
+                startKind = TransferStartKind.FILE_UPLOAD,
+                totalBytes = 10L * 1024L * 1024L,
+                totalFiles = 1,
+            )
+            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1))
+            delay(20L)
+            assertEquals(listOf(listOf("content://provider/dev1/a")), grantedBatches)
+            assertEquals(1, prompts.get())
+
+            // 2. Re-notifying with the exact same URIs must NOT trigger redundant Binder IPCs.
+            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1.copy(phase = TransferPhase.TRANSFERRING)))
+            assertEquals(1, grantedBatches.size)
+
+            // 3. Concurrent Device 2 upload adds a new content:// URI -> refreshes FGS grants immediately
+            //    without firing another notification permission prompt.
+            val dev2 = sampleState(
+                transferId = "tx-2",
+                deviceId = "dev-2",
+                startKind = TransferStartKind.FOLDER_UPLOAD,
+                totalBytes = 0L,
+                totalFiles = 0,
+            )
+            currentUris = listOf("content://provider/dev1/a", "content://provider/dev2/tree")
+            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1, dev2.deviceId to dev2))
+            delay(20L)
+
+            assertEquals(2, grantedBatches.size)
+            assertEquals(
+                listOf("content://provider/dev1/a", "content://provider/dev2/tree"),
+                grantedBatches.last(),
+            )
+            assertEquals(1, prompts.get())
+
+            // 4. Subsequent update with no new URIs stays silent.
+            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1, dev2.deviceId to dev2.copy(totalFiles = 20)))
+            assertEquals(2, grantedBatches.size)
+
+            // 5. After draining to empty and starting fresh with the same URI, grants re-trigger cleanly.
+            controller.onActiveTransfersChanged(emptyMap())
+            currentUris = listOf("content://provider/dev2/tree")
+            controller.onActiveTransfersChanged(mapOf(dev2.deviceId to dev2))
+            assertEquals(3, grantedBatches.size)
+            collector.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun sampleState(
+        transferId: String = "tx-1",
+        deviceId: String = "dev-1",
         startKind: TransferStartKind,
         direction: TransferDirection = TransferDirection.UPLOAD,
         totalBytes: Long,
         totalFiles: Int,
     ): ActiveTransferState {
         return ActiveTransferState(
-            transferId = "tx-1",
-            deviceId = "dev-1",
+            transferId = transferId,
+            deviceId = deviceId,
             deviceName = "Desktop",
             direction = direction,
             phase = TransferPhase.TRANSFERRING,

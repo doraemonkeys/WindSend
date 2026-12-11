@@ -20,6 +20,7 @@ import com.doraemon.windsend.transfer.TransferOutcome
  */
 internal object HomeFeedbackMapper {
     private const val MAX_PREVIEW_CHARS: Int = 40
+    private const val MAX_QUICK_SHARE_URIS: Int = 50
 
     fun fromTransferOutcome(
         resources: Resources,
@@ -69,7 +70,13 @@ internal object HomeFeedbackMapper {
                             isImagesBucket = allImages,
                         )
                     }
-                    val shareTarget = if (savedItems.isNotEmpty()) {
+                    // Only offer one-tap multi-file share when the entire downloaded batch fits in
+                    // a compact Binder Intent; larger folders still expose "Open folder".
+                    val shareTarget = if (
+                        savedItems.isNotEmpty() &&
+                        res.fileCount <= MAX_QUICK_SHARE_URIS &&
+                        savedItems.size == res.fileCount
+                    ) {
                         val shareMime = when {
                             savedItems.size == 1 -> savedItems.first().mimeType
                             allImages -> "image/*"

@@ -135,17 +135,9 @@ class FileDownloader(
         }
 
         return withContext(DiagnosticOperationContext(trace.opId)) {
-            var createdDirCount = 0
+            var createdEmptyDirCount = 0
             var skippedEmptyDirCount = 0
             try {
-                for (dirPath in plan.directories) {
-                    if (createDirectoryChecked(destinationFactory, dirPath)) {
-                        createdDirCount++
-                    } else {
-                        skippedEmptyDirCount++
-                    }
-                }
-
                 if (plan.files.isEmpty()) {
                     emitProgress(currentFileName = plan.directories.firstOrNull().orEmpty(), force = true)
                 } else {
@@ -154,8 +146,9 @@ class FileDownloader(
                     emitProgress(currentFileName = plan.files.first().fileName, force = true)
 
                     coroutineScope {
-                        // Process network-backed files before local 0-byte files so a stale-IP connect
-                        // failure (triggering LAN rediscovery) never creates duplicate empty files first.
+                        // Process network-backed files before local 0-byte files and standalone empty
+                        // directories so a stale-IP connect failure (triggering LAN rediscovery)
+                        // never leaves duplicate empty files or orphaned empty directories behind.
                         for (entry in nonEmptyFiles) {
                             ensureActive()
                             val maySplit = effectiveConcurrency > 1 && entry.sizeBytes >= minPartBytes * 2L
@@ -295,6 +288,17 @@ class FileDownloader(
                     }
                 }
 
+                // Only truly empty directories need explicit creation; populated directories were
+                // already materialized by their files (including via MediaStore RELATIVE_PATH).
+                for (dirPath in plan.emptyDirectories) {
+                    if (createDirectoryChecked(destinationFactory, dirPath)) {
+                        createdEmptyDirCount++
+                    } else {
+                        skippedEmptyDirCount++
+                    }
+                }
+
+                val createdDirCount = plan.populatedDirectories.size + createdEmptyDirCount
                 val poolStats = pool.stats()
                 val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
                     (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
@@ -304,6 +308,7 @@ class FileDownloader(
                 val result = DownloadResult(
                     fileCount = plan.totalFiles,
                     createdDirectoryCount = createdDirCount,
+                    createdEmptyDirectoryCount = createdEmptyDirCount,
                     skippedEmptyDirectoryCount = skippedEmptyDirCount,
                     totalBytes = plan.totalBytes,
                     elapsedMs = elapsedMs,
@@ -319,6 +324,7 @@ class FileDownloader(
                     fields = mapOf(
                         "fileCount" to result.fileCount.toString(),
                         "createdDirectoryCount" to result.createdDirectoryCount.toString(),
+                        "createdEmptyDirectoryCount" to result.createdEmptyDirectoryCount.toString(),
                         "skippedEmptyDirectoryCount" to result.skippedEmptyDirectoryCount.toString(),
                         "totalBytes" to result.totalBytes.toString(),
                         "peakConnections" to result.peakConnections.toString(),
@@ -553,6 +559,8 @@ class FileDownloader(
     }
 
     companion object {
-        const val MAX_TRACKED_SAVED_ITEMS: Int = 50
+        // Matches HistoryFilesCodec.MAX_STORED_ITEMS so medium-large folder downloads preserve
+        // persistent URIs for every item recorded in history without unbounded memory growth.
+        const val MAX_TRACKED_SAVED_ITEMS: Int = 200
     }
 }

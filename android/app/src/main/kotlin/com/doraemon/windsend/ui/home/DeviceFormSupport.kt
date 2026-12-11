@@ -153,6 +153,8 @@ internal fun validateManualDevice(
     if (port == null || port !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
         return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_port_invalid)))
     }
+    val endpoint = DeviceEndpoint.parseOrNull(cleanHost, port)
+        ?: return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_host_empty)))
     val cleanSecret = secretKey.trim()
     if (runCatching { AesGcmCipher.fromHex(cleanSecret) }.isFailure) {
         return Result.failure(IllegalArgumentException(resources.getString(R.string.pairing_err_secret_invalid)))
@@ -164,16 +166,16 @@ internal fun validateManualDevice(
     val existing = existingDevices.firstOrNull { it.id == editingId }
     val profile = existing?.copy(
         name = cleanName,
-        ip = DeviceEndpoint.create(cleanHost, port).host,
-        port = port,
+        ip = endpoint.host,
+        port = endpoint.port,
         secretKeyHex = cleanSecret,
         trustedCertificatePem = cleanCert,
         autoSelect = autoSelect,
     ) ?: DeviceProfile(
         id = UUID.randomUUID().toString(),
         name = cleanName,
-        ip = DeviceEndpoint.create(cleanHost, port).host,
-        port = port,
+        ip = endpoint.host,
+        port = endpoint.port,
         secretKeyHex = cleanSecret,
         trustedCertificatePem = cleanCert,
         autoSelect = autoSelect,

@@ -169,8 +169,12 @@ fun AddDeviceDialog(
             validationError = resources.getString(R.string.pairing_err_port_invalid)
             return
         }
+        val endpoint = DeviceEndpoint.parseOrNull(host, port)
+        if (endpoint == null) {
+            validationError = resources.getString(R.string.pairing_err_host_empty)
+            return
+        }
         validationError = null
-        val endpoint = DeviceEndpoint.create(host, port)
         activeJob?.cancel()
         attempt = PairingAttempt.Running(targetAuthority = endpoint.authority)
         val opId = nextDiagnosticOpId()

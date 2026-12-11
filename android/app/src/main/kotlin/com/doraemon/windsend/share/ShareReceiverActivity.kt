@@ -456,7 +456,12 @@ class ShareReceiverActivity : ComponentActivity() {
         // Transfer temporary URI read permissions to TransferForegroundService BEFORE finishing
         // this Activity. If Android refuses FGS promotion, keep the sheet alive so content://
         // grants stay valid until the upload completes rather than crashing with SecurityException.
-        val promoted = graph.transferForegroundController.promoteForBackgroundHandoff(reason = reason) {
+        val grantableUriStrings = TransferForegroundService.filterGrantableContentUris(filesPayload.uris)
+            .map { it.toString() }
+        val promoted = graph.transferForegroundController.promoteForBackgroundHandoff(
+            reason = reason,
+            grantedUriStrings = grantableUriStrings,
+        ) {
             TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
         }
         if (!promoted) {

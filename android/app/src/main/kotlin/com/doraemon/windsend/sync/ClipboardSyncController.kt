@@ -21,6 +21,7 @@ import com.doraemon.windsend.protocol.sync.SyncCapabilities
 import com.doraemon.windsend.protocol.sync.SyncCloseCode
 import com.doraemon.windsend.protocol.sync.SyncProtocolConstants
 import com.doraemon.windsend.protocol.sync.SyncQueueEnqueueResult
+import com.doraemon.windsend.protocol.sync.TextBundle
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -258,13 +259,33 @@ class ClipboardSyncController(
         }
     }
 
-    suspend fun sendManualText(rawText: String): Boolean {
+    suspend fun sendManualText(rawText: String): ManualTextSendOutcome {
         val text = rawText.trim()
-        if (text.isEmpty() || disposed.get() || isPausedByUser) return false
-        val session = activeSession ?: return false
-        if (session.state.value.status == ClipboardSyncStatus.CLOSED) return false
-        val snapshot = localAdapter.writeManualTextAndCapture(text) ?: return false
-        return enqueueAndRecordOutgoing(session, snapshot) is SyncQueueEnqueueResult.Accepted
+        if (text.isEmpty()) return ManualTextSendOutcome.Empty
+        if (disposed.get() || isPausedByUser) return ManualTextSendOutcome.SessionNotRunning
+        val session = activeSession ?: return ManualTextSendOutcome.SessionNotRunning
+        if (session.state.value.status == ClipboardSyncStatus.CLOSED) {
+            return ManualTextSendOutcome.SessionNotRunning
+        }
+        val payload = ClipboardPayload.Text(TextBundle(plainText = text, html = null))
+        val fingerprint = payload.fingerprint()
+        val snapshot = ClipboardSnapshot(
+            payload = payload,
+            fingerprint = fingerprint,
+            observedAtEpochMs = nowEpochMs(),
+            source = ClipboardObservationSource.MANUAL_INPUT,
+        )
+        return when (val result = enqueueAndRecordOutgoing(session, snapshot)) {
+            is SyncQueueEnqueueResult.Accepted -> {
+                // Mirror locally best-effort AFTER enqueue succeeds so Android's ~1 MiB Binder
+                // clipboard limit never blocks sending larger valid text (up to 8 MiB) to desktop
+                // and rejected sends never overwrite the local clipboard.
+                val mirrored = localAdapter.mirrorManualTextSuppressed(text = text, fingerprint = fingerprint)
+                ManualTextSendOutcome.Sent(mirroredToLocalClipboard = mirrored)
+            }
+
+            is SyncQueueEnqueueResult.Rejected -> ManualTextSendOutcome.Rejected(result.kind)
+        }
     }
 
     suspend fun sendCurrentClipboard(): ManualClipboardPushOutcome {

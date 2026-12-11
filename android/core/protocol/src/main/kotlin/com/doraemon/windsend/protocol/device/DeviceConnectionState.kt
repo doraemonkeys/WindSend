@@ -1,9 +1,12 @@
 package com.doraemon.windsend.protocol.device
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -34,7 +37,7 @@ class DeviceConnectionState {
     private val directRef = AtomicReference<EndpointReachability>(EndpointReachability.Unknown)
     private val relayRef = AtomicReference<EndpointReachability>(EndpointReachability.Unknown)
     private val rediscoveryMutex = Mutex()
-    private var inFlightRediscovery: CompletableDeferred<String?>? = null
+    private var inFlightRediscovery: CompletableDeferred<RediscoveryOutcome>? = null
 
     val directReachability: EndpointReachability
         get() = directRef.get()
@@ -119,41 +122,63 @@ class DeviceConnectionState {
      * Deduplicates concurrent `findServer()` LAN scans for the same device.
      *
      * The first caller executes [scan]; concurrent callers share the in-flight result. Cancelling a
-     * follower only cancels its own await without tearing down the leader's scan.
+     * follower only cancels its own await, and cancelling the leader wakes surviving followers to
+     * elect a new leader rather than propagating the leader's [CancellationException].
      */
     suspend fun runSingleFlightRediscovery(scan: suspend () -> String?): String? {
-        var leaderDeferred: CompletableDeferred<String?>? = null
-        val sharedDeferred = rediscoveryMutex.withLock {
-            val existing = inFlightRediscovery
-            if (existing != null && existing.isActive) {
-                existing
-            } else {
-                CompletableDeferred<String?>().also { created ->
-                    inFlightRediscovery = created
-                    leaderDeferred = created
+        while (true) {
+            var leaderDeferred: CompletableDeferred<RediscoveryOutcome>? = null
+            val sharedDeferred = rediscoveryMutex.withLock {
+                val existing = inFlightRediscovery
+                if (existing != null && existing.isActive) {
+                    existing
+                } else {
+                    CompletableDeferred<RediscoveryOutcome>().also { created ->
+                        inFlightRediscovery = created
+                        leaderDeferred = created
+                    }
+                }
+            }
+
+            if (leaderDeferred == null) {
+                return when (val outcome = sharedDeferred.await()) {
+                    is RediscoveryOutcome.Completed -> outcome.ip
+                    is RediscoveryOutcome.Failed -> throw outcome.error
+                    RediscoveryOutcome.LeaderCancelled -> continue
+                }
+            }
+
+            val owned = leaderDeferred
+            var finalOutcome: RediscoveryOutcome = RediscoveryOutcome.LeaderCancelled
+            return try {
+                val discoveredIp = scan()
+                finalOutcome = RediscoveryOutcome.Completed(discoveredIp)
+                discoveredIp
+            } catch (err: CancellationException) {
+                finalOutcome = RediscoveryOutcome.LeaderCancelled
+                throw err
+            } catch (err: Throwable) {
+                finalOutcome = RediscoveryOutcome.Failed(err)
+                throw err
+            } finally {
+                // Clear inFlightRediscovery BEFORE completing owned under NonCancellable so woken
+                // followers immediately see a cleared slot and can elect a new leader cleanly.
+                withContext(NonCancellable) {
+                    rediscoveryMutex.withLock {
+                        if (inFlightRediscovery === owned) {
+                            inFlightRediscovery = null
+                        }
+                    }
+                    owned.complete(finalOutcome)
                 }
             }
         }
+    }
 
-        if (leaderDeferred == null) {
-            return sharedDeferred.await()
-        }
-
-        val owned = leaderDeferred
-        return try {
-            val discoveredIp = scan()
-            owned.complete(discoveredIp)
-            discoveredIp
-        } catch (err: Throwable) {
-            owned.completeExceptionally(err)
-            throw err
-        } finally {
-            rediscoveryMutex.withLock {
-                if (inFlightRediscovery === owned) {
-                    inFlightRediscovery = null
-                }
-            }
-        }
+    private sealed interface RediscoveryOutcome {
+        data class Completed(val ip: String?) : RediscoveryOutcome
+        data class Failed(val error: Throwable) : RediscoveryOutcome
+        data object LeaderCancelled : RediscoveryOutcome
     }
 
     companion object {
