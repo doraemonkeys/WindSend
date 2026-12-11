@@ -1,10 +1,15 @@
 package com.doraemon.windsend.data
 
 import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.share.shouldDismissSheetDrag
 import com.doraemon.windsend.ui.device.VisibleDragSlot
 import com.doraemon.windsend.ui.device.computeDragSwapTargetIndex
+import com.doraemon.windsend.ui.device.reconcileOrderedDeviceIds
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeviceNameAndUxHelpersTest {
@@ -67,4 +72,42 @@ class DeviceNameAndUxHelpersTest {
         assertNull(computeDragSwapTargetIndex(0, -150f, slots, itemCount = 3))
         assertNull(computeDragSwapTargetIndex(2, 150f, slots, itemCount = 3))
     }
+
+    @Test
+    fun reconcileOrderedDeviceIdsPreservesInProgressOrderAcrossBackgroundIpUpdates() {
+        val d1 = sampleDevice("d1", "192.168.1.10")
+        val d2 = sampleDevice("d2", "192.168.1.11")
+        val d3 = sampleDevice("d3", "192.168.1.12")
+        val d4 = sampleDevice("d4", "192.168.1.13")
+
+        // User dragged d3 to top: [d3, d1, d2], then background LAN heal updates d1's IP.
+        val afterIpHeal = reconcileOrderedDeviceIds(
+            currentOrder = listOf("d3", "d1", "d2"),
+            latestDevices = listOf(d1.copy(ip = "192.168.1.99"), d2, d3),
+        )
+        assertEquals(listOf("d3", "d1", "d2"), afterIpHeal)
+
+        // If d2 is deleted and d4 is added, remaining custom order stays intact and d4 appends.
+        val afterAddRemove = reconcileOrderedDeviceIds(
+            currentOrder = listOf("d3", "d1", "d2"),
+            latestDevices = listOf(d1, d3, d4),
+        )
+        assertEquals(listOf("d3", "d1", "d4"), afterAddRemove)
+    }
+
+    @Test
+    fun shareSheetDragDismissesOnDistanceOrDownwardFling() {
+        assertFalse(shouldDismissSheetDrag(offsetPx = 40f, velocityPxPerSec = 100f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
+        assertTrue(shouldDismissSheetDrag(offsetPx = 96f, velocityPxPerSec = 0f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
+        assertTrue(shouldDismissSheetDrag(offsetPx = 20f, velocityPxPerSec = 600f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
+        assertFalse(shouldDismissSheetDrag(offsetPx = 0f, velocityPxPerSec = -800f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
+    }
+
+    private fun sampleDevice(id: String, ip: String): DeviceProfile = DeviceProfile(
+        id = id,
+        name = "PC-$id",
+        ip = ip,
+        secretKeyHex = "aa".repeat(32),
+        trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----",
+    )
 }

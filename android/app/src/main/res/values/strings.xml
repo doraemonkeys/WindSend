@@ -60,6 +60,7 @@
     <string name="feedback_action_diagnostics">Diagnostics</string>
     <string name="feedback_share_chooser">Share received content</string>
     <string name="feedback_open_failed">No app available to open this item</string>
+    <string name="feedback_share_failed">No app available to share this item</string>
     <string name="transfer_preparing">Preparing files…</string>
     <string name="transfer_preparing_download">Preparing download…</string>
     <string name="transfer_cancel">Cancel transfer</string>
@@ -152,6 +153,7 @@
     <string name="cert_detail_pem_title">Certificate PEM</string>
     <string name="cert_detail_parse">Parse</string>
     <string name="cert_detail_parse_error">Certificate parse error</string>
+    <string name="cert_detail_empty_error">Certificate PEM cannot be empty</string>
     <string name="cert_detail_info_title">Certificate Details</string>
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_status_valid">Valid</string>
@@ -299,13 +301,23 @@
     <string name="err_unknown">Unexpected error occurred. Open Diagnostics for details.</string>
 
     <!-- Color Seeds -->
+    <string name="color_seed_dynamic">Dynamic color</string>
     <string name="color_seed_baseline">Baseline</string>
     <string name="color_seed_mint_green">Mint Green</string>
     <string name="color_seed_sky_blue">Sky Blue</string>
     <string name="color_seed_soft_pink">Soft Pink</string>
     <string name="color_seed_light_lavender">Light Lavender</string>
     <string name="color_seed_indigo">Indigo</string>
+    <string name="color_seed_blue">Blue</string>
     <string name="color_seed_teal">Teal</string>
+    <string name="color_seed_green">Green</string>
+    <string name="color_seed_yellow">Yellow</string>
+    <string name="color_seed_amber">Amber</string>
+    <string name="color_seed_lime">Lime</string>
     <string name="color_seed_orange">Orange</string>
+    <string name="color_seed_deep_orange">Deep Orange</string>
+    <string name="color_seed_pink">Pink</string>
+    <string name="color_seed_purple">Purple</string>
+    <string name="color_seed_deep_purple">Deep Purple</string>
     <string name="color_seed_red">Red</string>
 </resources>

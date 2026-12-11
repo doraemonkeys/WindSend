@@ -30,6 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -81,14 +85,20 @@ data class ActionFeedback(
 @Composable
 fun ActionFeedbackBar(
     feedback: ActionFeedback?,
-    onOpen: (FeedbackOpenTarget) -> Unit,
-    onShare: (FeedbackShareTarget) -> Unit,
+    onOpen: (FeedbackOpenTarget) -> Boolean,
+    onShare: (FeedbackShareTarget) -> Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenDiagnostics: ((String) -> Unit)? = null,
 ) {
     val canOpenDiagnostics = onOpenDiagnostics != null
     val hasActionRow = feedback?.hasVisibleActions(canOpenDiagnostics) == true
+    // Keep the most recent non-null feedback across exit transitions so AnimatedVisibility
+    // can slide and fade the card out instead of snapping away on null recomposition.
+    var lastRenderedFeedback by remember { mutableStateOf(feedback) }
+    if (feedback != null) {
+        lastRenderedFeedback = feedback
+    }
 
     LaunchedEffect(feedback?.id, hasActionRow) {
         if (feedback == null) return@LaunchedEffect
@@ -107,7 +117,7 @@ fun ActionFeedbackBar(
         exit = fadeOut() + slideOutVertically { it / 2 },
         modifier = modifier,
     ) {
-        val current = feedback ?: return@AnimatedVisibility
+        val current = feedback ?: lastRenderedFeedback ?: return@AnimatedVisibility
         val containerColor = if (current.isError) {
             MaterialTheme.colorScheme.errorContainer
         } else {
@@ -208,8 +218,9 @@ fun ActionFeedbackBar(
                             current.openTarget?.let { target ->
                                 TextButton(
                                     onClick = {
-                                        onOpen(target)
-                                        onDismiss()
+                                        if (onOpen(target)) {
+                                            onDismiss()
+                                        }
                                     },
                                     colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -226,8 +237,9 @@ fun ActionFeedbackBar(
                             current.shareTarget?.let { target ->
                                 TextButton(
                                     onClick = {
-                                        onShare(target)
-                                        onDismiss()
+                                        if (onShare(target)) {
+                                            onDismiss()
+                                        }
                                     },
                                     colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),

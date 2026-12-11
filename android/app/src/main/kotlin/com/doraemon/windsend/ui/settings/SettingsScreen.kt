@@ -30,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -265,32 +264,24 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider()
-                ListItem(
+                SwitchSettingRow(
                     headlineContent = { Text(stringResource(R.string.settings_follow_system_theme)) },
                     leadingContent = {
                         Icon(painterResource(R.drawable.ic_brightness_auto), contentDescription = null)
                     },
-                    trailingContent = {
-                        Switch(
-                            checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
-                            onCheckedChange = onFollowSystemThemeChanged,
-                        )
-                    },
+                    checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
+                    onCheckedChange = onFollowSystemThemeChanged,
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     HorizontalDivider()
-                    ListItem(
+                    SwitchSettingRow(
                         headlineContent = { Text(stringResource(R.string.settings_dynamic_color)) },
                         supportingContent = { Text(stringResource(R.string.settings_dynamic_color_subtitle)) },
                         leadingContent = {
                             Icon(painterResource(R.drawable.ic_palette), contentDescription = null)
                         },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.useDynamicColor,
-                                onCheckedChange = onDynamicColorChanged,
-                            )
-                        },
+                        checked = settings.useDynamicColor,
+                        onCheckedChange = onDynamicColorChanged,
                     )
                 }
             }

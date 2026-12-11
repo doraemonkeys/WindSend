@@ -1,12 +1,17 @@
 package com.doraemon.windsend.share
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,9 +29,11 @@ import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -49,6 +56,8 @@ class ShareReceiverActivity : ComponentActivity() {
     private var shareOpId: String = ""
     private var payload: SharedPayload = SharedPayload.Empty
     private val sheetState = mutableStateOf<ShareSheetState>(ShareSheetState.LoadingDevices)
+    private val sheetVisible = mutableStateOf(true)
+    private var dismissRequested: Boolean = false
     private var allDevices: List<DeviceProfile> = emptyList()
     private var activeSendJob: Job? = null
     // Observable state so the "Background" button appears immediately without a Compose race.
@@ -58,6 +67,7 @@ class ShareReceiverActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        suppressActivityOpenTransition()
         enableEdgeToEdge()
 
         graph = (application as WindSendApplication).appGraph
@@ -93,31 +103,17 @@ class ShareReceiverActivity : ComponentActivity() {
             ),
         )
 
-        lifecycleScope.launch {
-            val ready = graph.deviceStoreState
-                .filterIsInstance<DeviceStoreState.Ready>()
-                .first()
-            allDevices = ready.devices
-            val directTarget = directTargetDeviceId?.let { targetId ->
-                ready.devices.firstOrNull { it.id == targetId }
-            }
-            if (directTarget != null) {
-                startSending(directTarget)
-                return@launch
-            }
-            if (directTargetDeviceId != null) {
-                graph.diagnostics.record(
-                    level = DiagnosticLevel.WARN,
-                    stage = DiagnosticStage.SHARE,
-                    event = "share.direct_target.missing",
-                    opId = shareOpId,
-                    deviceId = directTargetDeviceId,
-                )
-            }
-            when (ready.devices.size) {
-                0 -> sheetState.value = ShareSheetState.NoDevices
-                1 -> startSending(ready.devices.first())
-                else -> sheetState.value = ShareSheetState.SelectDevice(ready.devices)
+        // Fast path on warm process: resolve already-hydrated devices synchronously before
+        // setContent so high-frequency shares never flash a 1-frame LoadingDevices bar.
+        val currentStore = graph.deviceStoreState.value
+        if (currentStore is DeviceStoreState.Ready) {
+            applyReadyDevices(currentStore.devices, directTargetDeviceId)
+        } else {
+            lifecycleScope.launch {
+                val ready = graph.deviceStoreState
+                    .filterIsInstance<DeviceStoreState.Ready>()
+                    .first()
+                applyReadyDevices(ready.devices, directTargetDeviceId)
             }
         }
 
@@ -131,6 +127,25 @@ class ShareReceiverActivity : ComponentActivity() {
             val canContinueInBackground = payload is SharedPayload.Files &&
                 currentState is ShareSheetState.Sending &&
                 activeTransferHandle.value != null
+            val systemDark = isSystemInDarkTheme()
+            val effectiveDark = when (settings.themePreference) {
+                ThemePreference.FOLLOW_SYSTEM -> systemDark
+                ThemePreference.LIGHT -> false
+                ThemePreference.DARK -> true
+            }
+
+            DisposableEffect(effectiveDark) {
+                val navStyle = if (effectiveDark) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                    navigationBarStyle = navStyle,
+                )
+                onDispose {}
+            }
 
             ProvideAppLocale(language = settings.appLanguage) {
                 WindSendTheme(
@@ -142,11 +157,12 @@ class ShareReceiverActivity : ComponentActivity() {
                         if (currentState is ShareSheetState.Sending) {
                             cancelAndClose()
                         } else {
-                            finish()
+                            dismissWithAnimation()
                         }
                     }
 
                     ShareSheetContent(
+                        visible = sheetVisible.value,
                         state = currentState,
                         payload = payload,
                         activeTransfer = currentTransfer,
@@ -167,12 +183,37 @@ class ShareReceiverActivity : ComponentActivity() {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                 },
                             )
-                            finish()
+                            finishImmediately()
                         },
-                        onDismiss = { finish() },
+                        onDismiss = ::dismissWithAnimation,
                     )
                 }
             }
+        }
+    }
+
+    private fun applyReadyDevices(devices: List<DeviceProfile>, directTargetDeviceId: String?) {
+        allDevices = devices
+        val directTarget = directTargetDeviceId?.let { targetId ->
+            devices.firstOrNull { it.id == targetId }
+        }
+        if (directTarget != null) {
+            startSending(directTarget)
+            return
+        }
+        if (directTargetDeviceId != null) {
+            graph.diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.SHARE,
+                event = "share.direct_target.missing",
+                opId = shareOpId,
+                deviceId = directTargetDeviceId,
+            )
+        }
+        when (devices.size) {
+            0 -> sheetState.value = ShareSheetState.NoDevices
+            1 -> startSending(devices.first())
+            else -> sheetState.value = ShareSheetState.SelectDevice(devices)
         }
     }
 
@@ -300,7 +341,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 Toast.LENGTH_SHORT,
             ).show()
         }
-        finish()
+        finishImmediately()
         return true
     }
 
@@ -310,13 +351,46 @@ class ShareReceiverActivity : ComponentActivity() {
             getString(R.string.share_sent_to, device.name),
             Toast.LENGTH_SHORT,
         ).show()
-        finish()
+        finishImmediately()
     }
 
     private fun cancelAndClose() {
         handedOffToBackground = false
         activeTransferHandle.value?.cancel()
         activeSendJob?.cancel()
+        dismissWithAnimation()
+    }
+
+    private fun dismissWithAnimation() {
+        if (dismissRequested || isFinishing) return
+        dismissRequested = true
+        sheetVisible.value = false
+        lifecycleScope.launch {
+            delay(SHARE_SHEET_EXIT_MS.toLong())
+            finishImmediately()
+        }
+    }
+
+    private fun finishImmediately() {
         finish()
+        suppressActivityCloseTransition()
+    }
+
+    private fun suppressActivityOpenTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
+    private fun suppressActivityCloseTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }

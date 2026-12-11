@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -109,6 +110,7 @@ fun CertificateDetailScreen(
         return
     }
 
+    val resources = LocalResources.current
     var draftPem by remember(device.id) { mutableStateOf(device.trustedCertificatePem) }
     var parseOutcome by remember(device.id) {
         mutableStateOf(parseCertificatePem(device.trustedCertificatePem))
@@ -129,11 +131,22 @@ fun CertificateDetailScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            val checked = parseCertificatePem(draftPem)
-                            parseOutcome = checked
-                            if (checked is CertParseOutcome.Parsed) {
-                                onSaveCertificate(device, draftPem.trim())
-                                onBack()
+                            when (val checked = parseCertificatePem(draftPem)) {
+                                is CertParseOutcome.Parsed -> {
+                                    parseOutcome = checked
+                                    onSaveCertificate(device, draftPem.trim())
+                                    onBack()
+                                }
+
+                                CertParseOutcome.Empty -> {
+                                    parseOutcome = CertParseOutcome.Error(
+                                        resources.getString(R.string.cert_detail_empty_error),
+                                    )
+                                }
+
+                                is CertParseOutcome.Error -> {
+                                    parseOutcome = checked
+                                }
                             }
                         },
                     ) {
@@ -181,7 +194,12 @@ fun CertificateDetailScreen(
 
                     OutlinedTextField(
                         value = draftPem,
-                        onValueChange = { draftPem = it },
+                        onValueChange = { next ->
+                            draftPem = next
+                            if (parseOutcome is CertParseOutcome.Error) {
+                                parseOutcome = CertParseOutcome.Empty
+                            }
+                        },
                         minLines = 5,
                         maxLines = 10,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

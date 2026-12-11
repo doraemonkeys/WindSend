@@ -2,6 +2,8 @@ package com.doraemon.windsend.ui.home
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,11 +38,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -60,6 +67,7 @@ import com.doraemon.windsend.transfer.TransferPhase
 fun DeviceCard(
     device: DeviceProfile,
     isBusy: Boolean,
+    showBusyIndicator: Boolean = isBusy,
     activeTransfer: ActiveTransferState?,
     onToggleExpanded: (Boolean) -> Unit,
     onCopy: () -> Unit,
@@ -141,14 +149,18 @@ fun DeviceCard(
                             contentDescription = stringResource(R.string.device_action_quick_text),
                         )
                     }
+                    val expandArrowRotation by animateFloatAsState(
+                        targetValue = if (device.unfolded) 180f else 0f,
+                        animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS),
+                        label = "deviceCardExpandArrow",
+                    )
                     IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
                         Icon(
-                            painter = painterResource(
-                                if (device.unfolded) R.drawable.ic_expand_less else R.drawable.ic_expand_more,
-                            ),
+                            painter = painterResource(R.drawable.ic_expand_more),
                             contentDescription = stringResource(
                                 if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
                             ),
+                            modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
                         )
                     }
                 }
@@ -216,17 +228,31 @@ fun DeviceCard(
                     transfer = activeTransfer,
                     onCancel = onCancelTransfer,
                 )
-            } else if (isBusy) {
+            } else if (showBusyIndicator) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             AnimatedVisibility(visible = device.unfolded) {
+                val copyLabel = stringResource(R.string.device_action_copy)
+                val pushLabel = stringResource(R.string.device_action_push)
+                val transferFileLabel = stringResource(R.string.device_action_transfer_file)
+                val actionLabelStyle = MaterialTheme.typography.bodyLarge
+                val textMeasurer = rememberTextMeasurer()
+                val density = LocalDensity.current
+                val alignedLabelWidth = remember(copyLabel, pushLabel, transferFileLabel, actionLabelStyle, density) {
+                    val maxWidthPx = listOf(copyLabel, pushLabel, transferFileLabel).maxOf { text ->
+                        textMeasurer.measure(text = text, style = actionLabelStyle, maxLines = 1).size.width
+                    }
+                    with(density) { maxWidthPx.toDp() }
+                }
+
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     if (device.actionCopy) {
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_copy,
-                            label = stringResource(R.string.device_action_copy),
+                            label = copyLabel,
+                            labelWidth = alignedLabelWidth,
                             enabled = clipboardActionsEnabled,
                             onClick = onCopy,
                         )
@@ -234,7 +260,8 @@ fun DeviceCard(
                     if (device.actionPasteText) {
                         DeviceActionRow(
                             iconRes = R.drawable.ic_content_paste,
-                            label = stringResource(R.string.device_action_push),
+                            label = pushLabel,
+                            labelWidth = alignedLabelWidth,
                             enabled = clipboardActionsEnabled,
                             onClick = onPush,
                         )
@@ -242,7 +269,8 @@ fun DeviceCard(
                     if (device.actionPasteFile) {
                         DeviceActionRow(
                             iconRes = R.drawable.ic_file_present,
-                            label = stringResource(R.string.device_action_transfer_file),
+                            label = transferFileLabel,
+                            labelWidth = alignedLabelWidth,
                             enabled = transferActionsEnabled,
                             onClick = onTransferFile,
                             onLongClick = {
@@ -305,8 +333,13 @@ private fun TransferProgressStrip(
 
         val fraction = transfer.progressFraction
         if (fraction != null) {
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction.coerceIn(0f, 1f),
+                animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+                label = "deviceCardTransferProgress",
+            )
             LinearProgressIndicator(
-                progress = { fraction },
+                progress = { animatedFraction },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(end = 8.dp),
@@ -367,6 +400,7 @@ private fun TransferProgressStrip(
 private fun DeviceActionRow(
     @DrawableRes iconRes: Int,
     label: String,
+    labelWidth: Dp,
     enabled: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -398,11 +432,16 @@ private fun DeviceActionRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             color = if (enabled) {
                 MaterialTheme.colorScheme.onSurface
             } else {
                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
             },
+            modifier = Modifier.width(labelWidth),
         )
     }
 }
+
+private const val EXPAND_CHEVRON_ANIM_MS: Int = 200

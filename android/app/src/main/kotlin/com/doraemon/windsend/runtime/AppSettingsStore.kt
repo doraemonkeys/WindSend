@@ -119,8 +119,17 @@ class AppSettingsStore(
     }
 
     fun updateColorSeed(seed: AppColorSeed) {
-        store.mutate(SettingField.COLOR_SEED) { it.copy(colorSeed = seed) }
-        persistSettingAsync(KEY_COLOR_SEED, seed.name)
+        // Choosing an explicit palette seed turns off Material You dynamic color immediately
+        // so the user always sees their selection take effect right away.
+        store.mutate(SettingField.COLOR_SEED, SettingField.USE_DYNAMIC_COLOR) {
+            it.copy(colorSeed = seed, useDynamicColor = false)
+        }
+        backgroundScope.launch {
+            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_COLOR_SEED, seed.name)
+                putString(KEY_DYNAMIC_COLOR, false.toString())
+            }
+        }
     }
 
     fun updateUseDynamicColor(enabled: Boolean) {

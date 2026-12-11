@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +61,8 @@ import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.settings.SwitchSettingRow
+import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -215,22 +216,18 @@ fun DeviceSettingsScreen(
                     trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                 )
                 HorizontalDivider()
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_radar), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.pairing_auto_select_ip)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.autoSelect,
-                            enabled = !device.isRelayOnly,
-                            onCheckedChange = { checked -> persist(device.copy(autoSelect = checked)) },
-                        )
-                    },
+                    checked = device.autoSelect,
+                    enabled = !device.isRelayOnly,
+                    onCheckedChange = { checked -> persist(device.copy(autoSelect = checked)) },
                 )
             }
 
             SectionHeader(stringResource(R.string.device_settings_section_relay))
             Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
                     headlineContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -252,36 +249,29 @@ fun DeviceSettingsScreen(
                         }
                     },
                     supportingContent = { Text(stringResource(R.string.device_settings_relay_enable_subtitle)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.enableRelay,
-                            onCheckedChange = { enabled ->
-                                persist(
-                                    device.copy(
-                                        enableRelay = enabled,
-                                        onlyUseRelay = if (enabled) device.onlyUseRelay else false,
-                                    ),
-                                )
-                            },
+                    checked = device.enableRelay,
+                    onCheckedChange = { enabled ->
+                        persist(
+                            device.copy(
+                                enableRelay = enabled,
+                                onlyUseRelay = if (enabled) device.onlyUseRelay else false,
+                            ),
                         )
                     },
                 )
                 HorizontalDivider()
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_settings_relay_force)) },
                     supportingContent = { Text(stringResource(R.string.device_settings_relay_force_subtitle)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.onlyUseRelay,
-                            enabled = device.enableRelay,
-                            onCheckedChange = { forced -> persist(device.copy(onlyUseRelay = forced)) },
-                        )
-                    },
+                    checked = device.onlyUseRelay,
+                    enabled = device.enableRelay,
+                    onCheckedChange = { forced -> persist(device.copy(onlyUseRelay = forced)) },
                 )
                 HorizontalDivider()
                 ListItem(
                     modifier = Modifier.clickable(enabled = device.enableRelay) { showRelayConfigDialog = true },
+                    colors = listItemColorsForEnabled(device.enableRelay),
                     leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_settings_relay_server)) },
                     supportingContent = {
@@ -296,64 +286,66 @@ fun DeviceSettingsScreen(
                     trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                 )
                 HorizontalDivider()
+                val canPushRelay = pushStatus != PushRelayStatus.PUSHING &&
+                    (!device.enableRelay || device.relayEndpointOrNull != null)
                 ListItem(
+                    modifier = Modifier.clickable(enabled = canPushRelay) {
+                        pushStatus = PushRelayStatus.PUSHING
+                        pushMessage = null
+                        scope.launch {
+                            runCatching { onPushRelayConfig(device) }
+                                .onSuccess {
+                                    pushStatus = PushRelayStatus.SUCCESS
+                                    pushMessage = resources.getString(
+                                        R.string.device_settings_relay_push_success,
+                                    )
+                                }
+                                .onFailure { err ->
+                                    pushStatus = PushRelayStatus.FAILED
+                                    pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
+                                }
+                        }
+                    },
+                    colors = listItemColorsForEnabled(canPushRelay),
                     leadingContent = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_settings_relay_push)) },
                     supportingContent = {
+                        val supportingColor = when {
+                            !canPushRelay && pushStatus == PushRelayStatus.IDLE ->
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+
+                            pushStatus == PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
+                            pushStatus == PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                         Text(
                             text = pushMessage ?: stringResource(R.string.device_settings_relay_push_subtitle),
-                            color = when (pushStatus) {
-                                PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
-                                PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = supportingColor,
                         )
                     },
                     trailingContent = {
-                        IconButton(
-                            enabled = pushStatus != PushRelayStatus.PUSHING &&
-                                (!device.enableRelay || device.relayEndpointOrNull != null),
-                            onClick = {
-                                pushStatus = PushRelayStatus.PUSHING
-                                pushMessage = null
-                                scope.launch {
-                                    runCatching { onPushRelayConfig(device) }
-                                        .onSuccess {
-                                            pushStatus = PushRelayStatus.SUCCESS
-                                            pushMessage = resources.getString(
-                                                R.string.device_settings_relay_push_success,
-                                            )
-                                        }
-                                        .onFailure { err ->
-                                            pushStatus = PushRelayStatus.FAILED
-                                            pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
-                                        }
-                                }
-                            },
-                        ) {
-                            when (pushStatus) {
-                                PushRelayStatus.PUSHING -> CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
+                        when (pushStatus) {
+                            PushRelayStatus.PUSHING -> CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
 
-                                PushRelayStatus.SUCCESS -> Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
+                            PushRelayStatus.SUCCESS -> Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
 
-                                PushRelayStatus.FAILED -> Icon(
-                                    imageVector = Icons.Outlined.Warning,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                            PushRelayStatus.FAILED -> Icon(
+                                imageVector = Icons.Outlined.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
 
-                                PushRelayStatus.IDLE -> Icon(
-                                    painter = painterResource(R.drawable.ic_send),
-                                    contentDescription = stringResource(R.string.device_settings_relay_push),
-                                )
-                            }
+                            PushRelayStatus.IDLE -> Icon(
+                                painter = painterResource(R.drawable.ic_send),
+                                contentDescription = stringResource(R.string.device_settings_relay_push),
+                            )
                         }
                     },
                 )
@@ -376,37 +368,25 @@ fun DeviceSettingsScreen(
 
             SectionHeader(stringResource(R.string.device_settings_section_actions))
             Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_copy)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.actionCopy,
-                            onCheckedChange = { enabled -> persist(device.copy(actionCopy = enabled)) },
-                        )
-                    },
+                    checked = device.actionCopy,
+                    onCheckedChange = { enabled -> persist(device.copy(actionCopy = enabled)) },
                 )
                 HorizontalDivider()
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_push)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.actionPasteText,
-                            onCheckedChange = { enabled -> persist(device.copy(actionPasteText = enabled)) },
-                        )
-                    },
+                    checked = device.actionPasteText,
+                    onCheckedChange = { enabled -> persist(device.copy(actionPasteText = enabled)) },
                 )
                 HorizontalDivider()
-                ListItem(
+                SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_file_present), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_transfer_file)) },
-                    trailingContent = {
-                        Switch(
-                            checked = device.actionPasteFile,
-                            onCheckedChange = { enabled -> persist(device.copy(actionPasteFile = enabled)) },
-                        )
-                    },
+                    checked = device.actionPasteFile,
+                    onCheckedChange = { enabled -> persist(device.copy(actionPasteFile = enabled)) },
                 )
             }
         }

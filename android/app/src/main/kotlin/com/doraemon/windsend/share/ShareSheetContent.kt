@@ -1,10 +1,26 @@
 package com.doraemon.windsend.share
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,13 +45,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -49,6 +72,7 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.TransferPhase
+import kotlinx.coroutines.launch
 
 sealed interface ShareFailure {
     data class Transfer(val outcome: TransferOutcome.Failed) : ShareFailure
@@ -71,6 +95,15 @@ sealed interface ShareSheetState {
     ) : ShareSheetState
 }
 
+internal fun shouldDismissSheetDrag(
+    offsetPx: Float,
+    velocityPxPerSec: Float,
+    dismissDistancePx: Float,
+    dismissVelocityPxPerSec: Float,
+): Boolean {
+    return offsetPx >= dismissDistancePx || velocityPxPerSec >= dismissVelocityPxPerSec
+}
+
 /**
  * Translucent bottom-sheet UI for system Share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
  *
@@ -79,6 +112,7 @@ sealed interface ShareSheetState {
  */
 @Composable
 fun ShareSheetContent(
+    visible: Boolean = true,
     state: ShareSheetState,
     payload: SharedPayload,
     activeTransfer: ActiveTransferState?,
@@ -90,7 +124,25 @@ fun ShareSheetContent(
     onOpenMainApp: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val dismissOnScrim = state !is ShareSheetState.Sending
+    val canSwipeOrTapDismiss = state !is ShareSheetState.Sending
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissDistancePx = with(density) { SHEET_DISMISS_DISTANCE_DP.toPx() }
+    val dismissVelocityPx = with(density) { SHEET_DISMISS_VELOCITY_DP_PER_SEC.toPx() }
+    val dragOffsetY = remember { Animatable(0f) }
+
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    LaunchedEffect(canSwipeOrTapDismiss) {
+        if (!canSwipeOrTapDismiss && dragOffsetY.value != 0f) {
+            dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
+
+    val dragState = rememberDraggableState { delta ->
+        val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
+        scope.launch { dragOffsetY.snapTo(next) }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Scrim tap outside the sheet dismisses when not actively transferring.
@@ -98,94 +150,131 @@ fun ShareSheetContent(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
-                    enabled = dismissOnScrim,
+                    enabled = canSwipeOrTapDismiss && visible,
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
                     onClick = onDismiss,
                 ),
         )
 
-        Surface(
+        AnimatedVisibility(
+            visible = visible && entered,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = SHARE_SHEET_ENTER_MS, easing = FastOutSlowInEasing),
+                initialOffsetY = { it },
+            ) + fadeIn(animationSpec = tween(durationMillis = SHARE_SHEET_FADE_IN_MS)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = SHARE_SHEET_EXIT_MS, easing = FastOutSlowInEasing),
+                targetOffsetY = { it },
+            ) + fadeOut(animationSpec = tween(durationMillis = SHARE_SHEET_EXIT_MS)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            tonalElevation = 6.dp,
-            shadowElevation = 12.dp,
-            color = MaterialTheme.colorScheme.surface,
+                .fillMaxWidth()
+                .graphicsLayer { translationY = dragOffsetY.value },
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        enabled = canSwipeOrTapDismiss && visible,
+                        onDragStopped = { velocity ->
+                            if (shouldDismissSheetDrag(
+                                    offsetPx = dragOffsetY.value,
+                                    velocityPxPerSec = velocity,
+                                    dismissDistancePx = dismissDistancePx,
+                                    dismissVelocityPxPerSec = dismissVelocityPx,
+                                )
+                            ) {
+                                onDismiss()
+                            } else {
+                                scope.launch {
+                                    dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                        },
+                    ),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                tonalElevation = 6.dp,
+                shadowElevation = 12.dp,
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                // Drag handle
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 6.dp),
-                    contentAlignment = Alignment.Center,
+                        .navigationBarsPadding()
+                        .padding(bottom = 16.dp),
                 ) {
-                    Surface(
-                        modifier = Modifier.size(width = 36.dp, height = 4.dp),
-                        shape = RoundedCornerShape(2.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    ) {}
-                }
-
-                when (state) {
-                    ShareSheetState.LoadingDevices -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 28.dp),
-                        ) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
+                    // Functional drag handle (dimmed while Sending prevents accidental cancellation).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(width = 36.dp, height = 4.dp),
+                            shape = RoundedCornerShape(2.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                alpha = if (canSwipeOrTapDismiss) 0.40f else 0.16f,
+                            ),
+                        ) {}
                     }
 
-                    ShareSheetState.NoDevices -> NoDevicesSection(
-                        onOpenMainApp = onOpenMainApp,
-                        onDismiss = onDismiss,
-                    )
-
-                    is ShareSheetState.SelectDevice -> SelectDeviceSection(
-                        devices = state.devices,
-                        payload = payload,
-                        onSelectDevice = onSelectDevice,
-                        onDismiss = onDismiss,
-                    )
-
-                    is ShareSheetState.Sending -> SendingSection(
-                        device = state.device,
-                        payload = payload,
-                        activeTransfer = activeTransfer,
-                        onContinueInBackground = onContinueInBackground,
-                        onCancel = onCancelTransfer,
-                    )
-
-                    is ShareSheetState.Failed -> {
-                        val resources = LocalResources.current
-                        val localizedMessage = when (val failure = state.failure) {
-                            is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(
-                                resources = resources,
-                                outcome = failure.outcome,
-                            )
-
-                            is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(
-                                resources = resources,
-                                err = failure.throwable,
-                            )
+                    when (state) {
+                        ShareSheetState.LoadingDevices -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                            ) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
                         }
-                        FailedSection(
-                            device = state.device,
-                            errorMessage = localizedMessage,
-                            canSwitchDevice = state.allDevices.size > 1,
-                            onRetry = { onRetry(state.device) },
-                            onSwitchDevice = { onSwitchDevice(state.allDevices) },
+
+                        ShareSheetState.NoDevices -> NoDevicesSection(
+                            onOpenMainApp = onOpenMainApp,
                             onDismiss = onDismiss,
                         )
+
+                        is ShareSheetState.SelectDevice -> SelectDeviceSection(
+                            devices = state.devices,
+                            payload = payload,
+                            onSelectDevice = onSelectDevice,
+                            onDismiss = onDismiss,
+                        )
+
+                        is ShareSheetState.Sending -> SendingSection(
+                            device = state.device,
+                            payload = payload,
+                            activeTransfer = activeTransfer,
+                            onContinueInBackground = onContinueInBackground,
+                            onCancel = onCancelTransfer,
+                        )
+
+                        is ShareSheetState.Failed -> {
+                            val resources = LocalResources.current
+                            val localizedMessage = when (val failure = state.failure) {
+                                is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(
+                                    resources = resources,
+                                    outcome = failure.outcome,
+                                )
+
+                                is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(
+                                    resources = resources,
+                                    err = failure.throwable,
+                                )
+                            }
+                            FailedSection(
+                                device = state.device,
+                                errorMessage = localizedMessage,
+                                canSwitchDevice = state.allDevices.size > 1,
+                                onRetry = { onRetry(state.device) },
+                                onSwitchDevice = { onSwitchDevice(state.allDevices) },
+                                onDismiss = onDismiss,
+                            )
+                        }
                     }
                 }
             }
@@ -240,45 +329,67 @@ private fun SelectDeviceSection(
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 360.dp)
-            .padding(vertical = 6.dp),
+            .heightIn(max = 360.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(items = devices, key = { it.id }) { device ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectDevice(device) }
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                onClick = { onSelectDevice(device) },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    painter = painterResource(
-                        if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                    ),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = device.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+                        ),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
-                    val subtitle = if (device.isRelayOnly) {
-                        stringResource(R.string.device_subtitle_relay_only, device.displayAuthority)
-                    } else {
-                        device.displayAuthority
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = device.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = when {
+                            device.isRelayOnly -> stringResource(
+                                R.string.device_subtitle_relay_only,
+                                device.displayAuthority,
+                            )
+
+                            device.canUseRelay -> stringResource(
+                                R.string.device_subtitle_with_relay,
+                                device.displayAuthority,
+                            )
+
+                            else -> device.displayAuthority
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -304,7 +415,9 @@ private fun SendingSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_computer),
+                painter = painterResource(
+                    if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+                ),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )
@@ -343,8 +456,13 @@ private fun SendingSection(
 
         val fraction = activeTransfer?.progressFraction
         if (fraction != null) {
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction.coerceIn(0f, 1f),
+                animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+                label = "shareTransferProgress",
+            )
             LinearProgressIndicator(
-                progress = { fraction },
+                progress = { animatedFraction },
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
@@ -518,3 +636,8 @@ private fun PayloadSubtitle(payload: SharedPayload) {
 }
 
 private const val MAX_TEXT_PREVIEW: Int = 48
+private const val SHARE_SHEET_ENTER_MS: Int = 180
+private const val SHARE_SHEET_FADE_IN_MS: Int = 140
+internal const val SHARE_SHEET_EXIT_MS: Int = 150
+private val SHEET_DISMISS_DISTANCE_DP = 96.dp
+private val SHEET_DISMISS_VELOCITY_DP_PER_SEC = 560.dp

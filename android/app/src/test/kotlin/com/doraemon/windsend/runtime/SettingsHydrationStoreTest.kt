@@ -81,4 +81,29 @@ class SettingsHydrationStoreTest {
         )
         assertNull(AppUiSettings(pullSyncPolicy = PullSyncPolicy.DISABLED).resolvePullSyncTarget(list))
     }
+
+    @Test
+    fun selectingManualColorSeedAtomicallyDisablesDynamicColorAcrossHydration() {
+        val store = SettingsHydrationStore(
+            initial = AppUiSettings(
+                colorSeed = AppColorSeed.BASELINE,
+                useDynamicColor = true,
+            ),
+        )
+
+        store.mutate(SettingField.COLOR_SEED, SettingField.USE_DYNAMIC_COLOR) {
+            it.copy(colorSeed = AppColorSeed.SKY_BLUE, useDynamicColor = false)
+        }
+
+        val merged = store.applyHydrated(
+            themePreference = null,
+            colorSeed = AppColorSeed.RED,
+            useDynamicColor = true,
+            diagnosticMinLevel = null,
+            localDeviceName = null,
+        )
+
+        assertEquals(AppColorSeed.SKY_BLUE, merged.colorSeed)
+        assertEquals(false, merged.useDynamicColor)
+    }
 }

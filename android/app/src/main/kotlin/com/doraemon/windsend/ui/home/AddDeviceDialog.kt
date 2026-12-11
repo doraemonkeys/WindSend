@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,9 +37,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -102,9 +107,16 @@ fun AddDeviceDialog(
     var autoSelect by remember { mutableStateOf(true) }
     var obscureSecret by remember { mutableStateOf(true) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val directHostFocusRequester = remember { FocusRequester() }
 
     DisposableEffect(Unit) {
         onDispose { activeJob?.cancel() }
+    }
+
+    LaunchedEffect(mode) {
+        if (mode == PairingMode.DIRECT) {
+            runCatching { directHostFocusRequester.requestFocus() }
+        }
     }
 
     val isPairing = attempt is PairingAttempt.Running
@@ -219,8 +231,13 @@ fun AddDeviceDialog(
                     selected = mode,
                     enabled = !isPairing,
                     onSelect = { next ->
-                        mode = next
-                        validationError = null
+                        if (next != mode) {
+                            mode = next
+                            attempt = PairingAttempt.Idle
+                            // Match Flutter semantics: auto-discover defaults on only for LAN Auto mode.
+                            autoSelect = (next == PairingMode.AUTO)
+                            validationError = null
+                        }
                     },
                 )
 
@@ -247,20 +264,26 @@ fun AddDeviceDialog(
                             onValueChange = {
                                 host = it
                                 validationError = null
-                                if (attempt is PairingAttempt.Ready) attempt = PairingAttempt.Idle
+                                if (attempt !is PairingAttempt.Idle && !isPairing) {
+                                    attempt = PairingAttempt.Idle
+                                }
                             },
                             enabled = !isPairing,
                             singleLine = true,
                             label = { Text(stringResource(R.string.pairing_field_host)) },
                             placeholder = { Text(stringResource(R.string.pairing_field_host_hint)) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(directHostFocusRequester),
                         )
                         OutlinedTextField(
                             value = portText,
                             onValueChange = { next ->
                                 portText = next.filter(Char::isDigit)
                                 validationError = null
-                                if (attempt is PairingAttempt.Ready) attempt = PairingAttempt.Idle
+                                if (attempt !is PairingAttempt.Idle && !isPairing) {
+                                    attempt = PairingAttempt.Idle
+                                }
                             },
                             enabled = !isPairing,
                             singleLine = true,
@@ -365,7 +388,18 @@ fun AddDeviceDialog(
                     if (readyOutcome != null) {
                         if (matchingExistingDevice != null) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(
+                                        value = updateExistingOnMatch,
+                                        enabled = !isPairing,
+                                        role = Role.Switch,
+                                        onValueChange = { checked ->
+                                            updateExistingOnMatch = checked
+                                            validationError = null
+                                        },
+                                    )
+                                    .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -386,10 +420,7 @@ fun AddDeviceDialog(
                                 Switch(
                                     checked = updateExistingOnMatch,
                                     enabled = !isPairing,
-                                    onCheckedChange = { checked ->
-                                        updateExistingOnMatch = checked
-                                        validationError = null
-                                    },
+                                    onCheckedChange = null,
                                 )
                             }
                         }

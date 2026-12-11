@@ -72,9 +72,9 @@ class SettingsHydrationStore(initial: AppUiSettings) {
     private val _settings = MutableStateFlow(initial)
     val settings: StateFlow<AppUiSettings> = _settings.asStateFlow()
 
-    fun mutate(field: SettingField, transform: (AppUiSettings) -> AppUiSettings): AppUiSettings {
+    fun mutate(vararg fields: SettingField, transform: (AppUiSettings) -> AppUiSettings): AppUiSettings {
         synchronized(lock) {
-            dirtyFields.add(field)
+            dirtyFields.addAll(fields)
             val next = transform(_settings.value)
             _settings.value = next
             return next

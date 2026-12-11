@@ -32,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -90,6 +91,30 @@ internal fun computeDragSwapTargetIndex(
     return null
 }
 
+/**
+ * Preserves an in-progress user drag order when [latestDevices] emits property updates (such as
+ * background LAN IP healing), while dropping removed IDs and appending newly added ones.
+ */
+internal fun reconcileOrderedDeviceIds(
+    currentOrder: List<String>,
+    latestDevices: List<DeviceProfile>,
+): List<String> {
+    val latestIds = latestDevices.mapTo(LinkedHashSet(latestDevices.size)) { it.id }
+    val reconciled = ArrayList<String>(latestDevices.size)
+    val seen = HashSet<String>(latestDevices.size)
+    for (id in currentOrder) {
+        if (id in latestIds && seen.add(id)) {
+            reconciled.add(id)
+        }
+    }
+    for (device in latestDevices) {
+        if (seen.add(device.id)) {
+            reconciled.add(device.id)
+        }
+    }
+    return reconciled
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeviceSortScreen(
@@ -97,7 +122,16 @@ fun DeviceSortScreen(
     onBack: () -> Unit,
     onConfirmOrder: (List<String>) -> Unit,
 ) {
-    val ordered = remember(devices) { mutableStateListOf<DeviceProfile>().apply { addAll(devices) } }
+    val orderedIds = remember { mutableStateListOf<String>().apply { addAll(devices.map { it.id }) } }
+    LaunchedEffect(devices) {
+        val reconciled = reconcileOrderedDeviceIds(orderedIds, devices)
+        if (reconciled != orderedIds) {
+            orderedIds.clear()
+            orderedIds.addAll(reconciled)
+        }
+    }
+    val devicesById = remember(devices) { devices.associateBy { it.id } }
+    val ordered = orderedIds.mapNotNull { devicesById[it] }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -120,7 +154,7 @@ fun DeviceSortScreen(
         val activeId = draggingDeviceId ?: return
         dragOffsetY += deltaY
 
-        val currentIndex = ordered.indexOfFirst { it.id == activeId }
+        val currentIndex = orderedIds.indexOf(activeId)
         if (currentIndex < 0) return
 
         val layoutInfo = listState.layoutInfo
@@ -130,13 +164,13 @@ fun DeviceSortScreen(
             currentIndex = currentIndex,
             dragOffsetYPx = dragOffsetY,
             visibleSlots = visibleSlots,
-            itemCount = ordered.size,
+            itemCount = orderedIds.size,
         )
         if (targetIndex != null) {
             val currentSlot = visibleSlots.firstOrNull { it.index == currentIndex }
             val targetSlot = visibleSlots.firstOrNull { it.index == targetIndex }
-            val moved = ordered.removeAt(currentIndex)
-            ordered.add(targetIndex, moved)
+            val moved = orderedIds.removeAt(currentIndex)
+            orderedIds.add(targetIndex, moved)
             if (currentSlot != null && targetSlot != null) {
                 // Compensate for the layout slot shift so the dragged card stays glued to the finger.
                 dragOffsetY -= (targetSlot.offsetPx - currentSlot.offsetPx).toFloat()
@@ -145,7 +179,7 @@ fun DeviceSortScreen(
         }
 
         // Gently auto-scroll when dragging near the top or bottom edge of long device lists.
-        val activeSlot = visibleItems.firstOrNull { it.index == ordered.indexOfFirst { d -> d.id == activeId } }
+        val activeSlot = visibleItems.firstOrNull { it.index == orderedIds.indexOf(activeId) }
         if (activeSlot != null) {
             val draggedTop = activeSlot.offset + dragOffsetY
             val draggedBottom = draggedTop + activeSlot.size
@@ -175,7 +209,7 @@ fun DeviceSortScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            onConfirmOrder(ordered.map { it.id })
+                            onConfirmOrder(orderedIds.toList())
                             onBack()
                         },
                     ) {
@@ -277,8 +311,8 @@ fun DeviceSortScreen(
                             IconButton(
                                 enabled = index > 0 && draggingDeviceId == null,
                                 onClick = {
-                                    val moved = ordered.removeAt(index)
-                                    ordered.add(index - 1, moved)
+                                    val moved = orderedIds.removeAt(index)
+                                    orderedIds.add(index - 1, moved)
                                 },
                             ) {
                                 Icon(
@@ -287,10 +321,10 @@ fun DeviceSortScreen(
                                 )
                             }
                             IconButton(
-                                enabled = index < ordered.lastIndex && draggingDeviceId == null,
+                                enabled = index < orderedIds.lastIndex && draggingDeviceId == null,
                                 onClick = {
-                                    val moved = ordered.removeAt(index)
-                                    ordered.add(index + 1, moved)
+                                    val moved = orderedIds.removeAt(index)
+                                    orderedIds.add(index + 1, moved)
                                 },
                             ) {
                                 Icon(

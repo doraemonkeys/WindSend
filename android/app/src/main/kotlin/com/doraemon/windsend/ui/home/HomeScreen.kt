@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.home
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
@@ -25,6 +27,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,12 +82,12 @@ fun HomeScreen(
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
     activeTransfers: Map<String, ActiveTransferState>,
-    feedbackHost: @Composable () -> Unit,
     onPostFeedback: (ActionFeedback) -> Unit,
     nextDiagnosticOpId: () -> String,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
+    onEnableDynamicColor: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDeviceSort: () -> Unit,
     onOpenDeviceSettings: (String) -> Unit,
@@ -118,7 +121,7 @@ fun HomeScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var deletingDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var busyDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var isRefreshing by remember { mutableStateOf(false) }
+    var pullRefreshingDeviceId by remember { mutableStateOf<String?>(null) }
     // Save across Activity state save/restore while the system document picker is in foreground.
     var pendingTransferDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -170,7 +173,7 @@ fun HomeScreen(
     fun triggerSync(device: DeviceProfile, fromPullRefresh: Boolean) {
         if (device.id in busyDeviceIds) return
         busyDeviceIds = busyDeviceIds + device.id
-        if (fromPullRefresh) isRefreshing = true
+        if (fromPullRefresh) pullRefreshingDeviceId = device.id
         val opId = nextDiagnosticOpId()
         scope.launch(DiagnosticOperationContext(opId)) {
             val feedback = try {
@@ -188,14 +191,15 @@ fun HomeScreen(
                 HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId)
             } finally {
                 busyDeviceIds = busyDeviceIds - device.id
-                isRefreshing = false
+                if (pullRefreshingDeviceId == device.id) {
+                    pullRefreshingDeviceId = null
+                }
             }
             onPostFeedback(feedback)
         }
     }
 
     Scaffold(
-        snackbarHost = feedbackHost,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
@@ -220,7 +224,37 @@ fun HomeScreen(
                             expanded = showColorMenu,
                             onDismissRequest = { showColorMenu = false },
                         ) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.color_seed_dynamic)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_palette),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    },
+                                    trailingIcon = if (settings.useDynamicColor) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    enabled = !settings.useDynamicColor,
+                                    onClick = {
+                                        showColorMenu = false
+                                        onEnableDynamicColor()
+                                    },
+                                )
+                                HorizontalDivider()
+                            }
                             AppColorSeed.entries.forEach { seed ->
+                                val isActiveSeed = !settings.useDynamicColor && seed == settings.colorSeed
                                 DropdownMenuItem(
                                     text = { Text(stringResource(seed.labelRes)) },
                                     leadingIcon = {
@@ -230,7 +264,18 @@ fun HomeScreen(
                                             tint = seed.seedColor,
                                         )
                                     },
-                                    enabled = seed != settings.colorSeed,
+                                    trailingIcon = if (isActiveSeed) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    enabled = !isActiveSeed,
                                     onClick = {
                                         showColorMenu = false
                                         onSelectColorSeed(seed)
@@ -313,6 +358,8 @@ fun HomeScreen(
                             DeviceCard(
                                 device = device,
                                 isBusy = device.id in busyDeviceIds,
+                                showBusyIndicator = device.id in busyDeviceIds &&
+                                    device.id != pullRefreshingDeviceId,
                                 activeTransfer = activeTransfers[device.id],
                                 onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
                                 onCopy = {
@@ -360,7 +407,7 @@ fun HomeScreen(
                 }
                 if (pullSyncTarget != null) {
                     PullToRefreshBox(
-                        isRefreshing = isRefreshing,
+                        isRefreshing = pullRefreshingDeviceId != null,
                         onRefresh = { triggerSync(pullSyncTarget, fromPullRefresh = true) },
                         modifier = Modifier.fillMaxSize().padding(innerPadding),
                     ) {

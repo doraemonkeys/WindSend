@@ -60,6 +60,7 @@
     <string name="feedback_action_diagnostics">查看诊断</string>
     <string name="feedback_share_chooser">分享收到的内容</string>
     <string name="feedback_open_failed">未找到可打开此文件的应用</string>
+    <string name="feedback_share_failed">未找到可分享此内容的应用</string>
     <string name="transfer_preparing">正在准备文件…</string>
     <string name="transfer_preparing_download">正在准备下载…</string>
     <string name="transfer_cancel">取消传输</string>
@@ -147,6 +148,7 @@
     <string name="cert_detail_pem_title">证书 PEM</string>
     <string name="cert_detail_parse">解析</string>
     <string name="cert_detail_parse_error">证书解析失败</string>
+    <string name="cert_detail_empty_error">证书 PEM 不能为空</string>
     <string name="cert_detail_info_title">证书详情</string>
     <string name="cert_detail_validity">有效期</string>
     <string name="cert_detail_status_valid">有效</string>
@@ -291,13 +293,23 @@
     <string name="err_unknown">发生未知错误，可点击查看诊断了解详情</string>
 
     <!-- Color Seeds -->
+    <string name="color_seed_dynamic">动态取色</string>
     <string name="color_seed_baseline">默认紫</string>
     <string name="color_seed_mint_green">薄荷绿</string>
     <string name="color_seed_sky_blue">天蓝色</string>
     <string name="color_seed_soft_pink">柔粉色</string>
     <string name="color_seed_light_lavender">淡薰衣草</string>
     <string name="color_seed_indigo">靛蓝色</string>
+    <string name="color_seed_blue">蓝色</string>
     <string name="color_seed_teal">青绿色</string>
+    <string name="color_seed_green">翠绿色</string>
+    <string name="color_seed_yellow">明黄色</string>
+    <string name="color_seed_amber">琥珀色</string>
+    <string name="color_seed_lime">青柠色</string>
     <string name="color_seed_orange">活力橙</string>
+    <string name="color_seed_deep_orange">深橙色</string>
+    <string name="color_seed_pink">粉红色</string>
+    <string name="color_seed_purple">紫色</string>
+    <string name="color_seed_deep_purple">深紫色</string>
     <string name="color_seed_red">绯红色</string>
 </resources>
