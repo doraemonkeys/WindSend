@@ -1,0 +1,252 @@
+package com.doraemon.windsend.ui.home
+
+import android.content.res.Resources
+import androidx.core.net.toUri
+import com.doraemon.windsend.R
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.runtime.CopyActionResult
+import com.doraemon.windsend.runtime.PushActionResult
+import com.doraemon.windsend.runtime.SyncActionResult
+import com.doraemon.windsend.transfer.CompletedTransfer
+import com.doraemon.windsend.transfer.TransferDirection
+import com.doraemon.windsend.transfer.TransferFormatting
+import com.doraemon.windsend.transfer.TransferOutcome
+
+/**
+ * Maps domain outcomes into concise, actionable [ActionFeedback] models so [HomeScreen] stays
+ * focused on layout and interaction orchestration.
+ */
+internal object HomeFeedbackMapper {
+    private const val MAX_PREVIEW_CHARS: Int = 40
+
+    fun fromTransferOutcome(
+        resources: Resources,
+        outcome: TransferOutcome,
+        fileSaveTreeUri: String?,
+        imageSaveTreeUri: String?,
+    ): ActionFeedback {
+        return when (outcome) {
+            is TransferOutcome.Success -> when (val completed = outcome.completed) {
+                is CompletedTransfer.Uploaded -> {
+                    val res = completed.result
+                    val message = if (res.fileCount == 0 && res.emptyDirCount > 0) {
+                        resources.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                    } else {
+                        resources.getQuantityString(
+                            R.plurals.transfer_sent_files_summary,
+                            res.fileCount,
+                            res.fileCount,
+                            outcome.deviceName,
+                            TransferFormatting.formatBytes(res.totalBytes),
+                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        )
+                    }
+                    ActionFeedback(id = 0L, message = message)
+                }
+
+                is CompletedTransfer.Downloaded -> {
+                    val res = completed.result
+                    val savedItems = res.savedItems
+                    val allImages = savedItems.isNotEmpty() &&
+                        savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
+                    val openTarget = if (res.fileCount == 1 && savedItems.size == 1) {
+                        val item = savedItems.first()
+                        FeedbackOpenTarget.SingleFile(
+                            uri = item.locationUri.toUri(),
+                            mimeType = item.mimeType,
+                        )
+                    } else {
+                        FeedbackOpenTarget.SavedDirectory(
+                            customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
+                            isImagesBucket = allImages,
+                        )
+                    }
+                    val shareTarget = if (savedItems.isNotEmpty()) {
+                        val shareMime = when {
+                            savedItems.size == 1 -> savedItems.first().mimeType
+                            allImages -> "image/*"
+                            else -> "*/*"
+                        }
+                        FeedbackShareTarget.Files(
+                            uris = savedItems.map { it.locationUri.toUri() },
+                            mimeType = shareMime,
+                        )
+                    } else {
+                        null
+                    }
+                    val message = when {
+                        res.fileCount == 0 && res.directoryCount > 0 -> {
+                            resources.getString(R.string.transfer_received_dirs, outcome.deviceName)
+                        }
+
+                        completed.copiedSingleImageToClipboard && savedItems.size == 1 -> {
+                            resources.getString(
+                                R.string.transfer_received_single_image_copied,
+                                savedItems.first().displayName,
+                                TransferFormatting.formatBytes(res.totalBytes),
+                            )
+                        }
+
+                        else -> resources.getQuantityString(
+                            R.plurals.transfer_received_files_summary,
+                            res.fileCount,
+                            res.fileCount,
+                            outcome.deviceName,
+                            TransferFormatting.formatBytes(res.totalBytes),
+                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        )
+                    }
+                    ActionFeedback(
+                        id = 0L,
+                        message = message,
+                        openTarget = openTarget,
+                        shareTarget = shareTarget,
+                    )
+                }
+            }
+
+            is TransferOutcome.Cancelled -> {
+                val msgRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
+                    R.string.transfer_download_cancelled
+                } else {
+                    R.string.transfer_cancelled
+                }
+                ActionFeedback(id = 0L, message = resources.getString(msgRes, outcome.deviceName))
+            }
+
+            is TransferOutcome.Failed -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_action_failed, outcome.errorMessage),
+                isError = true,
+            )
+        }
+    }
+
+    fun fromCopyResult(resources: Resources, result: CopyActionResult): ActionFeedback? {
+        return when (result) {
+            is CopyActionResult.TextCopied -> if (result.text.isEmpty()) {
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(R.string.device_copy_empty_text),
+                )
+            } else {
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(
+                        R.string.device_copy_text_success,
+                        previewText(result.text),
+                    ),
+                    shareTarget = FeedbackShareTarget.Text(result.text),
+                )
+            }
+
+            is CopyActionResult.ImageSaved -> {
+                val msgRes = if (result.copiedToClipboard) {
+                    R.string.device_copy_image_saved
+                } else {
+                    R.string.device_copy_image_saved_only
+                }
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(msgRes, result.saved.displayName),
+                    openTarget = FeedbackOpenTarget.SingleFile(
+                        uri = result.saved.uri,
+                        mimeType = result.saved.mimeType,
+                    ),
+                    shareTarget = FeedbackShareTarget.Files(
+                        uris = listOf(result.saved.uri),
+                        mimeType = result.saved.mimeType,
+                    ),
+                )
+            }
+
+            // Inline DeviceCard progress strip immediately surfaces the active download.
+            is CopyActionResult.DownloadStarted -> null
+        }
+    }
+
+    fun fromPushResult(
+        resources: Resources,
+        device: DeviceProfile,
+        result: PushActionResult,
+    ): ActionFeedback? {
+        return when (result) {
+            PushActionResult.EmptyClipboard -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_push_empty_clipboard),
+                isError = true,
+            )
+
+            is PushActionResult.TextPushed -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_push_success, device.name),
+            )
+
+            // Inline DeviceCard progress strip surfaces clipboard image/file upload.
+            is PushActionResult.TransferStarted -> null
+        }
+    }
+
+    fun fromSyncResult(
+        resources: Resources,
+        device: DeviceProfile,
+        result: SyncActionResult,
+    ): ActionFeedback {
+        return when (result) {
+            is SyncActionResult.TextReceived -> if (result.receivedText.isEmpty()) {
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(R.string.device_sync_success_empty, device.name),
+                )
+            } else {
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(
+                        R.string.device_sync_success_with_text,
+                        device.name,
+                        previewText(result.receivedText),
+                    ),
+                    shareTarget = FeedbackShareTarget.Text(result.receivedText),
+                )
+            }
+
+            is SyncActionResult.ImageReceived -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(
+                    R.string.device_sync_image_saved,
+                    device.name,
+                    result.saved.displayName,
+                ),
+                openTarget = FeedbackOpenTarget.SingleFile(
+                    uri = result.saved.uri,
+                    mimeType = result.saved.mimeType,
+                ),
+                shareTarget = FeedbackShareTarget.Files(
+                    uris = listOf(result.saved.uri),
+                    mimeType = result.saved.mimeType,
+                ),
+            )
+        }
+    }
+
+    fun fromError(resources: Resources, err: Throwable): ActionFeedback {
+        return ActionFeedback(
+            id = 0L,
+            message = resources.getString(
+                R.string.device_action_failed,
+                err.message ?: err::class.java.simpleName,
+            ),
+            isError = true,
+        )
+    }
+
+    private fun previewText(text: String): String {
+        val singleLine = text.replace('\n', ' ').trim()
+        return if (singleLine.length > MAX_PREVIEW_CHARS) {
+            singleLine.substring(0, MAX_PREVIEW_CHARS) + "…"
+        } else {
+            singleLine
+        }
+    }
+}

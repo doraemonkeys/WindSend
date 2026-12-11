@@ -131,7 +131,7 @@ class FileDownloaderTlsIntegrationTest {
             val result = downloader.download(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 destinationFactory = tempDirDestinationFactory(tempDir, seekable = true),
                 maxConcurrency = 4,
                 onProgress = { progressEvents.add(it) },
@@ -174,7 +174,7 @@ class FileDownloaderTlsIntegrationTest {
             val result = downloader.download(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 destinationFactory = tempDirDestinationFactory(tempDir, seekable = false),
                 maxConcurrency = 4,
             )
@@ -215,7 +215,7 @@ class FileDownloaderTlsIntegrationTest {
             val result = downloader.download(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 destinationFactory = tempDirDestinationFactory(tempDir, seekable = true),
                 maxConcurrency = 1,
             )
@@ -253,7 +253,7 @@ class FileDownloaderTlsIntegrationTest {
                     downloader.download(
                         plan = plan,
                         deviceId = profile.id,
-                        connector = client.directSessionConnector(profile, "Pixel-9"),
+                        connector = client.sessionConnector(profile, "Pixel-9"),
                         destinationFactory = tempDirDestinationFactory(tempDir, seekable = true),
                         maxConcurrency = 2,
                         timeouts = ClientTimeouts(transferReadMs = 10_000),
@@ -281,7 +281,7 @@ class FileDownloaderTlsIntegrationTest {
                 downloader.download(
                     plan = plan,
                     deviceId = profile.id,
-                    connector = client.directSessionConnector(profile, "Pixel-9"),
+                    connector = client.sessionConnector(profile, "Pixel-9"),
                     destinationFactory = tempDirDestinationFactory(tempDir, seekable = true),
                     maxConcurrency = 2,
                 )

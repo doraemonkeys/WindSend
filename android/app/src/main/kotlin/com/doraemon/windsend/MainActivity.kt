@@ -10,24 +10,70 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.doOnPreDraw
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.ui.device.CertificateDetailScreen
+import com.doraemon.windsend.ui.device.DeviceSettingsScreen
+import com.doraemon.windsend.ui.device.DeviceSortScreen
+import com.doraemon.windsend.ui.device.TextComposerScreen
 import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
+import kotlinx.coroutines.launch
 
-private enum class AppDestination {
-    HOME,
-    SETTINGS,
-    DIAGNOSTICS,
+private sealed interface AppRoute {
+    data object Home : AppRoute
+    data object Settings : AppRoute
+    data object Diagnostics : AppRoute
+    data object DeviceSort : AppRoute
+    data class DeviceSettings(val deviceId: String) : AppRoute
+    data class CertificateDetail(val deviceId: String) : AppRoute
+    data class TextComposer(val deviceId: String) : AppRoute
+
+    fun parent(): AppRoute = when (this) {
+        Home -> Home
+        Settings, DeviceSort, is DeviceSettings, is TextComposer -> Home
+        Diagnostics -> Settings
+        is CertificateDetail -> DeviceSettings(deviceId)
+    }
+
+    companion object {
+        val Saver: Saver<AppRoute, List<String>> = Saver(
+            save = { route ->
+                when (route) {
+                    Home -> listOf("home")
+                    Settings -> listOf("settings")
+                    Diagnostics -> listOf("diagnostics")
+                    DeviceSort -> listOf("device_sort")
+                    is DeviceSettings -> listOf("device_settings", route.deviceId)
+                    is CertificateDetail -> listOf("cert_detail", route.deviceId)
+                    is TextComposer -> listOf("text_composer", route.deviceId)
+                }
+            },
+            restore = { saved ->
+                when (saved.firstOrNull()) {
+                    "settings" -> Settings
+                    "diagnostics" -> Diagnostics
+                    "device_sort" -> DeviceSort
+                    "device_settings" -> saved.getOrNull(1)?.let(::DeviceSettings) ?: Home
+                    "cert_detail" -> saved.getOrNull(1)?.let(::CertificateDetail) ?: Home
+                    "text_composer" -> saved.getOrNull(1)?.let(::TextComposer) ?: Home
+                    else -> Home
+                }
+            },
+        )
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +83,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val graph = (application as WindSendApplication).appGraph
+        val settingsStore = graph.settingsStore
+        val ops = graph.deviceOperations
         graph.diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.STARTUP,
@@ -54,8 +102,10 @@ class MainActivity : ComponentActivity() {
             val startupMetrics by graph.startupMetrics.collectAsState()
             val deviceStoreState by graph.deviceStoreState.collectAsState()
             val activeTransfers by graph.activeTransfers.collectAsState()
-            var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
+            val scope = rememberCoroutineScope()
+            var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
 
+            val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
             val systemDark = isSystemInDarkTheme()
             val effectiveDark = when (settings.themePreference) {
                 ThemePreference.FOLLOW_SYSTEM -> systemDark
@@ -68,44 +118,36 @@ class MainActivity : ComponentActivity() {
                 colorSeed = settings.colorSeed,
                 useDynamicColor = settings.useDynamicColor,
             ) {
-                BackHandler(enabled = destination != AppDestination.HOME) {
-                    destination = when (destination) {
-                        AppDestination.DIAGNOSTICS -> AppDestination.SETTINGS
-                        AppDestination.SETTINGS -> AppDestination.HOME
-                        AppDestination.HOME -> AppDestination.HOME
-                    }
+                BackHandler(enabled = route != AppRoute.Home) {
+                    route = route.parent()
                 }
 
-                when (destination) {
-                    AppDestination.HOME -> HomeScreen(
+                when (val current = route) {
+                    AppRoute.Home -> HomeScreen(
                         isDarkTheme = effectiveDark,
-                        selectedSeed = settings.colorSeed,
-                        fileSaveTreeUri = settings.fileSaveTreeUri,
-                        imageSaveTreeUri = settings.imageSaveTreeUri,
+                        settings = settings,
                         deviceStoreState = deviceStoreState,
                         activeTransfers = activeTransfers,
                         transferCompletions = graph.transferCompletions,
                         onToggleBrightness = {
-                            val next = if (effectiveDark) {
-                                ThemePreference.LIGHT
-                            } else {
-                                ThemePreference.DARK
-                            }
-                            graph.updateThemePreference(next)
+                            val next = if (effectiveDark) ThemePreference.LIGHT else ThemePreference.DARK
+                            settingsStore.updateThemePreference(next)
                         },
-                        onSelectColorSeed = graph::updateColorSeed,
-                        onOpenSettings = { destination = AppDestination.SETTINGS },
-                        onDiscoverDevice = graph::discoverDevice,
-                        onPairDeviceAt = graph::pairDeviceAt,
-                        onCreateFromMatch = graph::createProfileFromMatch,
-                        onSaveDevice = { profile -> graph.saveDevice(profile) },
-                        onDeleteDevice = graph::deleteDevice,
-                        onToggleDeviceExpanded = graph::toggleDeviceExpanded,
-                        onPingDevice = graph::pingDevice,
-                        onCopyFromDevice = graph::copyFromDevice,
-                        onPushClipboardToDevice = graph::pushClipboardToDevice,
-                        onSendTextToDevice = graph::sendTextToDevice,
-                        onSyncClipboardWithDevice = graph::syncClipboardWithDevice,
+                        onSelectColorSeed = settingsStore::updateColorSeed,
+                        onOpenSettings = { route = AppRoute.Settings },
+                        onOpenDeviceSort = { route = AppRoute.DeviceSort },
+                        onOpenDeviceSettings = { deviceId -> route = AppRoute.DeviceSettings(deviceId) },
+                        onOpenTextComposer = { deviceId -> route = AppRoute.TextComposer(deviceId) },
+                        onDiscoverDevice = ops::discoverDevice,
+                        onPairDeviceAt = ops::pairDeviceAt,
+                        onCreateFromMatch = ops::createProfileFromMatch,
+                        onSaveDevice = { profile -> ops.saveDevice(profile) },
+                        onDeleteDevice = ops::deleteDevice,
+                        onToggleDeviceExpanded = ops::toggleDeviceExpanded,
+                        onPingDevice = ops::pingDevice,
+                        onCopyFromDevice = ops::copyFromDevice,
+                        onPushClipboardToDevice = ops::pushClipboardToDevice,
+                        onSyncClipboardWithDevice = ops::syncClipboardWithDevice,
                         onUploadFilesToDevice = { deviceId, uris ->
                             graph.startFileUpload(deviceId = deviceId, uris = uris)
                         },
@@ -115,34 +157,66 @@ class MainActivity : ComponentActivity() {
                         onCancelDeviceTransfer = graph::cancelDeviceTransfer,
                     )
 
-                    AppDestination.SETTINGS -> SettingsScreen(
+                    AppRoute.Settings -> SettingsScreen(
                         settings = settings,
+                        devices = devices,
                         startupMetrics = startupMetrics,
                         recordedEventCount = graph.diagnostics.stats().totalRecorded,
-                        onBack = { destination = AppDestination.HOME },
-                        onLocalDeviceNameChanged = graph::updateLocalDeviceName,
-                        onFileSaveTreeChanged = graph::updateFileSaveTreeUri,
-                        onImageSaveTreeChanged = graph::updateImageSaveTreeUri,
+                        onBack = { route = AppRoute.Home },
+                        onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
+                        onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
+                        onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
+                        onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
                         onFollowSystemThemeChanged = { followSystem ->
-                            val next = if (followSystem) {
-                                ThemePreference.FOLLOW_SYSTEM
-                            } else if (effectiveDark) {
-                                ThemePreference.DARK
-                            } else {
-                                ThemePreference.LIGHT
+                            val next = when {
+                                followSystem -> ThemePreference.FOLLOW_SYSTEM
+                                effectiveDark -> ThemePreference.DARK
+                                else -> ThemePreference.LIGHT
                             }
-                            graph.updateThemePreference(next)
+                            settingsStore.updateThemePreference(next)
                         },
-                        onDynamicColorChanged = graph::updateUseDynamicColor,
-                        onDiagnosticLevelChanged = graph::updateDiagnosticMinLevel,
-                        onOpenDiagnostics = { destination = AppDestination.DIAGNOSTICS },
+                        onDynamicColorChanged = settingsStore::updateUseDynamicColor,
+                        onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
+                        onOpenDiagnostics = { route = AppRoute.Diagnostics },
                     )
 
-                    AppDestination.DIAGNOSTICS -> DiagnosticsScreen(
+                    AppRoute.Diagnostics -> DiagnosticsScreen(
                         recorder = graph.diagnostics,
                         startupMetrics = startupMetrics,
-                        onBack = { destination = AppDestination.SETTINGS },
+                        onBack = { route = AppRoute.Settings },
                         onExportBundle = { shareDiagnosticBundle(graph) },
+                    )
+
+                    AppRoute.DeviceSort -> DeviceSortScreen(
+                        devices = devices,
+                        onBack = { route = AppRoute.Home },
+                        onConfirmOrder = { orderedIds ->
+                            scope.launch { ops.reorderDevices(orderedIds) }
+                        },
+                    )
+
+                    is AppRoute.DeviceSettings -> DeviceSettingsScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        existingDevices = devices,
+                        onBack = { route = AppRoute.Home },
+                        onSaveDevice = { updated -> ops.saveDevice(updated) },
+                        onOpenCertificateDetail = { deviceId -> route = AppRoute.CertificateDetail(deviceId) },
+                        onTestRelay = ops::testRelayConnection,
+                        onPushRelayConfig = ops::pushRelayConfigToDevice,
+                    )
+
+                    is AppRoute.CertificateDetail -> CertificateDetailScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        onBack = { route = AppRoute.DeviceSettings(current.deviceId) },
+                        onSaveCertificate = { device, pem ->
+                            scope.launch { ops.saveDevice(device.copy(trustedCertificatePem = pem)) }
+                        },
+                    )
+
+                    is AppRoute.TextComposer -> TextComposerScreen(
+                        device = devices.firstOrNull { it.id == current.deviceId },
+                        onBack = { route = AppRoute.Home },
+                        onSendText = ops::sendTextToDevice,
                     )
                 }
             }

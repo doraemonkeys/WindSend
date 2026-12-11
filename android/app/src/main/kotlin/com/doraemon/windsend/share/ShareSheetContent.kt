@@ -77,6 +77,7 @@ fun ShareSheetContent(
     onSelectDevice: (DeviceProfile) -> Unit,
     onRetry: (DeviceProfile) -> Unit,
     onSwitchDevice: (List<DeviceProfile>) -> Unit,
+    onContinueInBackground: (() -> Unit)?,
     onCancelTransfer: () -> Unit,
     onOpenMainApp: () -> Unit,
     onDismiss: () -> Unit,
@@ -152,6 +153,7 @@ fun ShareSheetContent(
                         device = state.device,
                         payload = payload,
                         activeTransfer = activeTransfer,
+                        onContinueInBackground = onContinueInBackground,
                         onCancel = onCancelTransfer,
                     )
 
@@ -230,7 +232,9 @@ private fun SelectDeviceSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_computer),
+                    painter = painterResource(
+                        if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+                    ),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
@@ -242,8 +246,13 @@ private fun SelectDeviceSection(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val subtitle = if (device.isRelayOnly) {
+                        stringResource(R.string.device_subtitle_relay_only, device.displayAuthority)
+                    } else {
+                        device.displayAuthority
+                    }
                     Text(
-                        text = device.endpoint.authority,
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -260,6 +269,7 @@ private fun SendingSection(
     device: DeviceProfile,
     payload: SharedPayload,
     activeTransfer: ActiveTransferState?,
+    onContinueInBackground: (() -> Unit)?,
     onCancel: () -> Unit,
 ) {
     Column(
@@ -355,10 +365,15 @@ private fun SendingSection(
         Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
             OutlinedButton(onClick = onCancel) {
                 Text(stringResource(R.string.common_cancel))
+            }
+            if (onContinueInBackground != null) {
+                FilledTonalButton(onClick = onContinueInBackground) {
+                    Text(stringResource(R.string.share_continue_background))
+                }
             }
         }
     }

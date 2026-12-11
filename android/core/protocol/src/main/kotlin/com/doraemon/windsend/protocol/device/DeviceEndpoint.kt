@@ -34,5 +34,45 @@ data class DeviceEndpoint(
         fun parseOrNull(rawHost: String, port: Int = DEFAULT_PORT): DeviceEndpoint? {
             return runCatching { create(rawHost, port) }.getOrNull()
         }
+
+        /**
+         * Parses `host:port` or `[ipv6]:port` authority strings used by relay server configuration.
+         */
+        fun parseAuthorityOrNull(authority: String, defaultPort: Int? = null): DeviceEndpoint? {
+            val trimmed = authority.trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith('[')) {
+                val closeIdx = trimmed.indexOf(']')
+                if (closeIdx <= 1) return null
+                val host = trimmed.substring(1, closeIdx).trim()
+                val remainder = trimmed.substring(closeIdx + 1)
+                val port = when {
+                    remainder.isEmpty() -> defaultPort ?: return null
+                    remainder.startsWith(':') -> remainder.substring(1).toIntOrNull() ?: return null
+                    else -> return null
+                }
+                return parseOrNull(host, port)
+            }
+            val firstColon = trimmed.indexOf(':')
+            val lastColon = trimmed.lastIndexOf(':')
+            return when {
+                firstColon < 0 -> {
+                    val port = defaultPort ?: return null
+                    parseOrNull(trimmed, port)
+                }
+
+                firstColon == lastColon -> {
+                    val host = trimmed.substring(0, lastColon).trim()
+                    val port = trimmed.substring(lastColon + 1).trim().toIntOrNull() ?: return null
+                    parseOrNull(host, port)
+                }
+
+                else -> {
+                    // Bare IPv6 address without brackets; only valid if caller provided a defaultPort.
+                    val port = defaultPort ?: return null
+                    parseOrNull(trimmed, port)
+                }
+            }
+        }
     }
 }

@@ -19,6 +19,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.ui.theme.WindSendTheme
@@ -36,8 +37,9 @@ import kotlinx.coroutines.launch
  *   falsely reports zero paired devices.
  * - Single configured device -> sends immediately with zero extra taps.
  * - Multiple devices -> shows an instant Material 3 picker bottom sheet overlaying the calling app.
- * - Completion shows a crisp Toast and finishes directly back into the calling app; failure keeps
- *   the sheet open with Retry and Switch Device so users never lose selected files.
+ * - Fast transfers complete with a crisp Toast and drop straight back into the calling app; large
+ *   file transfers can also be moved to the background (retaining `content://` grants via
+ *   [TransferForegroundService]) so users are never stuck waiting on a translucent sheet.
  */
 class ShareReceiverActivity : ComponentActivity() {
     private lateinit var graph: AppGraph
@@ -46,6 +48,8 @@ class ShareReceiverActivity : ComponentActivity() {
     private var allDevices: List<DeviceProfile> = emptyList()
     private var activeSendJob: Job? = null
     private var activeTransferHandle: TransferHandle? = null
+    private var activeSendingDevice: DeviceProfile? = null
+    private var handedOffToBackground: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,6 +102,9 @@ class ShareReceiverActivity : ComponentActivity() {
             val currentTransfer = (currentState as? ShareSheetState.Sending)?.let {
                 activeTransfers[it.device.id]
             }
+            val canContinueInBackground = payload is SharedPayload.Files &&
+                currentState is ShareSheetState.Sending &&
+                activeTransferHandle != null
 
             WindSendTheme(
                 themePreference = settings.themePreference,
@@ -121,6 +128,11 @@ class ShareReceiverActivity : ComponentActivity() {
                     onSwitchDevice = { devices ->
                         sheetState.value = ShareSheetState.SelectDevice(devices)
                     },
+                    onContinueInBackground = if (canContinueInBackground) {
+                        ::continueInBackgroundAndClose
+                    } else {
+                        null
+                    },
                     onCancelTransfer = ::cancelAndClose,
                     onOpenMainApp = {
                         startActivity(
@@ -137,7 +149,7 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        if (isFinishing && !handedOffToBackground) {
             activeTransferHandle?.cancel()
             activeSendJob?.cancel()
         }
@@ -146,6 +158,8 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun startSending(device: DeviceProfile) {
         if (activeSendJob?.isActive == true) return
+        handedOffToBackground = false
+        activeSendingDevice = device
         sheetState.value = ShareSheetState.Sending(device)
 
         activeSendJob = lifecycleScope.launch {
@@ -154,7 +168,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     SharedPayload.Empty -> finish()
 
                     is SharedPayload.TextOnly -> {
-                        graph.sendTextToDevice(deviceId = device.id, text = content.text)
+                        graph.deviceOperations.sendTextToDevice(deviceId = device.id, text = content.text)
                         completeAndFinish(device)
                     }
 
@@ -170,7 +184,10 @@ class ShareReceiverActivity : ComponentActivity() {
                                 val caption = content.companionText
                                 if (!caption.isNullOrBlank()) {
                                     runCatching {
-                                        graph.sendTextToDevice(deviceId = device.id, text = caption)
+                                        graph.deviceOperations.sendTextToDevice(
+                                            deviceId = device.id,
+                                            text = caption,
+                                        )
                                     }
                                 }
                                 completeAndFinish(device)
@@ -189,17 +206,46 @@ class ShareReceiverActivity : ComponentActivity() {
                     }
                 }
             } catch (_: CancellationException) {
-                finish()
+                if (!handedOffToBackground) finish()
             } catch (err: Throwable) {
-                sheetState.value = ShareSheetState.Failed(
-                    device = device,
-                    errorMessage = err.message ?: err::class.java.simpleName,
-                    allDevices = allDevices,
-                )
+                if (!handedOffToBackground) {
+                    sheetState.value = ShareSheetState.Failed(
+                        device = device,
+                        errorMessage = err.message ?: err::class.java.simpleName,
+                        allDevices = allDevices,
+                    )
+                }
             } finally {
-                activeTransferHandle = null
+                if (!handedOffToBackground) {
+                    activeTransferHandle = null
+                    activeSendingDevice = null
+                }
             }
         }
+    }
+
+    private fun continueInBackgroundAndClose() {
+        val handle = activeTransferHandle ?: return
+        val device = activeSendingDevice ?: return
+        val filesPayload = payload as? SharedPayload.Files ?: return
+
+        handedOffToBackground = true
+        // Transfer temporary URI read permissions to TransferForegroundService before destroying this Activity.
+        TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
+        graph.trackBackgroundShareUpload(
+            handle = handle,
+            deviceId = device.id,
+            deviceName = device.name,
+            companionText = filesPayload.companionText,
+        )
+        activeTransferHandle = null
+        activeSendJob?.cancel()
+        Toast.makeText(
+            applicationContext,
+            getString(R.string.share_continuing_in_background, device.name),
+            Toast.LENGTH_SHORT,
+        ).show()
+        finish()
     }
 
     private fun completeAndFinish(device: DeviceProfile) {
@@ -212,6 +258,7 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun cancelAndClose() {
+        handedOffToBackground = false
         activeTransferHandle?.cancel()
         activeSendJob?.cancel()
         finish()

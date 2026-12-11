@@ -14,9 +14,8 @@
     <string name="home_select_color">选择主题色</string>
     <string name="home_more_options">更多选项</string>
     <string name="home_menu_settings">设置</string>
-    <string name="home_menu_history">传输历史</string>
+    <string name="home_menu_sort">设备排序</string>
     <string name="home_menu_about">关于</string>
-    <string name="home_history_coming_soon">传输历史将随文件传输功能一同上线</string>
     <string name="home_add_device">添加设备</string>
     <string name="home_empty_title">暂无设备</string>
     <string name="home_empty_body">点击右下角 +，通过局域网自动发现、指定地址或手动配置配对桌面端 WindSend。</string>
@@ -33,8 +32,10 @@
     <string name="device_menu_send_folder">传输文件夹</string>
     <string name="device_menu_test_connection">测试连接（Ping）</string>
     <string name="device_menu_sync_clipboard">交换剪贴板</string>
-    <string name="device_menu_edit">编辑设备</string>
+    <string name="device_menu_edit">设备设置</string>
     <string name="device_menu_delete">删除设备</string>
+    <string name="device_subtitle_relay_only">仅中继 · %1$s</string>
+    <string name="device_subtitle_with_relay">%1$s · 已启用中继</string>
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_message">确定从此手机移除 %1$s？之后可随时重新配对。</string>
     <string name="device_ping_success">已连通 %1$s</string>
@@ -66,6 +67,14 @@
     <string name="transfer_received_single_image_copied">已保存 %1$s 并写入剪贴板（%2$s）</string>
     <string name="transfer_cancelled">已取消向 %1$s 上传</string>
     <string name="transfer_download_cancelled">已取消从 %1$s 下载</string>
+    <string name="transfer_notification_channel_name">文件传输</string>
+    <string name="transfer_notification_channel_desc">在后台上传或下载文件时显示实时传输进度</string>
+    <string name="transfer_notification_title_generic">WindSend 正在传输</string>
+    <string name="transfer_notification_uploading_to">正在上传到 %1$s</string>
+    <string name="transfer_notification_downloading_from">正在从 %1$s 下载</string>
+    <plurals name="transfer_notification_title_multi">
+        <item quantity="other">正在进行 %1$d 项传输</item>
+    </plurals>
     <string name="share_select_device_title">发送到设备</string>
     <string name="share_payload_text_label">分享文本</string>
     <plurals name="share_payload_files_label">
@@ -77,16 +86,75 @@
     <string name="share_sending_to">正在发送到 %1$s…</string>
     <string name="share_sent_to">已发送到 %1$s</string>
     <string name="share_failed_title">发送到 %1$s 失败</string>
+    <string name="share_failed_toast">发送到 %1$s 失败：%2$s</string>
+    <string name="share_continue_background">后台继续</string>
+    <string name="share_continuing_in_background">已转入后台继续上传到 %1$s</string>
     <string name="share_retry">重试</string>
     <string name="share_switch_device">切换设备</string>
     <string name="share_empty_payload">未收到可分享的内容</string>
     <string name="quick_text_title">发送文本到 %1$s</string>
     <string name="quick_text_placeholder">输入或粘贴要推送到桌面剪贴板的文本</string>
+    <plurals name="text_composer_char_count">
+        <item quantity="other">%1$d 个字符</item>
+    </plurals>
+    <string name="text_composer_sent">已发送到 %1$s</string>
+
+    <!-- Device Settings / Relay / Certificate / Sort -->
+    <string name="device_settings_title">设备设置</string>
+    <string name="device_settings_section_connection">连接信息</string>
+    <string name="device_settings_section_relay">跨网中继</string>
+    <string name="device_settings_section_transfer">传输并发</string>
+    <string name="device_settings_section_actions">首页快捷按钮</string>
+    <string name="device_settings_host_empty_relay_only">未设置（仅中继）</string>
+    <string name="device_settings_host_optional_hint">仅使用中继时可留空</string>
+    <string name="device_settings_cert_not_set">未配置证书</string>
+    <string name="device_settings_relay_enable">启用中继穿透</string>
+    <string name="device_settings_relay_enable_subtitle">局域网不可达时自动降级到中继服务器</string>
+    <string name="device_settings_relay_info_title">关于中继服务</string>
+    <string name="device_settings_relay_info_body">在局域网内始终优先高速直连；切换到移动网络或跨网环境时自动降级中继，全程保持端到端 TLS 加密。</string>
+    <string name="device_settings_relay_force">仅使用中继</string>
+    <string name="device_settings_relay_force_subtitle">跳过局域网直连，始终通过中继连接</string>
+    <string name="device_settings_relay_server">中继服务器</string>
+    <string name="device_settings_relay_not_configured">尚未配置</string>
+    <string name="device_settings_relay_push">推送中继配置到桌面端</string>
+    <string name="device_settings_relay_push_subtitle">将中继地址、密钥与启用状态同步到桌面端 WindSend</string>
+    <string name="device_settings_relay_push_success">中继配置已推送到桌面端</string>
+    <string name="device_settings_relay_dialog_title">配置中继服务器</string>
+    <string name="device_settings_relay_use_password">使用中继密钥</string>
+    <string name="device_settings_relay_password_label">中继密钥</string>
+    <string name="device_settings_relay_test">测试连接</string>
+    <string name="device_settings_relay_testing">正在测试中继握手…</string>
+    <string name="device_settings_relay_test_ok">中继连通且握手校验通过</string>
+    <string name="device_settings_relay_err_auth">中继密钥无效</string>
+    <string name="device_settings_upload_threads">上传并发线程：%1$d</string>
+    <string name="device_settings_download_threads">下载并发线程：%1$d</string>
+    <string name="device_settings_missing">设备已不存在</string>
+
+    <string name="cert_detail_title">受信任 CA 证书</string>
+    <string name="cert_detail_pem_title">证书 PEM</string>
+    <string name="cert_detail_parse">解析</string>
+    <string name="cert_detail_parse_error">证书解析失败</string>
+    <string name="cert_detail_info_title">证书详情</string>
+    <string name="cert_detail_validity">有效期</string>
+    <string name="cert_detail_status_valid">有效</string>
+    <string name="cert_detail_status_expired">已过期</string>
+    <string name="cert_detail_status_not_yet">尚未生效</string>
+    <string name="cert_detail_subject">主题（Subject）</string>
+    <string name="cert_detail_issuer">颁发者（Issuer）</string>
+    <string name="cert_detail_serial">序列号</string>
+    <string name="cert_detail_fingerprint">SHA-256 指纹</string>
+    <string name="cert_detail_domains">SAN 域名与 IP</string>
+    <string name="cert_detail_no_domains">证书中未包含 SAN 域名</string>
+    <string name="cert_detail_sni_selected">已选用 SNI：%1$s</string>
+
+    <string name="device_sort_title">设备排序</string>
+    <string name="device_sort_hint">调整首页和系统分享面板中的设备显示顺序。默认下拉同步将使用排在首位的设备。</string>
+    <string name="device_sort_move_up">上移</string>
+    <string name="device_sort_move_down">下移</string>
 
     <!-- Add / Edit Device -->
     <string name="add_device_title">添加设备</string>
     <string name="add_device_submit">添加设备</string>
-    <string name="edit_device_title">编辑设备</string>
     <string name="pairing_mode_auto">自动发现</string>
     <string name="pairing_mode_direct">指定地址</string>
     <string name="pairing_mode_manual">手动配置</string>
@@ -130,6 +198,9 @@
     <string name="settings_image_save_dir">图片保存目录</string>
     <string name="settings_image_save_dir_default">Pictures/WindSend（默认）</string>
     <string name="settings_save_dir_reset">恢复默认</string>
+    <string name="settings_pull_sync_device">下拉同步默认设备</string>
+    <string name="settings_pull_sync_first">首个设备（默认）</string>
+    <string name="settings_pull_sync_disabled">已禁用</string>
     <string name="settings_section_appearance">外观</string>
     <string name="settings_follow_system_theme">跟随系统主题</string>
     <string name="settings_dynamic_color">动态取色（Material You）</string>

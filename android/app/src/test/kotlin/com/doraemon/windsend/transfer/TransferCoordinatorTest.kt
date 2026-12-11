@@ -146,6 +146,7 @@ class TransferCoordinatorTest {
         val dev2 = sampleProfile("dev-2", "Desktop-B")
 
         try {
+            val activeTransitions = mutableListOf<Boolean>()
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev1.id to dev1, dev2.id to dev2),
@@ -160,6 +161,9 @@ class TransferCoordinatorTest {
                         authGenerator = AuthHeaderGenerator(cipher),
                     )
                     OpenedSession(session, ConnectionMode.DIRECT)
+                },
+                executionObserver = TransferExecutionObserver { active ->
+                    synchronized(activeTransitions) { activeTransitions.add(active) }
                 },
             )
 
@@ -187,6 +191,7 @@ class TransferCoordinatorTest {
             assertEquals(1, uploaded1.fileCount)
             assertEquals(payload.size.toLong(), uploaded1.totalBytes)
             assertTrue(coordinator.activeTransfers.value.isEmpty())
+            assertEquals(listOf(true, false), activeTransitions)
         } finally {
             scope.cancel()
             serverPool.shutdownNow()
@@ -264,6 +269,7 @@ class TransferCoordinatorTest {
         connector: SessionConnector,
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
         onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
+        executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
     ): TransferCoordinator {
         val diagnostics = DiagnosticRecorder()
         val discovery = object : DeviceDiscoveryService {
@@ -289,8 +295,9 @@ class TransferCoordinatorTest {
             resolveProfile = { id -> profiles[id] },
             onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
             localDeviceNameProvider = { "Pixel-Unit" },
-            connectorFactory = { _, _ -> connector },
+            connectorFactory = { _, _, _ -> connector },
             onSingleImageDownloaded = onSingleImageDownloaded,
+            executionObserver = executionObserver,
         )
     }
 

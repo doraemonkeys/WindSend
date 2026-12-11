@@ -1,0 +1,408 @@
+package com.doraemon.windsend.runtime
+
+import androidx.core.net.toUri
+import com.doraemon.windsend.data.DeviceRepository
+import com.doraemon.windsend.io.ContentUriUploadResolver
+import com.doraemon.windsend.io.DownloadStorageStore
+import com.doraemon.windsend.io.SavedMediaHandle
+import com.doraemon.windsend.platform.ClipboardBridge
+import com.doraemon.windsend.platform.LocalClipboardContent
+import com.doraemon.windsend.protocol.SetRelayServerRequest
+import com.doraemon.windsend.protocol.client.CopyPayload
+import com.doraemon.windsend.protocol.client.MatchOutcome
+import com.doraemon.windsend.protocol.client.SyncClipboardInput
+import com.doraemon.windsend.protocol.client.SyncClipboardPayload
+import com.doraemon.windsend.protocol.client.WindSendClient
+import com.doraemon.windsend.protocol.device.DeviceActionExecutor
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
+import com.doraemon.windsend.protocol.relay.RelayKdfCache
+import com.doraemon.windsend.protocol.relay.RelayPingResult
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.transfer.TransferCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+sealed interface CopyActionResult {
+    data class TextCopied(val text: String) : CopyActionResult
+
+    data class ImageSaved(
+        val saved: SavedMediaHandle,
+        val copiedToClipboard: Boolean,
+    ) : CopyActionResult
+
+    data class DownloadStarted(
+        val fileCount: Int,
+        val directoryCount: Int,
+        val totalBytes: Long,
+    ) : CopyActionResult
+}
+
+sealed interface PushActionResult {
+    data object EmptyClipboard : PushActionResult
+
+    data class TextPushed(val charCount: Int) : PushActionResult
+
+    data class TransferStarted(
+        val isImage: Boolean,
+        val itemCount: Int,
+    ) : PushActionResult
+}
+
+enum class SyncSentKind {
+    EMPTY,
+    TEXT,
+    IMAGE,
+}
+
+sealed interface SyncActionResult {
+    data class TextReceived(
+        val sentKind: SyncSentKind,
+        val receivedText: String,
+    ) : SyncActionResult
+
+    data class ImageReceived(
+        val sentKind: SyncSentKind,
+        val saved: SavedMediaHandle,
+        val copiedToClipboard: Boolean,
+    ) : SyncActionResult
+}
+
+/**
+ * Coordinates device CRUD, pairing, clipboard operations, relay testing/push, and background LAN
+ * IP healing, keeping [AppGraph] strictly a lightweight DI root.
+ */
+class DeviceOperations(
+    private val backgroundScope: CoroutineScope,
+    private val settingsStore: AppSettingsStore,
+    private val deviceRepository: DeviceRepository,
+    private val runtimeRegistry: DeviceRuntimeRegistry,
+    private val clipboardBridge: ClipboardBridge,
+    private val client: WindSendClient,
+    private val discoveryService: LanDiscoveryService,
+    private val actionExecutor: DeviceActionExecutor,
+    private val uploadResolver: ContentUriUploadResolver,
+    private val downloadStorageStore: DownloadStorageStore,
+    private val transferCoordinator: TransferCoordinator,
+) {
+    private val localDeviceName: String
+        get() = settingsStore.settings.value.localDeviceName
+
+    suspend fun discoverDevice(): MatchOutcome {
+        return discoveryService.discover(localDeviceName = localDeviceName)
+    }
+
+    suspend fun pairDeviceAt(endpoint: DeviceEndpoint): MatchOutcome {
+        return discoveryService.pairAt(
+            endpoint = endpoint,
+            localDeviceName = localDeviceName,
+        )
+    }
+
+    fun createProfileFromMatch(outcome: MatchOutcome, autoSelect: Boolean): DeviceProfile {
+        return DeviceProfile(
+            id = UUID.randomUUID().toString(),
+            name = outcome.deviceName,
+            ip = outcome.endpoint.host,
+            port = outcome.endpoint.port,
+            secretKeyHex = outcome.secretKeyHex,
+            trustedCertificatePem = outcome.caCertificatePem,
+            autoSelect = autoSelect,
+        )
+    }
+
+    suspend fun saveDevice(profile: DeviceProfile): DeviceProfile {
+        val saved = deviceRepository.upsert(profile)
+        // Reset cached direct/relay reachability so newly edited host/port/relay settings apply immediately.
+        runtimeRegistry.resetDevice(saved.id)
+        return saved
+    }
+
+    suspend fun reorderDevices(orderedIds: List<String>) {
+        deviceRepository.reorder(orderedIds)
+    }
+
+    suspend fun deleteDevice(deviceId: String) {
+        transferCoordinator.cancelDeviceTransfer(deviceId)
+        deviceRepository.delete(deviceId)
+        runtimeRegistry.remove(deviceId)
+        settingsStore.onDeviceDeleted(deviceId)
+    }
+
+    fun toggleDeviceExpanded(deviceId: String, expanded: Boolean) {
+        backgroundScope.launch {
+            deviceRepository.updateById(deviceId) { it.copy(unfolded = expanded) }
+        }
+    }
+
+    suspend fun persistRelayKdfCache(deviceId: String, cache: RelayKdfCache) {
+        deviceRepository.updateById(deviceId) { it.withRelayKdfCache(cache) }
+    }
+
+    fun scheduleBackgroundLanRediscovery(profile: DeviceProfile) {
+        backgroundScope.launch {
+            actionExecutor.tryBackgroundRediscovery(
+                profile = profile,
+                localDeviceName = localDeviceName,
+                onIpDiscovered = { stale, newIp ->
+                    deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
+                },
+            )
+        }
+    }
+
+    suspend fun testRelayConnection(
+        host: String,
+        port: Int,
+        secretKey: String?,
+        cachedKdf: RelayKdfCache?,
+    ): RelayPingResult {
+        val endpoint = DeviceEndpoint.create(host, port)
+        return client.pingRelay(
+            relayEndpoint = endpoint,
+            relaySecretKey = secretKey,
+            cachedKdf = cachedKdf,
+        )
+    }
+
+    /**
+     * Pushes [draftProfile]'s relay settings to the desktop peer via `setRelayServer`.
+     *
+     * Temporarily clears `onlyUseRelay` when a direct LAN endpoint exists so initial relay
+     * configuration can be pushed over LAN even if the user already toggled "Force relay".
+     */
+    suspend fun pushRelayConfigToDevice(draftProfile: DeviceProfile) {
+        val localName = localDeviceName
+        val request = SetRelayServerRequest(
+            relayServerAddress = draftProfile.relayServerAddress.trim(),
+            relaySecretKey = draftProfile.relaySecretKey,
+            enableRelay = draftProfile.enableRelay,
+        )
+        val pushProfile = if (draftProfile.hasDirectEndpoint) {
+            draftProfile.copy(onlyUseRelay = false)
+        } else {
+            draftProfile
+        }
+        actionExecutor.execute(
+            deviceId = draftProfile.id,
+            actionName = "setRelayServer",
+            localDeviceName = localName,
+            resolveProfile = { pushProfile },
+            onIpDiscovered = { profile, newIp ->
+                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) }
+                profile.withUpdatedIp(newIp)
+            },
+        ) { target ->
+            client.setRelayServer(
+                profile = target,
+                request = request,
+                localDeviceName = localName,
+            )
+        }
+    }
+
+    suspend fun pingDevice(deviceId: String) {
+        val localName = localDeviceName
+        actionExecutor.execute(
+            deviceId = deviceId,
+            actionName = "ping",
+            localDeviceName = localName,
+            resolveProfile = { deviceRepository.findById(deviceId) },
+            onIpDiscovered = ::persistDiscoveredIp,
+        ) { profile ->
+            client.ping(profile = profile, localDeviceName = localName)
+        }
+    }
+
+    suspend fun copyFromDevice(deviceId: String): CopyActionResult {
+        val localName = localDeviceName
+        val payload = actionExecutor.execute(
+            deviceId = deviceId,
+            actionName = "copy",
+            localDeviceName = localName,
+            resolveProfile = { deviceRepository.findById(deviceId) },
+            onIpDiscovered = ::persistDiscoveredIp,
+        ) { profile ->
+            client.copy(profile = profile, localDeviceName = localName)
+        }
+
+        return when (payload) {
+            is CopyPayload.Text -> {
+                withContext(Dispatchers.Main.immediate) {
+                    clipboardBridge.writeText("WindSend", payload.text)
+                }
+                CopyActionResult.TextCopied(payload.text)
+            }
+
+            is CopyPayload.Image -> {
+                val saved = downloadStorageStore.saveClipboardImage(
+                    rawFileName = payload.fileName,
+                    pngBytes = payload.pngBytes,
+                )
+                val copiedToClipboard = runCatching {
+                    clipboardBridge.writeImageBytes(
+                        fileName = saved.displayName,
+                        bytes = payload.pngBytes,
+                        mimeType = saved.mimeType,
+                    ) != null
+                }.getOrDefault(false)
+                CopyActionResult.ImageSaved(saved = saved, copiedToClipboard = copiedToClipboard)
+            }
+
+            is CopyPayload.Files -> {
+                val plan = DownloadPlan.fromServerItems(payload.items)
+                transferCoordinator.startDownload(
+                    deviceId = deviceId,
+                    items = payload.items,
+                    emitGlobalCompletionEvent = true,
+                )
+                CopyActionResult.DownloadStarted(
+                    fileCount = plan.totalFiles,
+                    directoryCount = plan.directories.size,
+                    totalBytes = plan.totalBytes,
+                )
+            }
+        }
+    }
+
+    suspend fun sendTextToDevice(deviceId: String, text: String) {
+        val localName = localDeviceName
+        actionExecutor.execute(
+            deviceId = deviceId,
+            actionName = "pasteText",
+            localDeviceName = localName,
+            resolveProfile = { deviceRepository.findById(deviceId) },
+            onIpDiscovered = ::persistDiscoveredIp,
+        ) { profile ->
+            client.pasteText(profile = profile, text = text, localDeviceName = localName)
+        }
+    }
+
+    /**
+     * One-way push from local Android clipboard to [deviceId].
+     *
+     * Uses `pasteText` for plain text and zero-copy `pasteFile` for clipboard images or file URIs
+     * (never `syncClipboard`, which swaps and wastes bandwidth PNG-encoding the desktop clipboard).
+     */
+    suspend fun pushClipboardToDevice(deviceId: String): PushActionResult {
+        val content = withContext(Dispatchers.Main.immediate) {
+            clipboardBridge.readContent()
+        }
+        return when (content) {
+            LocalClipboardContent.Empty -> PushActionResult.EmptyClipboard
+
+            is LocalClipboardContent.Text -> {
+                sendTextToDevice(deviceId = deviceId, text = content.text)
+                PushActionResult.TextPushed(charCount = content.text.length)
+            }
+
+            is LocalClipboardContent.Image -> {
+                transferCoordinator.startUpload(
+                    deviceId = deviceId,
+                    resolveBatch = {
+                        uploadResolver.resolveClipboardImage(
+                            uri = content.uri,
+                            mimeType = content.mimeType,
+                            transcodeFallback = {
+                                clipboardBridge.readImagePayload(content.uri, content.mimeType).bytes
+                            },
+                        )
+                    },
+                    emitGlobalCompletionEvent = true,
+                )
+                PushActionResult.TransferStarted(isImage = true, itemCount = 1)
+            }
+
+            is LocalClipboardContent.Files -> {
+                transferCoordinator.startUpload(
+                    deviceId = deviceId,
+                    resolveBatch = { uploadResolver.resolveFiles(content.uris) },
+                    emitGlobalCompletionEvent = true,
+                )
+                PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
+            }
+        }
+    }
+
+    /**
+     * Bidirectional clipboard swap (`RouteAction.SYNC_TEXT`) supporting both text and images in
+     * either direction.
+     */
+    suspend fun syncClipboardWithDevice(deviceId: String): SyncActionResult {
+        val localContent = withContext(Dispatchers.Main.immediate) {
+            clipboardBridge.readContent()
+        }
+        val (sentKind, syncInput, sentText) = when (localContent) {
+            is LocalClipboardContent.Image -> {
+                val encoded = clipboardBridge.readImagePayload(localContent.uri, localContent.mimeType)
+                Triple(SyncSentKind.IMAGE, SyncClipboardInput.Image(encoded.bytes), null)
+            }
+
+            is LocalClipboardContent.Text -> {
+                Triple(SyncSentKind.TEXT, SyncClipboardInput.Text(localContent.text), localContent.text)
+            }
+
+            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> {
+                Triple(SyncSentKind.EMPTY, SyncClipboardInput.Text(""), "")
+            }
+        }
+
+        val localName = localDeviceName
+        val swapped = actionExecutor.execute(
+            deviceId = deviceId,
+            actionName = "syncClipboard",
+            localDeviceName = localName,
+            resolveProfile = { deviceRepository.findById(deviceId) },
+            onIpDiscovered = ::persistDiscoveredIp,
+        ) { profile ->
+            client.syncClipboard(
+                profile = profile,
+                input = syncInput,
+                localDeviceName = localName,
+            )
+        }
+
+        return when (swapped) {
+            is SyncClipboardPayload.Text -> {
+                if (swapped.text.isNotEmpty() && swapped.text != sentText) {
+                    withContext(Dispatchers.Main.immediate) {
+                        clipboardBridge.writeText("WindSend", swapped.text)
+                    }
+                }
+                SyncActionResult.TextReceived(sentKind = sentKind, receivedText = swapped.text)
+            }
+
+            is SyncClipboardPayload.Image -> {
+                if (swapped.pngBytes.isEmpty()) {
+                    SyncActionResult.TextReceived(sentKind = sentKind, receivedText = "")
+                } else {
+                    val saved = downloadStorageStore.saveClipboardImage(
+                        rawFileName = swapped.fileName,
+                        pngBytes = swapped.pngBytes,
+                    )
+                    val copiedToClipboard = runCatching {
+                        clipboardBridge.writeImageBytes(
+                            fileName = saved.displayName,
+                            bytes = swapped.pngBytes,
+                            mimeType = saved.mimeType,
+                        ) != null
+                    }.getOrDefault(false)
+                    SyncActionResult.ImageReceived(
+                        sentKind = sentKind,
+                        saved = saved,
+                        copiedToClipboard = copiedToClipboard,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun persistDiscoveredIp(profile: DeviceProfile, newIp: String): DeviceProfile {
+        return deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
+    }
+}

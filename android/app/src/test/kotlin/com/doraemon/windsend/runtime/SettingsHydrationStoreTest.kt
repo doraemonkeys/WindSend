@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import org.junit.Assert.assertEquals
@@ -46,5 +47,31 @@ class SettingsHydrationStoreTest {
         assertEquals(AppColorSeed.MINT_GREEN, merged.colorSeed)
         assertTrue(merged.useDynamicColor)
         assertEquals(DiagnosticLevel.WARN, merged.diagnosticMinLevel)
+    }
+
+    @Test
+    fun resolvesPullSyncTargetAcrossFirstSpecificAndDisabledPolicies() {
+        val dev1 = DeviceProfile(
+            id = "d1",
+            name = "Office",
+            ip = "10.0.0.1",
+            secretKeyHex = "11".repeat(32),
+            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----",
+        )
+        val dev2 = dev1.copy(id = "d2", name = "Home")
+        val list = listOf(dev1, dev2)
+
+        assertEquals(dev1, AppUiSettings(pullSyncPolicy = PullSyncPolicy.FIRST_DEVICE).resolvePullSyncTarget(list))
+        assertEquals(
+            dev2,
+            AppUiSettings(pullSyncPolicy = PullSyncPolicy.SPECIFIC_DEVICE, pullSyncDeviceId = "d2")
+                .resolvePullSyncTarget(list),
+        )
+        assertEquals(
+            dev1,
+            AppUiSettings(pullSyncPolicy = PullSyncPolicy.SPECIFIC_DEVICE, pullSyncDeviceId = "deleted-id")
+                .resolvePullSyncTarget(list),
+        )
+        assertNull(AppUiSettings(pullSyncPolicy = PullSyncPolicy.DISABLED).resolvePullSyncTarget(list))
     }
 }

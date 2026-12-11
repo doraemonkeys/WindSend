@@ -8,11 +8,16 @@ import com.doraemon.windsend.protocol.MatchResponseBody
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.protocol.RouteRequestHead
+import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
-import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
+import com.doraemon.windsend.protocol.relay.RelayKdfCache
+import com.doraemon.windsend.protocol.relay.RelayPingResult
+import com.doraemon.windsend.protocol.relay.RelayTransportConnector
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
@@ -27,29 +32,38 @@ import java.security.cert.X509Certificate
 import java.time.Clock
 
 /**
- * High-level direct-TLS WindSend protocol client.
+ * High-level WindSend protocol client unifying direct pinned TLS and cross-network Relay transport.
  *
  * Security boundary:
  * - Only [match] uses [TlsTrustPolicy.BootstrapPairing] to fetch initial credentials.
- * - Every authenticated operation requires [TlsTrustPolicy.PinnedCa] by construction.
+ * - Every authenticated direct or relayed operation requires [TlsTrustPolicy.PinnedCa].
  *
- * Observability:
- * - User-facing RPCs emit structured [DiagnosticRecorder] operation traces (connect latency, SNI,
- *   failure stage) while LAN scan probes pass `emitDiagnostics = false` so 254-host scans never
- *   flood the bounded diagnostic ring buffer.
+ * High-frequency LAN protection:
+ * - Single-shot RPCs over Direct LAN close immediately without sending `endConnection` (zero
+ *   extra RTT); relayed single-shot RPCs send `endConnection` before closing so desktop relay
+ *   bridge tasks shut down cleanly.
  */
 class WindSendClient(
     private val connectionFactory: TlsConnectionFactory,
     private val diagnostics: DiagnosticRecorder,
+    private val relayConnector: RelayTransportConnector? = null,
+    private val runtimeRegistry: DeviceRuntimeRegistry = DeviceRuntimeRegistry(),
+    private val networkEnvironment: NetworkEnvironmentProvider = NetworkEnvironmentProvider.DefaultLan,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = Clock.systemUTC(),
+    private val onRelayKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit = { _, _ -> },
+    private val onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
 ) {
-    /**
-     * Executes the one-shot `match` Quick Pair handshake against [endpoint].
-     *
-     * Note `windSend-rs` embeds the JSON [MatchResponseBody] inside `RouteResponseHead.msg` with
-     * `dataLen = 0` and responds with HTTP 401 when "Allow to be searched" is turned off.
-     */
+    val router: TransportRouter = TransportRouter(
+        directConnector = connectionFactory,
+        relayConnector = relayConnector,
+        runtimeRegistry = runtimeRegistry,
+        networkEnvironment = networkEnvironment,
+        diagnostics = diagnostics,
+        ioDispatcher = ioDispatcher,
+        wallClock = clock,
+    )
+
     suspend fun match(
         endpoint: DeviceEndpoint,
         localDeviceName: String,
@@ -134,45 +148,48 @@ class WindSendClient(
         localDeviceName: String,
         connectTimeoutMs: Int = ClientTimeouts.DEFAULT_CONNECT_TIMEOUT_MS,
     ): WindSendSession {
-        val cipher = AesGcmCipher.fromHex(secretKeyHex)
-        val authGenerator = AuthHeaderGenerator(cipher = cipher, clock = clock)
-        val connection = connectionFactory.connect(
+        return router.openDirectSession(
             endpoint = endpoint,
-            trustPolicy = tlsPolicy,
-            connectTimeoutMs = connectTimeoutMs,
-        )
-        return WindSendSession(
-            connection = connection,
+            secretKeyHex = secretKeyHex,
+            tlsPolicy = tlsPolicy,
             localDeviceName = localDeviceName,
-            targetIp = endpoint.host,
-            cipher = cipher,
-            authGenerator = authGenerator,
-            ioDispatcher = ioDispatcher,
+            connectTimeoutMs = connectTimeoutMs,
         )
     }
 
     /**
-     * Builds a direct-TLS [SessionConnector] for pooled multi-worker transfers using the same
-     * pinned CA policy, SNI identity, and auth generator as single-shot RPCs.
+     * Builds a network-aware [SessionConnector] for pooled multi-worker uploads and downloads.
      */
-    fun directSessionConnector(
+    fun sessionConnector(
         profile: DeviceProfile,
         localDeviceName: String,
-        connectTimeoutMs: Int = ClientTimeouts.DEFAULT_CONNECT_TIMEOUT_MS,
-    ): SessionConnector = SessionConnector { preference ->
-        if (preference == ConnectionPreference.ONLY_RELAY) {
-            throw ProtocolException.RelayDeviceOffline(
-                "Relay transport is not enabled for ${profile.name}",
-            )
-        }
-        val session = openSession(
-            endpoint = profile.endpoint,
-            secretKeyHex = profile.secretKeyHex,
-            tlsPolicy = profile.tlsPolicy,
-            localDeviceName = localDeviceName,
-            connectTimeoutMs = connectTimeoutMs,
+        preferDirectFirst: Boolean = false,
+        timeouts: ClientTimeouts = ClientTimeouts(),
+    ): SessionConnector = router.sessionConnector(
+        profile = profile,
+        localDeviceName = localDeviceName,
+        preferDirectFirst = preferDirectFirst,
+        timeouts = timeouts,
+        onKdfCacheUpdated = onRelayKdfCacheUpdated,
+        onDirectFallbackToRelay = onDirectFallbackToRelay,
+    )
+
+    suspend fun pingRelay(
+        relayEndpoint: DeviceEndpoint,
+        relaySecretKey: String?,
+        cachedKdf: RelayKdfCache? = null,
+        timeoutMs: Int = ClientTimeouts.DEFAULT_RELAY_CONNECT_TIMEOUT_MS,
+        onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit = {},
+    ): RelayPingResult {
+        val connector = relayConnector
+            ?: throw ProtocolException.RelayDeviceOffline("Relay transport is not configured")
+        return connector.pingRelay(
+            relayEndpoint = relayEndpoint,
+            relaySecretKey = relaySecretKey,
+            cachedKdf = cachedKdf,
+            timeoutMs = timeoutMs,
+            onKdfCacheUpdated = onKdfCacheUpdated,
         )
-        OpenedSession(session = session, mode = ConnectionMode.DIRECT)
     }
 
     suspend fun ping(
@@ -182,13 +199,30 @@ class WindSendClient(
         timeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
         emitDiagnostics: Boolean = true,
     ) {
-        val targetEndpoint = endpointOverride ?: profile.endpoint
+        if (endpointOverride != null) {
+            // Direct LAN probe used by LanDiscoveryService.findServer: never routes via relay.
+            val session = router.openDirectSession(
+                endpoint = endpointOverride,
+                secretKeyHex = profile.secretKeyHex,
+                tlsPolicy = profile.tlsPolicy,
+                localDeviceName = localDeviceName,
+                connectTimeoutMs = timeoutMs,
+            )
+            session.use { it.ping(readTimeoutMs = timeoutMs) }
+            return
+        }
+
+        val timeouts = ClientTimeouts(
+            connectMs = timeoutMs,
+            relayConnectMs = maxOf(timeoutMs, ClientTimeouts.DEFAULT_RELAY_CONNECT_TIMEOUT_MS),
+            readMs = timeoutMs,
+            probeMs = timeoutMs,
+        )
         runTracedSession(
             actionName = "ping",
             profile = profile,
-            endpoint = targetEndpoint,
             localDeviceName = localDeviceName,
-            connectTimeoutMs = timeoutMs,
+            timeouts = timeouts,
             emitDiagnostics = emitDiagnostics,
         ) { session, _ ->
             session.ping(readTimeoutMs = timeoutMs)
@@ -203,9 +237,8 @@ class WindSendClient(
         return runTracedSession(
             actionName = "copy",
             profile = profile,
-            endpoint = profile.endpoint,
             localDeviceName = localDeviceName,
-            connectTimeoutMs = timeouts.connectMs,
+            timeouts = timeouts,
             emitDiagnostics = true,
         ) { session, trace ->
             val payload = session.copy(readTimeoutMs = timeouts.clipboardReadMs)
@@ -243,9 +276,8 @@ class WindSendClient(
         runTracedSession(
             actionName = "pasteText",
             profile = profile,
-            endpoint = profile.endpoint,
             localDeviceName = localDeviceName,
-            connectTimeoutMs = timeouts.connectMs,
+            timeouts = timeouts,
             emitDiagnostics = true,
             extraStartFields = mapOf("charLength" to text.length.toString()),
         ) { session, _ ->
@@ -273,9 +305,8 @@ class WindSendClient(
         return runTracedSession(
             actionName = "syncClipboard",
             profile = profile,
-            endpoint = profile.endpoint,
             localDeviceName = localDeviceName,
-            connectTimeoutMs = timeouts.connectMs,
+            timeouts = timeouts,
             emitDiagnostics = true,
             extraStartFields = inputFields,
         ) { session, trace ->
@@ -299,18 +330,41 @@ class WindSendClient(
         }
     }
 
+    suspend fun setRelayServer(
+        profile: DeviceProfile,
+        request: SetRelayServerRequest,
+        localDeviceName: String,
+        preference: ConnectionPreference = ConnectionPreference.AUTO,
+        timeouts: ClientTimeouts = ClientTimeouts(),
+    ) {
+        runTracedSession(
+            actionName = "setRelayServer",
+            profile = profile,
+            localDeviceName = localDeviceName,
+            timeouts = timeouts,
+            preference = preference,
+            emitDiagnostics = true,
+            extraStartFields = mapOf(
+                "enableRelay" to request.enableRelay.toString(),
+                "hasRelayAddress" to request.relayServerAddress.isNotBlank().toString(),
+            ),
+        ) { session, _ ->
+            session.setRelayServer(request = request, readTimeoutMs = timeouts.readMs)
+        }
+    }
+
     private suspend fun <T> runTracedSession(
         actionName: String,
         profile: DeviceProfile,
-        endpoint: DeviceEndpoint,
         localDeviceName: String,
-        connectTimeoutMs: Int,
+        timeouts: ClientTimeouts,
+        preference: ConnectionPreference = ConnectionPreference.AUTO,
         emitDiagnostics: Boolean,
         extraStartFields: Map<String, String> = emptyMap(),
         block: suspend (WindSendSession, OperationTrace?) -> T,
     ): T {
         val startFields = LinkedHashMap<String, String>(extraStartFields.size + 1).apply {
-            put("endpoint", endpoint.authority)
+            put("endpoint", profile.displayAuthority)
             putAll(extraStartFields)
         }
         val trace = if (emitDiagnostics) {
@@ -325,21 +379,33 @@ class WindSendClient(
         }
 
         return try {
-            val session = openSession(
-                endpoint = endpoint,
-                secretKeyHex = profile.secretKeyHex,
-                tlsPolicy = profile.tlsPolicy,
+            val opened: OpenedSession = router.openSession(
+                profile = profile,
                 localDeviceName = localDeviceName,
-                connectTimeoutMs = connectTimeoutMs,
+                preference = preference,
+                timeouts = timeouts,
+                onKdfCacheUpdated = onRelayKdfCacheUpdated,
+                onDirectFallbackToRelay = onDirectFallbackToRelay,
             )
             trace?.milestone(
                 event = "rpc.$actionName.connected",
-                fields = mapOf("sni" to (session.sniHost ?: "none")),
+                fields = mapOf(
+                    "mode" to opened.mode.wireTag,
+                    "sni" to (opened.session.sniHost ?: "none"),
+                ),
             )
-            session.use { live ->
-                val result = block(live, trace)
-                trace?.complete(event = "rpc.$actionName.complete")
+            try {
+                val result = block(opened.session, trace)
+                if (opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
+                    runCatching { opened.session.endConnection(writeTimeoutMs = timeouts.probeMs) }
+                }
+                trace?.complete(
+                    event = "rpc.$actionName.complete",
+                    fields = mapOf("mode" to opened.mode.wireTag),
+                )
                 result
+            } finally {
+                runCatching { opened.session.close() }
             }
         } catch (err: CancellationException) {
             throw err
@@ -349,7 +415,7 @@ class WindSendClient(
                 errorKind = protocolErr.errorKind,
                 event = "rpc.$actionName.failed",
                 throwable = protocolErr,
-                fields = mapOf("endpoint" to endpoint.authority),
+                fields = mapOf("endpoint" to profile.displayAuthority),
             )
             throw protocolErr
         }

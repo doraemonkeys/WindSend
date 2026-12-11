@@ -115,6 +115,31 @@ class DeviceRepository(
         }
     }
 
+    suspend fun reorder(orderedIds: List<String>): List<DeviceProfile> {
+        return mutationMutex.withLock {
+            val base = ensureHydratedLocked()
+            if (base.size <= 1) return@withLock base
+            val byId = base.associateBy { it.id }
+            val reordered = ArrayList<DeviceProfile>(base.size)
+            val seen = HashSet<String>(base.size)
+            for (id in orderedIds) {
+                val device = byId[id] ?: continue
+                if (seen.add(id)) {
+                    reordered.add(device)
+                }
+            }
+            for (device in base) {
+                if (seen.add(device.id)) {
+                    reordered.add(device)
+                }
+            }
+            if (reordered == base) return@withLock base
+            _state.value = DeviceStoreState.Ready(reordered)
+            persistToDisk(reordered)
+            reordered
+        }
+    }
+
     suspend fun delete(deviceId: String): Boolean {
         return mutationMutex.withLock {
             val base = ensureHydratedLocked()

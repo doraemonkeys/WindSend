@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteRequestHead
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.UploadOperationInfo
 import com.doraemon.windsend.protocol.UploadType
 import com.doraemon.windsend.protocol.WireFrameCodec
@@ -58,6 +59,7 @@ internal class MockWindSendTlsServer(
     val downloadRequests = CopyOnWriteArrayList<Triple<String, Long, Long>>()
     val totalConnectionsAccepted = AtomicInteger(0)
     val endConnectionCount = AtomicInteger(0)
+    val lastSetRelayServerRequest = AtomicReference<SetRelayServerRequest?>(null)
     val filePartDelayMs = AtomicLong(0L)
     val dropConnectionOnFilePart = AtomicBoolean(false)
     val dropConnectionOnDownload = AtomicBoolean(false)
@@ -186,6 +188,21 @@ internal class MockWindSendTlsServer(
                         }
 
                         RouteAction.SYNC_TEXT -> handleSyncText(head, input, output)
+
+                        RouteAction.SET_RELAY_SERVER -> {
+                            val body = WireFrameCodec.readExactBytes(input, head.dataLen.toInt())
+                            val req = WireFrameCodec.wireJson.decodeFromString<SetRelayServerRequest>(
+                                String(body, StandardCharsets.UTF_8),
+                            )
+                            lastSetRelayServerRequest.set(req)
+                            WireFrameCodec.writeResponseFrame(
+                                output = output,
+                                head = RouteResponseHead(
+                                    code = RouteResponseHead.HTTP_OK,
+                                    msg = "success",
+                                ),
+                            )
+                        }
 
                         RouteAction.END_CONNECTION -> {
                             endConnectionCount.incrementAndGet()
@@ -486,6 +503,28 @@ internal class MockWindSendTlsServer(
             cipher.decrypt(encrypted, head.aad.toByteArray(StandardCharsets.UTF_8))
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Wraps an already-connected plaintext TCP [rawSocket] (bridged by a mock relay server) in
+     * server-mode TLS and runs the exact same WindSend router loop as direct connections.
+     */
+    fun acceptBridgedSocket(rawSocket: java.net.Socket) {
+        totalConnectionsAccepted.incrementAndGet()
+        executor.submit {
+            runCatching {
+                val sslSocket = certPair.buildServerSslContext().socketFactory.createSocket(
+                    rawSocket,
+                    rawSocket.inetAddress?.hostAddress ?: "127.0.0.1",
+                    rawSocket.port,
+                    true,
+                ) as SSLSocket
+                sslSocket.useClientMode = false
+                handleClient(sslSocket)
+            }.onFailure {
+                runCatching { rawSocket.close() }
+            }
+        }
     }
 
     override fun close() {

@@ -1,11 +1,21 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Explicit pull-to-refresh clipboard sync target policy on the Home canvas.
+ */
+enum class PullSyncPolicy {
+    FIRST_DEVICE,
+    SPECIFIC_DEVICE,
+    DISABLED,
+}
 
 data class AppUiSettings(
     val themePreference: ThemePreference = ThemePreference.FOLLOW_SYSTEM,
@@ -16,7 +26,20 @@ data class AppUiSettings(
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
     val fileSaveTreeUri: String? = null,
     val imageSaveTreeUri: String? = null,
+    val pullSyncPolicy: PullSyncPolicy = PullSyncPolicy.FIRST_DEVICE,
+    val pullSyncDeviceId: String? = null,
 ) {
+    fun resolvePullSyncTarget(devices: List<DeviceProfile>): DeviceProfile? {
+        return when (pullSyncPolicy) {
+            PullSyncPolicy.DISABLED -> null
+            PullSyncPolicy.FIRST_DEVICE -> devices.firstOrNull()
+            PullSyncPolicy.SPECIFIC_DEVICE -> {
+                val targetId = pullSyncDeviceId
+                devices.firstOrNull { it.id == targetId } ?: devices.firstOrNull()
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
     }
@@ -30,6 +53,7 @@ enum class SettingField {
     LOCAL_DEVICE_NAME,
     FILE_SAVE_TREE_URI,
     IMAGE_SAVE_TREE_URI,
+    PULL_SYNC_TARGET,
 }
 
 /**
@@ -59,9 +83,24 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         localDeviceName: String?,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
+        pullSyncPolicy: PullSyncPolicy? = null,
+        pullSyncDeviceId: String? = null,
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
+            val pullSyncDirty = SettingField.PULL_SYNC_TARGET in dirtyFields
+            val resolvedPolicy = if (pullSyncDirty) {
+                current.pullSyncPolicy
+            } else {
+                pullSyncPolicy ?: current.pullSyncPolicy
+            }
+            val resolvedSyncDeviceId = if (pullSyncDirty) {
+                current.pullSyncDeviceId
+            } else if (resolvedPolicy == PullSyncPolicy.SPECIFIC_DEVICE) {
+                pullSyncDeviceId?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
             val merged = AppUiSettings(
                 themePreference = if (SettingField.THEME_PREFERENCE in dirtyFields) {
                     current.themePreference
@@ -98,6 +137,8 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                 } else {
                     imageSaveTreeUri?.takeIf { it.isNotBlank() } ?: current.imageSaveTreeUri
                 },
+                pullSyncPolicy = resolvedPolicy,
+                pullSyncDeviceId = resolvedSyncDeviceId,
             )
             _settings.value = merged
             return merged

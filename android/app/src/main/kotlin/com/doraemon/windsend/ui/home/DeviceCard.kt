@@ -94,7 +94,9 @@ fun DeviceCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_computer),
+                        painter = painterResource(
+                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+                        ),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
@@ -106,8 +108,21 @@ fun DeviceCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val subtitle = when {
+                            device.isRelayOnly -> stringResource(
+                                R.string.device_subtitle_relay_only,
+                                device.displayAuthority,
+                            )
+
+                            device.canUseRelay -> stringResource(
+                                R.string.device_subtitle_with_relay,
+                                device.displayAuthority,
+                            )
+
+                            else -> device.displayAuthority
+                        }
                         Text(
-                            text = device.endpoint.authority,
+                            text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

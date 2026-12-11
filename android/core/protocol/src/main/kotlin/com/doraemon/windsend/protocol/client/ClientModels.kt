@@ -5,6 +5,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 
 data class ClientTimeouts(
     val connectMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+    val relayConnectMs: Int = DEFAULT_RELAY_CONNECT_TIMEOUT_MS,
     val readMs: Int = DEFAULT_READ_TIMEOUT_MS,
     val clipboardReadMs: Int = DEFAULT_CLIPBOARD_READ_TIMEOUT_MS,
     val probeMs: Int = DEFAULT_PROBE_TIMEOUT_MS,
@@ -13,6 +14,7 @@ data class ClientTimeouts(
 ) {
     init {
         require(connectMs > 0) { "connectMs must be > 0, got $connectMs" }
+        require(relayConnectMs > 0) { "relayConnectMs must be > 0, got $relayConnectMs" }
         require(readMs > 0) { "readMs must be > 0, got $readMs" }
         require(clipboardReadMs > 0) { "clipboardReadMs must be > 0, got $clipboardReadMs" }
         require(probeMs > 0) { "probeMs must be > 0, got $probeMs" }
@@ -22,6 +24,8 @@ data class ClientTimeouts(
 
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 2_000
+        // Relay tunnels traverse two internet hops (client -> Go relay -> desktop TLS accept).
+        const val DEFAULT_RELAY_CONNECT_TIMEOUT_MS: Int = 5_000
         const val DEFAULT_READ_TIMEOUT_MS: Int = 5_000
         // Desktop PNG encoding of 4K screenshots + LAN transfer can exceed 5s; connectMs stays 2s.
         const val DEFAULT_CLIPBOARD_READ_TIMEOUT_MS: Int = 15_000

@@ -68,7 +68,7 @@ class FileUploaderTlsIntegrationTest {
             val result = uploader.upload(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 maxConcurrency = 6,
             )
 
@@ -118,7 +118,7 @@ class FileUploaderTlsIntegrationTest {
             val result = uploader.upload(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 maxConcurrency = 4,
                 onProgress = { progressEvents.add(it) },
             )
@@ -152,7 +152,7 @@ class FileUploaderTlsIntegrationTest {
             val dirOnlyResult = uploader.upload(
                 plan = UploadPlan(files = emptyList(), emptyDirs = listOf("EmptyRoot/Sub")),
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 maxConcurrency = 4,
             )
             assertEquals(0, dirOnlyResult.fileCount)
@@ -189,7 +189,7 @@ class FileUploaderTlsIntegrationTest {
             val mixedResult = uploader.upload(
                 plan = plan,
                 deviceId = profile.id,
-                connector = client.directSessionConnector(profile, "Pixel-9"),
+                connector = client.sessionConnector(profile, "Pixel-9"),
                 maxConcurrency = 4,
             )
             assertEquals(2, mixedResult.fileCount)
@@ -236,7 +236,7 @@ class FileUploaderTlsIntegrationTest {
                     uploader.upload(
                         plan = plan,
                         deviceId = profile.id,
-                        connector = client.directSessionConnector(profile, "Pixel-9"),
+                        connector = client.sessionConnector(profile, "Pixel-9"),
                         maxConcurrency = 2,
                         timeouts = ClientTimeouts(transferReadMs = 10_000),
                     )
@@ -318,7 +318,11 @@ class FileUploaderTlsIntegrationTest {
                 uploader.upload(
                     plan = plan,
                     deviceId = current.id,
-                    connector = client.directSessionConnector(current, "Pixel-9", connectTimeoutMs = 300),
+                    connector = client.sessionConnector(
+                        profile = current,
+                        localDeviceName = "Pixel-9",
+                        timeouts = ClientTimeouts(connectMs = 300),
+                    ),
                     maxConcurrency = 2,
                     timeouts = ClientTimeouts(connectMs = 300, readMs = 1_000, transferReadMs = 2_000),
                     onOperationAccepted = { opAccepted = true },
@@ -346,7 +350,7 @@ class FileUploaderTlsIntegrationTest {
                     uploader.upload(
                         plan = plan,
                         deviceId = current.id,
-                        connector = client.directSessionConnector(current, "Pixel-9"),
+                        connector = client.sessionConnector(current, "Pixel-9"),
                         maxConcurrency = 2,
                         onOperationAccepted = { acceptedSecond = true },
                     )
@@ -402,7 +406,7 @@ class FileUploaderTlsIntegrationTest {
                 uploader.upload(
                     plan = plan,
                     deviceId = profile.id,
-                    connector = client.directSessionConnector(profile, "Pixel-9"),
+                    connector = client.sessionConnector(profile, "Pixel-9"),
                     maxConcurrency = 2,
                 )
             }.exceptionOrNull()

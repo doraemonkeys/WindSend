@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -46,7 +49,9 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.io.DownloadStorageStore
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.runtime.PullSyncPolicy
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.ui.theme.ThemePreference
 
@@ -54,12 +59,14 @@ import com.doraemon.windsend.ui.theme.ThemePreference
 @Composable
 fun SettingsScreen(
     settings: AppUiSettings,
+    devices: List<DeviceProfile>,
     startupMetrics: StartupMetrics,
     recordedEventCount: Long,
     onBack: () -> Unit,
     onLocalDeviceNameChanged: (String) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
+    onPullSyncTargetChanged: (PullSyncPolicy, String?) -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
@@ -67,6 +74,7 @@ fun SettingsScreen(
 ) {
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
+    var showPullSyncDialog by remember { mutableStateOf(false) }
 
     val fileDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -175,6 +183,28 @@ fun SettingsScreen(
                         }
                     },
                 )
+                HorizontalDivider()
+                val pullSyncLabel = when (settings.pullSyncPolicy) {
+                    PullSyncPolicy.DISABLED -> stringResource(R.string.settings_pull_sync_disabled)
+                    PullSyncPolicy.FIRST_DEVICE -> stringResource(R.string.settings_pull_sync_first)
+                    PullSyncPolicy.SPECIFIC_DEVICE -> {
+                        devices.firstOrNull { it.id == settings.pullSyncDeviceId }?.name
+                            ?: stringResource(R.string.settings_pull_sync_first)
+                    }
+                }
+                ListItem(
+                    modifier = Modifier.clickable { showPullSyncDialog = true },
+                    headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
+                    supportingContent = {
+                        Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    leadingContent = {
+                        Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
+                    },
+                    trailingContent = {
+                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                    },
+                )
             }
 
             SectionTitle(stringResource(R.string.settings_section_appearance))
@@ -266,6 +296,49 @@ fun SettingsScreen(
         }
     }
 
+    if (showPullSyncDialog) {
+        AlertDialog(
+            onDismissRequest = { showPullSyncDialog = false },
+            title = { Text(stringResource(R.string.settings_pull_sync_device)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PullSyncRadioRow(
+                        label = stringResource(R.string.settings_pull_sync_first),
+                        selected = settings.pullSyncPolicy == PullSyncPolicy.FIRST_DEVICE,
+                        onSelect = {
+                            onPullSyncTargetChanged(PullSyncPolicy.FIRST_DEVICE, null)
+                            showPullSyncDialog = false
+                        },
+                    )
+                    devices.forEach { device ->
+                        PullSyncRadioRow(
+                            label = device.name,
+                            selected = settings.pullSyncPolicy == PullSyncPolicy.SPECIFIC_DEVICE &&
+                                settings.pullSyncDeviceId == device.id,
+                            onSelect = {
+                                onPullSyncTargetChanged(PullSyncPolicy.SPECIFIC_DEVICE, device.id)
+                                showPullSyncDialog = false
+                            },
+                        )
+                    }
+                    PullSyncRadioRow(
+                        label = stringResource(R.string.settings_pull_sync_disabled),
+                        selected = settings.pullSyncPolicy == PullSyncPolicy.DISABLED,
+                        onSelect = {
+                            onPullSyncTargetChanged(PullSyncPolicy.DISABLED, null)
+                            showPullSyncDialog = false
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPullSyncDialog = false }) {
+                    Text(stringResource(R.string.common_close))
+                }
+            },
+        )
+    }
+
     if (showDeviceNameDialog) {
         var draftName by remember(settings.localDeviceName) { mutableStateOf(settings.localDeviceName) }
         AlertDialog(
@@ -302,6 +375,30 @@ fun SettingsScreen(
                     Text(stringResource(R.string.common_save))
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun PullSyncRadioRow(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 8.dp),
         )
     }
 }

@@ -60,6 +60,19 @@ interface TlsConnectionFactory {
 }
 
 /**
+ * Upgrades an already-connected plaintext TCP [Socket] (for example after a relay tunnel handshake)
+ * to a pinned TLS [TransportConnection] using the same cached CA trust store and SNI policy.
+ */
+fun interface TlsSocketUpgrader {
+    suspend fun upgradeToTls(
+        socket: Socket,
+        peerLabel: DeviceEndpoint,
+        trustPolicy: TlsTrustPolicy.PinnedCa,
+        handshakeTimeoutMs: Int,
+    ): TransportConnection
+}
+
+/**
  * Pure-JVM / Android JSSE TLS connector supporting both strictly pinned CA connections and
  * bootstrap pairing connections.
  *
@@ -69,7 +82,7 @@ interface TlsConnectionFactory {
 class JvmTlsSocketConnector(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxCachedContexts: Int = DEFAULT_MAX_CACHED_CONTEXTS,
-) : TlsConnectionFactory {
+) : TlsConnectionFactory, TlsSocketUpgrader {
     private val cacheLock = Any()
     private val pinnedCache = object : LinkedHashMap<String, CompiledPinnedTls>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledPinnedTls>): Boolean {
@@ -120,6 +133,54 @@ class JvmTlsSocketConnector(
         }
     }
 
+    override suspend fun upgradeToTls(
+        socket: Socket,
+        peerLabel: DeviceEndpoint,
+        trustPolicy: TlsTrustPolicy.PinnedCa,
+        handshakeTimeoutMs: Int,
+    ): TransportConnection {
+        require(handshakeTimeoutMs > 0) { "handshakeTimeoutMs must be > 0, got $handshakeTimeoutMs" }
+        val activeSocket = AtomicReference<Closeable?>(socket)
+        val completed = AtomicBoolean(false)
+
+        return coroutineScope {
+            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (completed.compareAndSet(false, true)) {
+                        runCatching { activeSocket.getAndSet(null)?.close() }
+                    }
+                }
+            }
+
+            try {
+                withContext(ioDispatcher) {
+                    val compiled = getOrCompilePinnedTls(trustPolicy.caCertificatePem)
+                    val conn = wrapSocketWithTls(
+                        tcpSocket = socket,
+                        endpointPort = peerLabel.port,
+                        compiledPinned = compiled,
+                        fallbackHost = peerLabel.host,
+                        handshakeTimeoutMs = handshakeTimeoutMs,
+                        activeSocket = activeSocket,
+                    )
+                    if (!completed.compareAndSet(false, true)) {
+                        runCatching { conn.close() }
+                        throw CancellationException("TLS upgrade cancelled during completion")
+                    }
+                    conn
+                }
+            } catch (err: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (err is CancellationException || err is ProtocolException) throw err
+                throw mapTransportError(peerLabel, err)
+            } finally {
+                cancelWatcher.cancel()
+            }
+        }
+    }
+
     private fun connectBlocking(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
@@ -134,7 +195,6 @@ class JvmTlsSocketConnector(
 
         val tcpSocket = Socket()
         activeSocket.set(tcpSocket)
-        var sslSocket: SSLSocket? = null
         try {
             tcpSocket.tcpNoDelay = true
             tcpSocket.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
@@ -144,6 +204,30 @@ class JvmTlsSocketConnector(
                 throw SocketTimeoutException("TLS handshake deadline exceeded after TCP connect")
             }
 
+            return wrapSocketWithTls(
+                tcpSocket = tcpSocket,
+                endpointPort = endpoint.port,
+                compiledPinned = compiledPinned,
+                fallbackHost = endpoint.host,
+                handshakeTimeoutMs = remainingMs,
+                activeSocket = activeSocket,
+            )
+        } catch (err: Throwable) {
+            runCatching { tcpSocket.close() }
+            throw err
+        }
+    }
+
+    private fun wrapSocketWithTls(
+        tcpSocket: Socket,
+        endpointPort: Int,
+        compiledPinned: CompiledPinnedTls?,
+        fallbackHost: String,
+        handshakeTimeoutMs: Int,
+        activeSocket: AtomicReference<Closeable?>,
+    ): TransportConnection {
+        var sslSocket: SSLSocket? = null
+        try {
             val peerHost: String
             val sniHostName: String?
             val context: SSLContext
@@ -154,14 +238,14 @@ class JvmTlsSocketConnector(
                 sniHostName = compiledPinned.identity.sniHostName
             } else {
                 context = bootstrapContext
-                peerHost = endpoint.host
+                peerHost = fallbackHost
                 sniHostName = null
             }
 
             val wrapped = context.socketFactory.createSocket(
                 tcpSocket,
                 peerHost,
-                endpoint.port,
+                endpointPort,
                 true,
             ) as SSLSocket
             sslSocket = wrapped
@@ -179,7 +263,7 @@ class JvmTlsSocketConnector(
                 }
             }
             wrapped.sslParameters = params
-            wrapped.soTimeout = remainingMs
+            wrapped.soTimeout = handshakeTimeoutMs
             wrapped.startHandshake()
 
             val peerCerts = runCatching {

@@ -47,6 +47,57 @@ class DeviceRepositoryTest {
     }
 
     @Test
+    fun reordersDevicesAndPersistsRelayKdfCacheAcrossRestarts() = runBlocking {
+        val storage = File(tempFolder.root, "devices-order.json")
+        val diagnostics = DiagnosticRecorder()
+        val repo = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
+        repo.hydrate()
+
+        val d1 = DeviceProfile(
+            id = "dev-1",
+            name = "Office",
+            ip = "10.0.0.1",
+            secretKeyHex = "11".repeat(32),
+            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----",
+        )
+        val d2 = DeviceProfile(
+            id = "dev-2",
+            name = "Home",
+            ip = "",
+            secretKeyHex = "22".repeat(32),
+            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nB\n-----END CERTIFICATE-----",
+            enableRelay = true,
+            onlyUseRelay = true,
+            relayServerAddress = "relay.example.com:6778",
+            relaySecretKey = "secret",
+            relayKdfSaltB64 = "c2FsdA==",
+            relayKdfSecretB64 = "a2Rma2V5",
+        )
+        val d3 = DeviceProfile(
+            id = "dev-3",
+            name = "Lab",
+            ip = "192.168.5.5",
+            secretKeyHex = "33".repeat(32),
+            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nC\n-----END CERTIFICATE-----",
+        )
+        repo.upsert(d1)
+        repo.upsert(d2)
+        repo.upsert(d3)
+
+        // Pass partial reorder list: missing devices must still be preserved at the tail.
+        val reordered = repo.reorder(listOf("dev-2", "dev-1"))
+        assertEquals(listOf("dev-2", "dev-1", "dev-3"), reordered.map { it.id })
+
+        val reloaded = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
+        reloaded.hydrate()
+        assertEquals(listOf("dev-2", "dev-1", "dev-3"), reloaded.currentDevices().map { it.id })
+        val home = reloaded.findById("dev-2")!!
+        assertTrue(home.isRelayOnly)
+        assertEquals("c2FsdA==", home.relayKdfSaltB64)
+        assertEquals("a2Rma2V5", home.relayKdfSecretB64)
+    }
+
+    @Test
     fun recoversGracefullyFromCorruptedJsonFile() = runBlocking {
         val storage = File(tempFolder.root, "corrupt.json")
         storage.writeText("{not valid json")

@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
@@ -92,11 +93,29 @@ class WindSendClientTlsIntegrationTest {
                 assertEquals(4096L, (copiedFiles as CopyPayload.Files).totalFileSize)
                 assertEquals(1, copiedFiles.items.size)
 
-                // 7. Persistent multi-request session + orderly `endConnection`
+                // 7. Persistent multi-request session + setRelayServer + orderly `endConnection`
                 server.clipboardFiles.set(null)
                 server.clipboardImage.set(null)
+                client.setRelayServer(
+                    profile = profile,
+                    request = SetRelayServerRequest(
+                        relayServerAddress = "relay.example.com:6778",
+                        relaySecretKey = "top-secret",
+                        enableRelay = true,
+                    ),
+                    localDeviceName = "Pixel-Native",
+                )
+                assertEquals(
+                    SetRelayServerRequest(
+                        relayServerAddress = "relay.example.com:6778",
+                        relaySecretKey = "top-secret",
+                        enableRelay = true,
+                    ),
+                    server.lastSetRelayServerRequest.get(),
+                )
+
                 client.openSession(
-                    endpoint = profile.endpoint,
+                    endpoint = profile.directEndpointOrNull!!,
                     secretKeyHex = profile.secretKeyHex,
                     tlsPolicy = profile.tlsPolicy,
                     localDeviceName = "Pixel-Native",

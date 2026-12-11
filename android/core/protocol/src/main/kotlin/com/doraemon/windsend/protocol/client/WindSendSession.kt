@@ -6,6 +6,7 @@ import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteRequestHead
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.SetRelayServerRequest
 import com.doraemon.windsend.protocol.UploadOperationInfo
 import com.doraemon.windsend.protocol.UploadType
 import com.doraemon.windsend.protocol.WireFrameCodec
@@ -336,6 +337,32 @@ class WindSendSession(
             )
         }
         ensureOk(head)
+    }
+
+    /**
+     * Pushes relay server configuration to desktop `windSend-rs` (`setRelayServer`).
+     */
+    suspend fun setRelayServer(
+        request: SetRelayServerRequest,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ) {
+        val payloadBytes = WireFrameCodec.wireJson.encodeToString(request)
+            .toByteArray(StandardCharsets.UTF_8)
+        val auth = authGenerator.generate(targetIp)
+        val head = RouteRequestHead(
+            action = RouteAction.SET_RELAY_SERVER,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            dataLen = payloadBytes.size.toLong(),
+        )
+        val response = exchange(
+            request = head,
+            body = payloadBytes,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+        )
+        ensureOk(response.head)
     }
 
     /**
