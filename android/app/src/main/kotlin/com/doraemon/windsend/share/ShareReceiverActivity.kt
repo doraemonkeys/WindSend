@@ -24,6 +24,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProvideAppLocale
+import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.transfer.TransferForegroundService
@@ -54,6 +56,7 @@ import kotlinx.coroutines.withContext
 class ShareReceiverActivity : ComponentActivity() {
     private lateinit var graph: AppGraph
     private var shareOpId: String = ""
+    private var sendAttemptCount: Int = 0
     private var payload: SharedPayload = SharedPayload.Empty
     private val sheetState = mutableStateOf<ShareSheetState>(ShareSheetState.LoadingDevices)
     private val sheetVisible = mutableStateOf(true)
@@ -185,6 +188,10 @@ class ShareReceiverActivity : ComponentActivity() {
                             )
                             finishImmediately()
                         },
+                        onOpenDiagnostics = { opId ->
+                            startActivity(MainActivity.createDiagnosticsIntent(this, opId))
+                            finishImmediately()
+                        },
                         onDismiss = ::dismissWithAnimation,
                     )
                 }
@@ -242,6 +249,24 @@ class ShareReceiverActivity : ComponentActivity() {
         activeSendingDevice = device
         sheetState.value = ShareSheetState.Sending(device)
         graph.shareShortcuts.reportDeviceUsedAsync(device.id)
+        val attemptIndex = sendAttemptCount++
+        val attemptOpId = if (attemptIndex == 0) {
+            shareOpId
+        } else {
+            graph.diagnostics.nextOperationId().also { retryOpId ->
+                graph.diagnostics.record(
+                    level = DiagnosticLevel.INFO,
+                    stage = DiagnosticStage.SHARE,
+                    event = "share.send.retry",
+                    opId = retryOpId,
+                    deviceId = device.id,
+                    fields = mapOf(
+                        "attempt" to (attemptIndex + 1).toString(),
+                        "initialShareOpId" to shareOpId,
+                    ),
+                )
+            }
+        }
 
         activeSendJob = lifecycleScope.launch {
             try {
@@ -255,7 +280,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     SharedPayload.Empty -> finish()
 
                     is SharedPayload.TextOnly -> {
-                        withContext(DiagnosticOperationContext(shareOpId)) {
+                        withContext(DiagnosticOperationContext(attemptOpId)) {
                             graph.deviceOperations.sendTextToDevice(deviceId = device.id, text = content.text)
                         }
                         completeAndFinish(device)
@@ -266,7 +291,7 @@ class ShareReceiverActivity : ComponentActivity() {
                             deviceId = device.id,
                             uris = content.uris,
                             emitGlobalCompletionEvent = false,
-                            opId = shareOpId,
+                            opId = attemptOpId,
                         )
                         activeTransferHandle.value = handle
                         when (val outcome = handle.awaitOutcome()) {
@@ -274,7 +299,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                 val caption = content.companionText
                                 if (!caption.isNullOrBlank()) {
                                     runCatching {
-                                        withContext(DiagnosticOperationContext(shareOpId)) {
+                                        withContext(DiagnosticOperationContext(attemptOpId)) {
                                             graph.deviceOperations.sendTextToDevice(
                                                 deviceId = device.id,
                                                 text = caption,
@@ -292,6 +317,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                     device = device,
                                     failure = ShareFailure.Transfer(outcome),
                                     allDevices = allDevices,
+                                    diagnosticOpId = outcome.diagnosticOpId ?: attemptOpId,
                                 )
                             }
                         }
@@ -301,10 +327,25 @@ class ShareReceiverActivity : ComponentActivity() {
                 if (!handedOffToBackground) finish()
             } catch (err: Throwable) {
                 if (!handedOffToBackground) {
+                    if (err !is ProtocolException) {
+                        graph.diagnostics.record(
+                            level = DiagnosticLevel.ERROR,
+                            stage = DiagnosticStage.SHARE,
+                            event = "share.send.failed",
+                            opId = attemptOpId,
+                            deviceId = device.id,
+                            errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+                            fields = mapOf(
+                                "errorType" to err::class.java.simpleName,
+                                "errorMessage" to (err.message ?: "no message"),
+                            ),
+                        )
+                    }
                     sheetState.value = ShareSheetState.Failed(
                         device = device,
                         failure = ShareFailure.Error(err),
                         allDevices = allDevices,
+                        diagnosticOpId = attemptOpId,
                     )
                 }
             } finally {

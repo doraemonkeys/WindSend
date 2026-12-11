@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.delay
 
 sealed interface FeedbackOpenTarget {
@@ -136,7 +137,7 @@ fun ActionFeedbackBar(
 
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .centeredMaxContentWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             shape = RoundedCornerShape(16.dp),
             color = containerColor,

@@ -1,11 +1,15 @@
 package com.doraemon.windsend.data
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.share.shouldDismissSheetDrag
 import com.doraemon.windsend.ui.device.VisibleDragSlot
 import com.doraemon.windsend.ui.device.computeDragSwapTargetIndex
 import com.doraemon.windsend.ui.device.reconcileOrderedDeviceIds
+import com.doraemon.windsend.ui.layout.withoutBottom
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -101,6 +105,22 @@ class DeviceNameAndUxHelpersTest {
         assertTrue(shouldDismissSheetDrag(offsetPx = 96f, velocityPxPerSec = 0f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
         assertTrue(shouldDismissSheetDrag(offsetPx = 20f, velocityPxPerSec = 600f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
         assertFalse(shouldDismissSheetDrag(offsetPx = 0f, velocityPxPerSec = -800f, dismissDistancePx = 96f, dismissVelocityPxPerSec = 560f))
+    }
+
+    @Test
+    fun paddingWithoutBottomPreservesTopAndSidesWhileClearingBottomInset() {
+        val insets = PaddingValues(start = 8.dp, top = 64.dp, end = 12.dp, bottom = 28.dp)
+        val strippedLtr = insets.withoutBottom(LayoutDirection.Ltr)
+        assertEquals(8.dp, strippedLtr.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(64.dp, strippedLtr.calculateTopPadding())
+        assertEquals(12.dp, strippedLtr.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, strippedLtr.calculateBottomPadding())
+
+        val strippedRtl = insets.withoutBottom(LayoutDirection.Rtl)
+        assertEquals(12.dp, strippedRtl.calculateLeftPadding(LayoutDirection.Rtl))
+        assertEquals(64.dp, strippedRtl.calculateTopPadding())
+        assertEquals(8.dp, strippedRtl.calculateRightPadding(LayoutDirection.Rtl))
+        assertEquals(0.dp, strippedRtl.calculateBottomPadding())
     }
 
     private fun sampleDevice(id: String, ip: String): DeviceProfile = DeviceProfile(

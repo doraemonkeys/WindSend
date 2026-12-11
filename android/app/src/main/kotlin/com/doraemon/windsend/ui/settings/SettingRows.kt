@@ -1,22 +1,58 @@
 package com.doraemon.windsend.ui.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 
 internal const val DISABLED_CONTENT_ALPHA: Float = 0.38f
+private const val SECTION_CARD_BORDER_ALPHA: Float = 0.72f
+
+/**
+ * Grouped Material 3 card container for Settings and Device Settings sections.
+ *
+ * Uses `surfaceContainerLow` plus a hairline outline border (and transparent inner `ListItem`
+ * containers via [listItemColorsForEnabled]) so grouped rows stay visually distinct from the
+ * page surface instead of blending flatly into `colorScheme.surface`.
+ */
+@Composable
+internal fun SettingsSectionCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    OutlinedCard(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SECTION_CARD_BORDER_ALPHA),
+        ),
+        content = content,
+    )
+}
 
 @Composable
 internal fun listItemColorsForEnabled(enabled: Boolean): ListItemColors {
-    if (enabled) return ListItemDefaults.colors()
+    if (enabled) {
+        return ListItemDefaults.colors(containerColor = Color.Transparent)
+    }
     val dimmed = MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_CONTENT_ALPHA)
     return ListItemDefaults.colors(
+        containerColor = Color.Transparent,
         headlineColor = dimmed,
         supportingColor = dimmed,
         leadingIconColor = dimmed,

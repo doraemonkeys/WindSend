@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.device
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,7 +20,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -49,6 +50,9 @@ import com.doraemon.windsend.protocol.tls.CertificateSummary
 import com.doraemon.windsend.protocol.tls.SniSelector
 import com.doraemon.windsend.protocol.tls.TlsServerIdentity
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
+import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -110,6 +114,7 @@ fun CertificateDetailScreen(
         return
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     var draftPem by remember(device.id) { mutableStateOf(device.trustedCertificatePem) }
     var parseOutcome by remember(device.id) {
@@ -159,64 +164,75 @@ fun CertificateDetailScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(innerPadding.withoutBottom(layoutDirection))
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .centeredMaxContentWidth()
+                    .padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 16.dp + innerPadding.calculateBottomPadding(),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SettingsSectionCard {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.cert_detail_pem_title),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        TextButton(onClick = { parseOutcome = parseCertificatePem(draftPem) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cert_detail_pem_title),
+                                style = MaterialTheme.typography.titleMedium,
                             )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(stringResource(R.string.cert_detail_parse))
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = draftPem,
-                        onValueChange = { next ->
-                            draftPem = next
-                            if (parseOutcome is CertParseOutcome.Error) {
-                                parseOutcome = CertParseOutcome.Empty
+                            TextButton(onClick = { parseOutcome = parseCertificatePem(draftPem) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(stringResource(R.string.cert_detail_parse))
                             }
-                        },
-                        minLines = 5,
-                        maxLines = 10,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                        }
+
+                        OutlinedTextField(
+                            value = draftPem,
+                            onValueChange = { next ->
+                                draftPem = next
+                                if (parseOutcome is CertParseOutcome.Error) {
+                                    parseOutcome = CertParseOutcome.Empty
+                                }
+                            },
+                            minLines = 5,
+                            maxLines = 10,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
-            }
 
-            when (val current = parseOutcome) {
-                CertParseOutcome.Empty -> Unit
-                is CertParseOutcome.Error -> StatusBanner(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    text = "${stringResource(R.string.cert_detail_parse_error)}: ${current.message}",
-                )
+                when (val current = parseOutcome) {
+                    CertParseOutcome.Empty -> Unit
+                    is CertParseOutcome.Error -> StatusBanner(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        text = "${stringResource(R.string.cert_detail_parse_error)}: ${current.message}",
+                    )
 
-                is CertParseOutcome.Parsed -> CertificateMetadataCard(parsed = current.view)
+                    is CertParseOutcome.Parsed -> CertificateMetadataCard(parsed = current.view)
+                }
             }
         }
     }
@@ -235,7 +251,7 @@ private fun CertificateMetadataCard(parsed: ParsedCertView) {
     val validityRange = "${formatCertEpoch(summary.notBeforeEpochMs)} – ${formatCertEpoch(summary.notAfterEpochMs)} ($statusText)"
     val allSans = summary.dnsSans + summary.ipSans
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    SettingsSectionCard {
         SelectionContainer {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),

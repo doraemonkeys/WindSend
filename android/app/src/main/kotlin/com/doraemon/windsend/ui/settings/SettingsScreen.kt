@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -59,6 +59,8 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncPolicy
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.transfer.TransferNotificationManager
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +83,7 @@ fun SettingsScreen(
     onOpenDiagnostics: () -> Unit,
 ) {
     val context = LocalContext.current
+    val layoutDirection = LocalLayoutDirection.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
@@ -138,207 +141,226 @@ fun SettingsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(innerPadding.withoutBottom(layoutDirection))
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            SectionTitle(stringResource(R.string.settings_section_general))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    modifier = Modifier.clickable { showDeviceNameDialog = true },
-                    headlineContent = { Text(stringResource(R.string.settings_local_device_name)) },
-                    supportingContent = { Text(settings.localDeviceName) },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_smartphone), contentDescription = null)
-                    },
-                    trailingContent = {
-                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                    },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { fileDirPicker.launch(null) },
-                    headlineContent = { Text(stringResource(R.string.settings_file_save_dir)) },
-                    supportingContent = {
-                        Text(
-                            text = fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
-                    },
-                    trailingContent = {
-                        if (settings.fileSaveTreeUri != null) {
-                            TextButton(onClick = { onFileSaveTreeChanged(null) }) {
-                                Text(stringResource(R.string.settings_save_dir_reset))
-                            }
-                        } else {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        }
-                    },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { imageDirPicker.launch(null) },
-                    headlineContent = { Text(stringResource(R.string.settings_image_save_dir)) },
-                    supportingContent = {
-                        Text(
-                            text = imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_image), contentDescription = null)
-                    },
-                    trailingContent = {
-                        if (settings.imageSaveTreeUri != null) {
-                            TextButton(onClick = { onImageSaveTreeChanged(null) }) {
-                                Text(stringResource(R.string.settings_save_dir_reset))
-                            }
-                        } else {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        }
-                    },
-                )
-                HorizontalDivider()
-                val pullSyncLabel = when (settings.pullSyncPolicy) {
-                    PullSyncPolicy.DISABLED -> stringResource(R.string.settings_pull_sync_disabled)
-                    PullSyncPolicy.FIRST_DEVICE -> stringResource(R.string.settings_pull_sync_first)
-                    PullSyncPolicy.SPECIFIC_DEVICE -> {
-                        devices.firstOrNull { it.id == settings.pullSyncDeviceId }?.name
-                            ?: stringResource(R.string.settings_pull_sync_first)
-                    }
-                }
-                ListItem(
-                    modifier = Modifier.clickable { showPullSyncDialog = true },
-                    headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
-                    supportingContent = {
-                        Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
-                    },
-                    trailingContent = {
-                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                    },
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
-                    HorizontalDivider()
+            Column(
+                modifier = Modifier
+                    .centeredMaxContentWidth()
+                    .padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 16.dp + innerPadding.calculateBottomPadding(),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SectionTitle(stringResource(R.string.settings_section_general))
+                SettingsSectionCard {
                     ListItem(
-                        modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
-                        headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
-                        supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
+                        modifier = Modifier.clickable { showDeviceNameDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_local_device_name)) },
+                        supportingContent = { Text(settings.localDeviceName) },
                         leadingContent = {
-                            Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
+                            Icon(painterResource(R.drawable.ic_smartphone), contentDescription = null)
                         },
                         trailingContent = {
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { fileDirPicker.launch(null) },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_file_save_dir)) },
+                        supportingContent = {
+                            Text(
+                                text = fileSaveDisplay ?: stringResource(R.string.settings_file_save_dir_default),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
+                        },
+                        trailingContent = {
+                            if (settings.fileSaveTreeUri != null) {
+                                TextButton(onClick = { onFileSaveTreeChanged(null) }) {
+                                    Text(stringResource(R.string.settings_save_dir_reset))
+                                }
+                            } else {
+                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                            }
+                        },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { imageDirPicker.launch(null) },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_image_save_dir)) },
+                        supportingContent = {
+                            Text(
+                                text = imageSaveDisplay ?: stringResource(R.string.settings_image_save_dir_default),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_image), contentDescription = null)
+                        },
+                        trailingContent = {
+                            if (settings.imageSaveTreeUri != null) {
+                                TextButton(onClick = { onImageSaveTreeChanged(null) }) {
+                                    Text(stringResource(R.string.settings_save_dir_reset))
+                                }
+                            } else {
+                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                            }
+                        },
+                    )
+                    HorizontalDivider()
+                    val pullSyncLabel = when (settings.pullSyncPolicy) {
+                        PullSyncPolicy.DISABLED -> stringResource(R.string.settings_pull_sync_disabled)
+                        PullSyncPolicy.FIRST_DEVICE -> stringResource(R.string.settings_pull_sync_first)
+                        PullSyncPolicy.SPECIFIC_DEVICE -> {
+                            devices.firstOrNull { it.id == settings.pullSyncDeviceId }?.name
+                                ?: stringResource(R.string.settings_pull_sync_first)
+                        }
+                    }
+                    ListItem(
+                        modifier = Modifier.clickable { showPullSyncDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
+                        supportingContent = {
+                            Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
+                        HorizontalDivider()
+                        ListItem(
+                            modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
+                            colors = listItemColorsForEnabled(true),
+                            headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
+                            supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
+                            leadingContent = {
+                                Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
+                            },
+                            trailingContent = {
+                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                            },
+                        )
+                    }
                 }
-            }
 
-            SectionTitle(stringResource(R.string.settings_section_appearance))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                val languageLabel = when (settings.appLanguage) {
-                    AppLanguage.FOLLOW_SYSTEM -> stringResource(R.string.settings_language_system)
-                    AppLanguage.ENGLISH -> stringResource(R.string.settings_language_english)
-                    AppLanguage.CHINESE -> stringResource(R.string.settings_language_chinese)
-                }
-                ListItem(
-                    modifier = Modifier.clickable { showLanguageDialog = true },
-                    headlineContent = { Text(stringResource(R.string.settings_language)) },
-                    supportingContent = { Text(languageLabel) },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_language), contentDescription = null)
-                    },
-                    trailingContent = {
-                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                    },
-                )
-                HorizontalDivider()
-                SwitchSettingRow(
-                    headlineContent = { Text(stringResource(R.string.settings_follow_system_theme)) },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_brightness_auto), contentDescription = null)
-                    },
-                    checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
-                    onCheckedChange = onFollowSystemThemeChanged,
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SectionTitle(stringResource(R.string.settings_section_appearance))
+                SettingsSectionCard {
+                    val languageLabel = when (settings.appLanguage) {
+                        AppLanguage.FOLLOW_SYSTEM -> stringResource(R.string.settings_language_system)
+                        AppLanguage.ENGLISH -> stringResource(R.string.settings_language_english)
+                        AppLanguage.CHINESE -> stringResource(R.string.settings_language_chinese)
+                    }
+                    ListItem(
+                        modifier = Modifier.clickable { showLanguageDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_language)) },
+                        supportingContent = { Text(languageLabel) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_language), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
                     HorizontalDivider()
                     SwitchSettingRow(
-                        headlineContent = { Text(stringResource(R.string.settings_dynamic_color)) },
-                        supportingContent = { Text(stringResource(R.string.settings_dynamic_color_subtitle)) },
+                        headlineContent = { Text(stringResource(R.string.settings_follow_system_theme)) },
                         leadingContent = {
-                            Icon(painterResource(R.drawable.ic_palette), contentDescription = null)
+                            Icon(painterResource(R.drawable.ic_brightness_auto), contentDescription = null)
                         },
-                        checked = settings.useDynamicColor,
-                        onCheckedChange = onDynamicColorChanged,
+                        checked = settings.themePreference == ThemePreference.FOLLOW_SYSTEM,
+                        onCheckedChange = onFollowSystemThemeChanged,
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        HorizontalDivider()
+                        SwitchSettingRow(
+                            headlineContent = { Text(stringResource(R.string.settings_dynamic_color)) },
+                            supportingContent = { Text(stringResource(R.string.settings_dynamic_color_subtitle)) },
+                            leadingContent = {
+                                Icon(painterResource(R.drawable.ic_palette), contentDescription = null)
+                            },
+                            checked = settings.useDynamicColor,
+                            onCheckedChange = onDynamicColorChanged,
+                        )
+                    }
                 }
-            }
 
-            SectionTitle(stringResource(R.string.settings_section_diagnostics))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Box {
+                SectionTitle(stringResource(R.string.settings_section_diagnostics))
+                SettingsSectionCard {
+                    Box {
+                        ListItem(
+                            modifier = Modifier.clickable { showLevelMenu = true },
+                            colors = listItemColorsForEnabled(true),
+                            headlineContent = { Text(stringResource(R.string.settings_min_log_level)) },
+                            supportingContent = { Text(settings.diagnosticMinLevel.name) },
+                            leadingContent = {
+                                Icon(painterResource(R.drawable.ic_tune), contentDescription = null)
+                            },
+                            trailingContent = {
+                                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = showLevelMenu,
+                            onDismissRequest = { showLevelMenu = false },
+                        ) {
+                            DiagnosticLevel.entries.forEach { level ->
+                                DropdownMenuItem(
+                                    text = { Text(level.name) },
+                                    onClick = {
+                                        showLevelMenu = false
+                                        onDiagnosticLevelChanged(level)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    val startupSummary = startupMetrics.firstFrameMillis?.let {
+                        stringResource(R.string.settings_first_frame_ms, it)
+                    } ?: stringResource(R.string.settings_measuring_cold_start)
                     ListItem(
-                        modifier = Modifier.clickable { showLevelMenu = true },
-                        headlineContent = { Text(stringResource(R.string.settings_min_log_level)) },
-                        supportingContent = { Text(settings.diagnosticMinLevel.name) },
+                        modifier = Modifier.clickable(onClick = onOpenDiagnostics),
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_diagnostics_entry)) },
+                        supportingContent = {
+                            Text(
+                                pluralStringResource(
+                                    R.plurals.settings_diagnostics_summary,
+                                    recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                                    recordedEventCount,
+                                    startupSummary,
+                                ),
+                            )
+                        },
                         leadingContent = {
-                            Icon(painterResource(R.drawable.ic_tune), contentDescription = null)
+                            Icon(painterResource(R.drawable.ic_bug_report), contentDescription = null)
                         },
                         trailingContent = {
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
-                    DropdownMenu(
-                        expanded = showLevelMenu,
-                        onDismissRequest = { showLevelMenu = false },
-                    ) {
-                        DiagnosticLevel.entries.forEach { level ->
-                            DropdownMenuItem(
-                                text = { Text(level.name) },
-                                onClick = {
-                                    showLevelMenu = false
-                                    onDiagnosticLevelChanged(level)
-                                },
-                            )
-                        }
-                    }
                 }
-                HorizontalDivider()
-                val startupSummary = startupMetrics.firstFrameMillis?.let {
-                    stringResource(R.string.settings_first_frame_ms, it)
-                } ?: stringResource(R.string.settings_measuring_cold_start)
-                ListItem(
-                    modifier = Modifier.clickable(onClick = onOpenDiagnostics),
-                    headlineContent = { Text(stringResource(R.string.settings_diagnostics_entry)) },
-                    supportingContent = {
-                        Text(
-                            pluralStringResource(
-                                R.plurals.settings_diagnostics_summary,
-                                recordedEventCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                recordedEventCount,
-                                startupSummary,
-                            ),
-                        )
-                    },
-                    leadingContent = {
-                        Icon(painterResource(R.drawable.ic_bug_report), contentDescription = null)
-                    },
-                    trailingContent = {
-                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                    },
-                )
             }
         }
     }

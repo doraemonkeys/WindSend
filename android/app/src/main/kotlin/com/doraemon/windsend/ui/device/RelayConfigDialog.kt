@@ -37,12 +37,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.ui.home.StatusBanner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class RelayTestStatus {
@@ -55,8 +57,10 @@ private enum class RelayTestStatus {
 @Composable
 fun RelayConfigDialog(
     device: DeviceProfile,
+    nextDiagnosticOpId: () -> String,
     onTestRelay: suspend (host: String, port: Int, secretKey: String?, cachedKdf: RelayKdfCache?) -> RelayPingResult,
     onSave: (serverAddress: String, secretKey: String?, kdfCache: RelayKdfCache?) -> Unit,
+    onOpenDiagnostics: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
@@ -72,6 +76,7 @@ fun RelayConfigDialog(
     var obscurePassword by remember { mutableStateOf(true) }
     var testStatus by remember { mutableStateOf(RelayTestStatus.IDLE) }
     var testMessage by remember { mutableStateOf<String?>(null) }
+    var testFailedOpId by remember { mutableStateOf<String?>(null) }
     val testedKdfCache = remember(device.id) { mutableMapOf<String, RelayKdfCache?>() }
 
     fun cacheKey(h: String, p: Int, secret: String?): String = "$h|$p|${secret ?: "<none>"}"
@@ -80,6 +85,7 @@ fun RelayConfigDialog(
         if (testStatus != RelayTestStatus.IDLE) {
             testStatus = RelayTestStatus.IDLE
             testMessage = null
+            testFailedOpId = null
         }
     }
 
@@ -219,15 +225,19 @@ fun RelayConfigDialog(
 
                         testStatus = RelayTestStatus.TESTING
                         testMessage = resources.getString(R.string.device_settings_relay_testing)
-                        scope.launch {
-                            runCatching {
-                                onTestRelay(cleanHost, port, secret, existingCache)
-                            }.onSuccess { result ->
+                        testFailedOpId = null
+                        val opId = nextDiagnosticOpId()
+                        scope.launch(DiagnosticOperationContext(opId)) {
+                            try {
+                                val result = onTestRelay(cleanHost, port, secret, existingCache)
                                 testedKdfCache[key] = result.kdfCache
                                 testStatus = RelayTestStatus.SUCCESS
                                 testMessage = resources.getString(R.string.device_settings_relay_test_ok)
-                            }.onFailure { err ->
+                            } catch (err: CancellationException) {
+                                throw err
+                            } catch (err: Throwable) {
                                 testStatus = RelayTestStatus.ERROR
+                                testFailedOpId = opId
                                 testMessage = UserErrorMessageMapper.formatThrowable(resources, err)
                             }
                         }
@@ -257,7 +267,28 @@ fun RelayConfigDialog(
                             MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     }
-                    StatusBanner(containerColor = bg, contentColor = fg, text = msg)
+                    val failedOpId = testFailedOpId
+                    StatusBanner(
+                        containerColor = bg,
+                        contentColor = fg,
+                        text = msg,
+                        actionLabel = if (testStatus == RelayTestStatus.ERROR &&
+                            !failedOpId.isNullOrBlank() &&
+                            onOpenDiagnostics != null
+                        ) {
+                            stringResource(R.string.feedback_action_diagnostics)
+                        } else {
+                            null
+                        },
+                        onAction = if (testStatus == RelayTestStatus.ERROR &&
+                            !failedOpId.isNullOrBlank() &&
+                            onOpenDiagnostics != null
+                        ) {
+                            { onOpenDiagnostics(failedOpId) }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
         },

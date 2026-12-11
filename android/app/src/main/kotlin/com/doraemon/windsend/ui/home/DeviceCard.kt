@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,12 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,137 +84,89 @@ fun DeviceCard(
     val clipboardActionsEnabled = !isBusy
     val transferActionsEnabled = !isBusy && activeTransfer == null
 
-    Card(
+    val subtitle = when {
+        device.isRelayOnly -> stringResource(
+            R.string.device_subtitle_relay_only,
+            device.displayAuthority,
+        )
+
+        device.canUseRelay -> stringResource(
+            R.string.device_subtitle_with_relay,
+            device.displayAuthority,
+        )
+
+        else -> device.displayAuthority
+    }
+
+    // Use ElevatedCard (surfaceContainerLow + subtle elevation) matching Flutter M3 Card tone,
+    // instead of filled Card's heavy surfaceContainerHighest gray fill.
+    ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = { onToggleExpanded(!device.unfolded) },
-                            onLongClick = { showContextMenu = true },
-                        )
-                        .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { onToggleExpanded(!device.unfolded) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showContextMenu = true
+                        },
+                    )
+                    .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+                    ),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = device.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onQuickText,
+                    enabled = clipboardActionsEnabled,
                 ) {
                     Icon(
-                        painter = painterResource(
-                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        painter = painterResource(R.drawable.ic_edit_note),
+                        contentDescription = stringResource(R.string.device_action_quick_text),
+                        tint = if (clipboardActionsEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
                     )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = device.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val subtitle = when {
-                            device.isRelayOnly -> stringResource(
-                                R.string.device_subtitle_relay_only,
-                                device.displayAuthority,
-                            )
-
-                            device.canUseRelay -> stringResource(
-                                R.string.device_subtitle_with_relay,
-                                device.displayAuthority,
-                            )
-
-                            else -> device.displayAuthority
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = onQuickText,
-                        enabled = clipboardActionsEnabled,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_edit_note),
-                            contentDescription = stringResource(R.string.device_action_quick_text),
-                        )
-                    }
-                    val expandArrowRotation by animateFloatAsState(
-                        targetValue = if (device.unfolded) 180f else 0f,
-                        animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS),
-                        label = "deviceCardExpandArrow",
-                    )
-                    IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_expand_more),
-                            contentDescription = stringResource(
-                                if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
-                            ),
-                            modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
-                        )
-                    }
                 }
-
-                DropdownMenu(
-                    expanded = showContextMenu,
-                    onDismissRequest = { showContextMenu = false },
-                ) {
-                    if (device.actionPasteFile) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.device_menu_send_folder)) },
-                            leadingIcon = {
-                                Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
-                            },
-                            enabled = transferActionsEnabled,
-                            onClick = {
-                                showContextMenu = false
-                                onTransferFolder()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_menu_test_connection)) },
-                        leadingIcon = {
-                            Icon(painterResource(R.drawable.ic_radar), contentDescription = null)
-                        },
-                        enabled = clipboardActionsEnabled,
-                        onClick = {
-                            showContextMenu = false
-                            onPing()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_menu_sync_clipboard)) },
-                        leadingIcon = {
-                            Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
-                        },
-                        enabled = clipboardActionsEnabled,
-                        onClick = {
-                            showContextMenu = false
-                            onSyncClipboard()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_menu_edit)) },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                        onClick = {
-                            showContextMenu = false
-                            onEdit()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_menu_delete)) },
-                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-                        onClick = {
-                            showContextMenu = false
-                            onDelete()
-                        },
+                val expandArrowRotation by animateFloatAsState(
+                    targetValue = if (device.unfolded) 180f else 0f,
+                    animationSpec = tween(durationMillis = EXPAND_CHEVRON_ANIM_MS),
+                    label = "deviceCardExpandArrow",
+                )
+                IconButton(onClick = { onToggleExpanded(!device.unfolded) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_expand_more),
+                        contentDescription = stringResource(
+                            if (device.unfolded) R.string.device_action_collapse else R.string.device_action_expand,
+                        ),
+                        modifier = Modifier.graphicsLayer { rotationZ = expandArrowRotation },
                     )
                 }
             }
@@ -283,6 +230,21 @@ fun DeviceCard(
                 }
             }
         }
+    }
+
+    if (showContextMenu) {
+        DeviceActionsDialog(
+            device = device,
+            subtitle = subtitle,
+            clipboardActionsEnabled = clipboardActionsEnabled,
+            transferActionsEnabled = transferActionsEnabled,
+            onTransferFolder = onTransferFolder,
+            onPing = onPing,
+            onSyncClipboard = onSyncClipboard,
+            onEdit = onEdit,
+            onDelete = onDelete,
+            onDismiss = { showContextMenu = false },
+        )
     }
 }
 

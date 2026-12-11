@@ -3,7 +3,9 @@ package com.doraemon.windsend.ui.device
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,7 +23,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -53,7 +55,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -61,8 +65,12 @@ import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
+import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
 import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -90,12 +98,16 @@ private enum class InlineFieldEdit {
 fun DeviceSettingsScreen(
     device: DeviceProfile?,
     existingDevices: List<DeviceProfile>,
+    nextDiagnosticOpId: () -> String,
+    onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
     onUpdateDevice: (deviceId: String, transform: (DeviceProfile) -> DeviceProfile) -> Unit,
     onOpenCertificateDetail: (String) -> Unit,
     onTestRelay: suspend (host: String, port: Int, secretKey: String?, cachedKdf: RelayKdfCache?) -> RelayPingResult,
     onPushRelayConfig: suspend (DeviceProfile) -> Unit,
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
@@ -127,6 +139,7 @@ fun DeviceSettingsScreen(
     var showRelayInfoDialog by remember { mutableStateOf(false) }
     var pushStatus by remember(device.id) { mutableStateOf(PushRelayStatus.IDLE) }
     var pushMessage by remember(device.id) { mutableStateOf<String?>(null) }
+    var pushFailedOpId by remember(device.id) { mutableStateOf<String?>(null) }
 
     fun updateDevice(transform: (DeviceProfile) -> DeviceProfile) {
         onUpdateDevice(device.id, transform)
@@ -154,240 +167,280 @@ fun DeviceSettingsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(innerPadding.withoutBottom(layoutDirection))
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            SectionHeader(stringResource(R.string.device_settings_section_connection))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.NAME },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.pairing_field_name)) },
-                    supportingContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.HOST },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.pairing_field_host)) },
-                    supportingContent = {
-                        Text(
-                            text = device.ip.ifBlank { stringResource(R.string.device_settings_host_empty_relay_only) },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.PORT },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_tune), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.pairing_field_port)) },
-                    supportingContent = { Text(device.port.toString()) },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.SECRET },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.pairing_field_secret)) },
-                    supportingContent = { Text(maskSecretKey(device.secretKeyHex)) },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable { onOpenCertificateDetail(device.id) },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_security), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.cert_detail_title)) },
-                    supportingContent = {
-                        Text(
-                            text = certSubtitle ?: stringResource(R.string.device_settings_cert_not_set),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_radar), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.pairing_auto_select_ip)) },
-                    checked = device.autoSelect,
-                    enabled = !device.isRelayOnly,
-                    onCheckedChange = { checked -> updateDevice { it.copy(autoSelect = checked) } },
-                )
-            }
-
-            SectionHeader(stringResource(R.string.device_settings_section_relay))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
-                    headlineContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                modifier = Modifier
+                    .centeredMaxContentWidth()
+                    .padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 16.dp + innerPadding.calculateBottomPadding(),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SectionHeader(stringResource(R.string.device_settings_section_connection))
+                SettingsSectionCard {
+                    ListItem(
+                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.NAME },
+                        colors = listItemColorsForEnabled(true),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.pairing_field_name)) },
+                        supportingContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.HOST },
+                        colors = listItemColorsForEnabled(true),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.pairing_field_host)) },
+                        supportingContent = {
                             Text(
-                                text = stringResource(R.string.device_settings_relay_enable),
-                                modifier = Modifier.weight(1f, fill = false),
+                                text = device.ip.ifBlank { stringResource(R.string.device_settings_host_empty_relay_only) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            IconButton(
-                                onClick = { showRelayInfoDialog = true },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = stringResource(R.string.device_settings_relay_info_title),
-                                    modifier = Modifier.size(18.dp),
+                        },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.PORT },
+                        colors = listItemColorsForEnabled(true),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_tune), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.pairing_field_port)) },
+                        supportingContent = { Text(device.port.toString()) },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.SECRET },
+                        colors = listItemColorsForEnabled(true),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.pairing_field_secret)) },
+                        supportingContent = { Text(maskSecretKey(device.secretKeyHex)) },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable { onOpenCertificateDetail(device.id) },
+                        colors = listItemColorsForEnabled(true),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_security), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.cert_detail_title)) },
+                        supportingContent = {
+                            Text(
+                                text = certSubtitle ?: stringResource(R.string.device_settings_cert_not_set),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_radar), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.pairing_auto_select_ip)) },
+                        checked = device.autoSelect,
+                        enabled = !device.isRelayOnly,
+                        onCheckedChange = { checked -> updateDevice { it.copy(autoSelect = checked) } },
+                    )
+                }
+
+                SectionHeader(stringResource(R.string.device_settings_section_relay))
+                SettingsSectionCard {
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
+                        headlineContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = stringResource(R.string.device_settings_relay_enable),
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = { showRelayInfoDialog = true },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = stringResource(R.string.device_settings_relay_info_title),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        },
+                        supportingContent = { Text(stringResource(R.string.device_settings_relay_enable_subtitle)) },
+                        checked = device.enableRelay,
+                        onCheckedChange = { enabled ->
+                            updateDevice { current ->
+                                current.copy(
+                                    enableRelay = enabled,
+                                    onlyUseRelay = if (enabled) current.onlyUseRelay else false,
                                 )
                             }
-                        }
-                    },
-                    supportingContent = { Text(stringResource(R.string.device_settings_relay_enable_subtitle)) },
-                    checked = device.enableRelay,
-                    onCheckedChange = { enabled ->
-                        updateDevice { current ->
-                            current.copy(
-                                enableRelay = enabled,
-                                onlyUseRelay = if (enabled) current.onlyUseRelay else false,
+                        },
+                    )
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_settings_relay_force)) },
+                        supportingContent = { Text(stringResource(R.string.device_settings_relay_force_subtitle)) },
+                        checked = device.onlyUseRelay,
+                        enabled = device.enableRelay,
+                        onCheckedChange = { forced -> updateDevice { it.copy(onlyUseRelay = forced) } },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable(enabled = device.enableRelay) { showRelayConfigDialog = true },
+                        colors = listItemColorsForEnabled(device.enableRelay),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_settings_relay_server)) },
+                        supportingContent = {
+                            Text(
+                                text = device.relayServerAddress.ifBlank {
+                                    stringResource(R.string.device_settings_relay_not_configured)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                    },
-                )
-                HorizontalDivider()
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_settings_relay_force)) },
-                    supportingContent = { Text(stringResource(R.string.device_settings_relay_force_subtitle)) },
-                    checked = device.onlyUseRelay,
-                    enabled = device.enableRelay,
-                    onCheckedChange = { forced -> updateDevice { it.copy(onlyUseRelay = forced) } },
-                )
-                HorizontalDivider()
-                ListItem(
-                    modifier = Modifier.clickable(enabled = device.enableRelay) { showRelayConfigDialog = true },
-                    colors = listItemColorsForEnabled(device.enableRelay),
-                    leadingContent = { Icon(painterResource(R.drawable.ic_link), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_settings_relay_server)) },
-                    supportingContent = {
-                        Text(
-                            text = device.relayServerAddress.ifBlank {
-                                stringResource(R.string.device_settings_relay_not_configured)
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                )
-                HorizontalDivider()
-                val canPushRelay = pushStatus != PushRelayStatus.PUSHING &&
-                    (!device.enableRelay || device.relayEndpointOrNull != null)
-                ListItem(
-                    modifier = Modifier.clickable(enabled = canPushRelay) {
-                        pushStatus = PushRelayStatus.PUSHING
-                        pushMessage = null
-                        scope.launch {
-                            runCatching { onPushRelayConfig(device) }
-                                .onSuccess {
+                        },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    )
+                    HorizontalDivider()
+                    val canPushRelay = pushStatus != PushRelayStatus.PUSHING &&
+                        (!device.enableRelay || device.relayEndpointOrNull != null)
+                    ListItem(
+                        modifier = Modifier.clickable(enabled = canPushRelay) {
+                            pushStatus = PushRelayStatus.PUSHING
+                            pushMessage = null
+                            pushFailedOpId = null
+                            val opId = nextDiagnosticOpId()
+                            scope.launch(DiagnosticOperationContext(opId)) {
+                                try {
+                                    onPushRelayConfig(device)
                                     pushStatus = PushRelayStatus.SUCCESS
                                     pushMessage = resources.getString(
                                         R.string.device_settings_relay_push_success,
                                     )
-                                }
-                                .onFailure { err ->
+                                } catch (err: CancellationException) {
+                                    throw err
+                                } catch (err: Throwable) {
+                                    if (err !is ProtocolException) {
+                                        onRecordActionFailure(device.id, opId, err)
+                                    }
                                     pushStatus = PushRelayStatus.FAILED
+                                    pushFailedOpId = opId
                                     pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
                                 }
-                        }
-                    },
-                    colors = listItemColorsForEnabled(canPushRelay),
-                    leadingContent = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_settings_relay_push)) },
-                    supportingContent = {
-                        val supportingColor = when {
-                            !canPushRelay && pushStatus == PushRelayStatus.IDLE ->
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            }
+                        },
+                        colors = listItemColorsForEnabled(canPushRelay),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_settings_relay_push)) },
+                        supportingContent = {
+                            val supportingColor = when {
+                                !canPushRelay && pushStatus == PushRelayStatus.IDLE ->
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
 
-                            pushStatus == PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
-                            pushStatus == PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        Text(
-                            text = pushMessage ?: stringResource(R.string.device_settings_relay_push_subtitle),
-                            color = supportingColor,
-                        )
-                    },
-                    trailingContent = {
-                        when (pushStatus) {
-                            PushRelayStatus.PUSHING -> CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                            )
+                                pushStatus == PushRelayStatus.FAILED -> MaterialTheme.colorScheme.error
+                                pushStatus == PushRelayStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Column {
+                                Text(
+                                    text = pushMessage ?: stringResource(R.string.device_settings_relay_push_subtitle),
+                                    color = supportingColor,
+                                )
+                                val failedOpId = pushFailedOpId
+                                if (pushStatus == PushRelayStatus.FAILED && !failedOpId.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = { onOpenDiagnostics(failedOpId) },
+                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_bug_report),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(stringResource(R.string.feedback_action_diagnostics))
+                                    }
+                                }
+                            }
+                        },
+                        trailingContent = {
+                            when (pushStatus) {
+                                PushRelayStatus.PUSHING -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
 
-                            PushRelayStatus.SUCCESS -> Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                                PushRelayStatus.SUCCESS -> Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
 
-                            PushRelayStatus.FAILED -> Icon(
-                                imageVector = Icons.Outlined.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
+                                PushRelayStatus.FAILED -> Icon(
+                                    imageVector = Icons.Outlined.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
 
-                            PushRelayStatus.IDLE -> Icon(
-                                painter = painterResource(R.drawable.ic_send),
-                                contentDescription = stringResource(R.string.device_settings_relay_push),
-                            )
-                        }
-                    },
-                )
-            }
+                                PushRelayStatus.IDLE -> Icon(
+                                    painter = painterResource(R.drawable.ic_send),
+                                    contentDescription = stringResource(R.string.device_settings_relay_push),
+                                )
+                            }
+                        },
+                    )
+                }
 
-            SectionHeader(stringResource(R.string.device_settings_section_transfer))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ThreadSliderRow(
-                    labelRes = R.string.device_settings_upload_threads,
-                    value = device.uploadThreads,
-                    onValueChangeFinished = { threads -> updateDevice { it.copy(uploadThreads = threads) } },
-                )
-                HorizontalDivider()
-                ThreadSliderRow(
-                    labelRes = R.string.device_settings_download_threads,
-                    value = device.downloadThreads,
-                    onValueChangeFinished = { threads -> updateDevice { it.copy(downloadThreads = threads) } },
-                )
-            }
+                SectionHeader(stringResource(R.string.device_settings_section_transfer))
+                SettingsSectionCard {
+                    ThreadSliderRow(
+                        labelRes = R.string.device_settings_upload_threads,
+                        value = device.uploadThreads,
+                        onValueChangeFinished = { threads -> updateDevice { it.copy(uploadThreads = threads) } },
+                    )
+                    HorizontalDivider()
+                    ThreadSliderRow(
+                        labelRes = R.string.device_settings_download_threads,
+                        value = device.downloadThreads,
+                        onValueChangeFinished = { threads -> updateDevice { it.copy(downloadThreads = threads) } },
+                    )
+                }
 
-            SectionHeader(stringResource(R.string.device_settings_section_actions))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_action_copy)) },
-                    checked = device.actionCopy,
-                    onCheckedChange = { enabled -> updateDevice { it.copy(actionCopy = enabled) } },
-                )
-                HorizontalDivider()
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_action_push)) },
-                    checked = device.actionPasteText,
-                    onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteText = enabled) } },
-                )
-                HorizontalDivider()
-                SwitchSettingRow(
-                    leadingContent = { Icon(painterResource(R.drawable.ic_file_present), contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.device_action_transfer_file)) },
-                    checked = device.actionPasteFile,
-                    onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteFile = enabled) } },
-                )
+                SectionHeader(stringResource(R.string.device_settings_section_actions))
+                SettingsSectionCard {
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_action_copy)) },
+                        checked = device.actionCopy,
+                        onCheckedChange = { enabled -> updateDevice { it.copy(actionCopy = enabled) } },
+                    )
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_action_push)) },
+                        checked = device.actionPasteText,
+                        onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteText = enabled) } },
+                    )
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        leadingContent = { Icon(painterResource(R.drawable.ic_file_present), contentDescription = null) },
+                        headlineContent = { Text(stringResource(R.string.device_action_transfer_file)) },
+                        checked = device.actionPasteFile,
+                        onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteFile = enabled) } },
+                    )
+                }
             }
         }
     }
@@ -408,14 +461,20 @@ fun DeviceSettingsScreen(
     if (showRelayConfigDialog) {
         RelayConfigDialog(
             device = device,
+            nextDiagnosticOpId = nextDiagnosticOpId,
             onTestRelay = onTestRelay,
             onSave = { address, secret, cache ->
                 showRelayConfigDialog = false
                 pushStatus = PushRelayStatus.IDLE
                 pushMessage = null
+                pushFailedOpId = null
                 updateDevice { current ->
                     current.withRelayServer(serverAddress = address, secretKey = secret, kdfCache = cache)
                 }
+            },
+            onOpenDiagnostics = { opId ->
+                showRelayConfigDialog = false
+                onOpenDiagnostics(opId)
             },
             onDismiss = { showRelayConfigDialog = false },
         )

@@ -315,6 +315,18 @@ class AppGraph(
         }
     }
 
+    val isUiHydrated: Boolean
+        get() = settingsStore.isHydrated && deviceRepository.isHydrated
+
+    /**
+     * Suspends strictly on local UI hydration (settings + paired devices JSON), never waiting on
+     * ConnectivityManager registration, so the bounded cold-start splash gate never blocks on IPC.
+     */
+    suspend fun awaitUiHydrated() {
+        settingsStore.awaitHydrated()
+        deviceRepository.awaitHydrated()
+    }
+
     /**
      * Ensures settings (custom localDeviceName / save directories) and, when routing may consult
      * LAN transport availability, the initial network snapshot have hydrated before dialing.

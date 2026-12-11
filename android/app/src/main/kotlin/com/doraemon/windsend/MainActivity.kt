@@ -1,11 +1,15 @@
 package com.doraemon.windsend
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -35,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -45,7 +48,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.lifecycleScope
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
@@ -53,7 +56,10 @@ import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.StartupSplashGate
 import com.doraemon.windsend.transfer.TransferNotificationManager
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
@@ -69,88 +75,16 @@ import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
 
-private sealed interface AppRoute {
-    data object Home : AppRoute
-    data object Settings : AppRoute
-    data class Diagnostics(
-        val initialQuery: String = "",
-        val returnRoute: AppRoute = Settings,
-    ) : AppRoute
-
-    data object DeviceSort : AppRoute
-    data class DeviceSettings(val deviceId: String) : AppRoute
-    data class CertificateDetail(val deviceId: String) : AppRoute
-    data class TextComposer(val deviceId: String) : AppRoute
-
-    fun parent(): AppRoute = when (this) {
-        Home -> Home
-        Settings, DeviceSort, is DeviceSettings, is TextComposer -> Home
-        is Diagnostics -> returnRoute
-        is CertificateDetail -> DeviceSettings(deviceId)
-    }
-
-    fun depth(): Int = when (this) {
-        Home -> 0
-        Settings, DeviceSort, is DeviceSettings, is TextComposer -> 1
-        is CertificateDetail -> 2
-        is Diagnostics -> returnRoute.depth() + 1
-    }
-
-    fun stateKey(): String = when (this) {
-        Home -> "home"
-        Settings -> "settings"
-        DeviceSort -> "device_sort"
-        is DeviceSettings -> "device_settings:$deviceId"
-        is CertificateDetail -> "cert_detail:$deviceId"
-        is TextComposer -> "text_composer:$deviceId"
-        is Diagnostics -> "diagnostics"
-    }
-
-    companion object {
-        private fun encodeSimpleRoute(route: AppRoute): List<String> = when (route) {
-            Home -> listOf("home")
-            Settings -> listOf("settings")
-            DeviceSort -> listOf("device_sort")
-            is DeviceSettings -> listOf("device_settings", route.deviceId)
-            is CertificateDetail -> listOf("cert_detail", route.deviceId)
-            is TextComposer -> listOf("text_composer", route.deviceId)
-            is Diagnostics -> listOf("settings")
-        }
-
-        private fun decodeSimpleRoute(tokens: List<String>): AppRoute = when (tokens.firstOrNull()) {
-            "settings" -> Settings
-            "device_sort" -> DeviceSort
-            "device_settings" -> tokens.getOrNull(1)?.let(::DeviceSettings) ?: Home
-            "cert_detail" -> tokens.getOrNull(1)?.let(::CertificateDetail) ?: Home
-            "text_composer" -> tokens.getOrNull(1)?.let(::TextComposer) ?: Home
-            else -> Home
-        }
-
-        val Saver: Saver<AppRoute, List<String>> = Saver(
-            save = { route ->
-                when (route) {
-                    is Diagnostics -> listOf("diagnostics", route.initialQuery) + encodeSimpleRoute(route.returnRoute)
-                    else -> encodeSimpleRoute(route)
-                }
-            },
-            restore = { saved ->
-                if (saved.firstOrNull() == "diagnostics") {
-                    val query = saved.getOrNull(1).orEmpty()
-                    val returnTokens = if (saved.size > 2) saved.drop(2) else listOf("settings")
-                    Diagnostics(initialQuery = query, returnRoute = decodeSimpleRoute(returnTokens))
-                } else {
-                    decodeSimpleRoute(saved)
-                }
-            },
-        )
-    }
+internal fun extractDiagnosticsQuery(intent: Intent?): String? {
+    return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 class MainActivity : ComponentActivity() {
     private lateinit var appGraph: AppGraph
+    private val pendingDiagnosticsQuery = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
@@ -158,17 +92,72 @@ class MainActivity : ComponentActivity() {
         appGraph = graph
         val settingsStore = graph.settingsStore
         val ops = graph.deviceOperations
+
+        // Hold splash strictly for local UI hydration (settings + devices.json, never network IPC)
+        // with a 50ms hard cap + explicit redraw wakeup so cold start renders the true user theme
+        // and cards on frame 1 without ever stalling launch.
+        val splashGate = StartupSplashGate(
+            isUiHydrated = { graph.isUiHydrated },
+            nowNanos = SystemClock::elapsedRealtimeNanos,
+        )
+        splashScreen.setKeepOnScreenCondition { splashGate.shouldKeepOnScreen() }
+        if (!splashGate.initialWasHydrated) {
+            lifecycleScope.launch {
+                val hydratedInTime = withTimeoutOrNull(StartupSplashGate.DEFAULT_MAX_HOLD_MS) {
+                    graph.awaitUiHydrated()
+                } != null
+                if (!hydratedInTime) {
+                    splashGate.forceTimeoutRelease()
+                } else {
+                    splashGate.shouldKeepOnScreen()
+                }
+                // Force a redraw traversal so SplashScreen's OnPreDrawListener wakes immediately
+                // on hydration or timeout even when Compose has no pending invalidation.
+                window.decorView.postInvalidate()
+            }
+        }
+
+        if (savedInstanceState == null) {
+            consumeDiagnosticsIntent(intent)
+        }
+
         graph.diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.STARTUP,
             event = "main_activity.created",
-            fields = mapOf("recreated" to (savedInstanceState != null).toString()),
+            fields = mapOf(
+                "recreated" to (savedInstanceState != null).toString(),
+                "uiHydrated" to splashGate.initialWasHydrated.toString(),
+            ),
         )
 
-        window.decorView.doOnPreDraw {
-            graph.recordFirstFrameDrawn()
-            reportFullyDrawn()
-        }
+        val contentView = findViewById<View>(android.R.id.content)
+        contentView.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (splashGate.shouldKeepOnScreen()) {
+                        return true
+                    }
+                    if (contentView.viewTreeObserver.isAlive) {
+                        contentView.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    if (!splashGate.initialWasHydrated) {
+                        graph.diagnostics.record(
+                            level = DiagnosticLevel.DEBUG,
+                            stage = DiagnosticStage.STARTUP,
+                            event = "splash_gate.released",
+                            durationMs = splashGate.elapsedWaitMillis(),
+                            fields = mapOf(
+                                "reason" to (splashGate.releaseReason?.wireName ?: "unknown"),
+                            ),
+                        )
+                    }
+                    graph.recordFirstFrameDrawn()
+                    reportFullyDrawn()
+                    return true
+                }
+            },
+        )
 
         setContent {
             val settings by graph.settings.collectAsState()
@@ -177,6 +166,12 @@ class MainActivity : ComponentActivity() {
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingTransferCompletions by graph.pendingForegroundTransferCompletions.collectAsState()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
+            val deepLinkQuery = pendingDiagnosticsQuery.value
+            LaunchedEffect(deepLinkQuery) {
+                val query = deepLinkQuery ?: return@LaunchedEffect
+                route = AppRoute.Diagnostics(initialQuery = query, returnRoute = AppRoute.Home)
+                pendingDiagnosticsQuery.value = null
+            }
             var feedbackSeq by remember { mutableLongStateOf(0L) }
             var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
 
@@ -320,6 +315,12 @@ class MainActivity : ComponentActivity() {
                                         onSelectColorSeed = settingsStore::updateColorSeed,
                                         onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
                                         onOpenSettings = { route = AppRoute.Settings },
+                                        onOpenDiagnostics = { opId ->
+                                            route = AppRoute.Diagnostics(
+                                                initialQuery = opId,
+                                                returnRoute = AppRoute.Home,
+                                            )
+                                        },
                                         onOpenDeviceSort = { route = AppRoute.DeviceSort },
                                         onOpenDeviceSettings = { deviceId -> route = AppRoute.DeviceSettings(deviceId) },
                                         onOpenTextComposer = { deviceId -> route = AppRoute.TextComposer(deviceId) },
@@ -401,6 +402,27 @@ class MainActivity : ComponentActivity() {
                                     is AppRoute.DeviceSettings -> DeviceSettingsScreen(
                                         device = devices.firstOrNull { it.id == current.deviceId },
                                         existingDevices = devices,
+                                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                                        onRecordActionFailure = { deviceId, opId, err ->
+                                            graph.diagnostics.record(
+                                                level = DiagnosticLevel.ERROR,
+                                                stage = DiagnosticStage.UI,
+                                                event = "ui.relay_push.failed",
+                                                opId = opId,
+                                                deviceId = deviceId,
+                                                errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+                                                fields = mapOf(
+                                                    "errorType" to err::class.java.simpleName,
+                                                    "errorMessage" to (err.message ?: "no message"),
+                                                ),
+                                            )
+                                        },
+                                        onOpenDiagnostics = { opId ->
+                                            route = AppRoute.Diagnostics(
+                                                initialQuery = opId,
+                                                returnRoute = AppRoute.DeviceSettings(current.deviceId),
+                                            )
+                                        },
                                         onBack = { route = AppRoute.Home },
                                         onUpdateDevice = ops::updateDeviceAsync,
                                         onOpenCertificateDetail = { deviceId -> route = AppRoute.CertificateDetail(deviceId) },
@@ -418,6 +440,27 @@ class MainActivity : ComponentActivity() {
 
                                     is AppRoute.TextComposer -> TextComposerScreen(
                                         device = devices.firstOrNull { it.id == current.deviceId },
+                                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
+                                        onRecordSendFailure = { deviceId, opId, err ->
+                                            graph.diagnostics.record(
+                                                level = DiagnosticLevel.ERROR,
+                                                stage = DiagnosticStage.UI,
+                                                event = "ui.text_composer.failed",
+                                                opId = opId,
+                                                deviceId = deviceId,
+                                                errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+                                                fields = mapOf(
+                                                    "errorType" to err::class.java.simpleName,
+                                                    "errorMessage" to (err.message ?: "no message"),
+                                                ),
+                                            )
+                                        },
+                                        onOpenDiagnostics = { opId ->
+                                            route = AppRoute.Diagnostics(
+                                                initialQuery = opId,
+                                                returnRoute = AppRoute.TextComposer(current.deviceId),
+                                            )
+                                        },
                                         onBack = { route = AppRoute.Home },
                                         onSendText = ops::sendTextToDevice,
                                     )
@@ -522,6 +565,18 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(shareIntent, getString(R.string.diagnostics_export_chooser)))
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeDiagnosticsIntent(intent)
+    }
+
+    private fun consumeDiagnosticsIntent(sourceIntent: Intent?) {
+        val query = extractDiagnosticsQuery(sourceIntent) ?: return
+        pendingDiagnosticsQuery.value = query
+        sourceIntent?.removeExtra(EXTRA_DIAGNOSTICS_QUERY)
+    }
+
     override fun onResume() {
         super.onResume()
         if (::appGraph.isInitialized) {
@@ -545,8 +600,16 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
         private const val ROUTE_TRANSITION_MS: Int = 200
         private const val ROUTE_FADE_MS: Int = 160
         private val HOME_FAB_FEEDBACK_CLEARANCE_DP = 76.dp
+
+        fun createDiagnosticsIntent(context: Context, opId: String): Intent {
+            return Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_DIAGNOSTICS_QUERY, opId)
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -46,8 +47,17 @@ class DeviceRepository(
     }
 
     private var hydrated = false
+    private val hydratedSignal = CompletableDeferred<Unit>()
     private val _state = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
     val state: StateFlow<DeviceStoreState> = _state.asStateFlow()
+
+    val isHydrated: Boolean
+        get() = hydratedSignal.isCompleted
+
+    suspend fun awaitHydrated() {
+        if (hydratedSignal.isCompleted) return
+        hydratedSignal.await()
+    }
 
     fun currentDevices(): List<DeviceProfile> {
         return when (val current = _state.value) {
@@ -73,6 +83,7 @@ class DeviceRepository(
             }
             hydrated = true
             _state.value = DeviceStoreState.Ready(merged)
+            hydratedSignal.complete(Unit)
             if (pendingInMemory.isNotEmpty()) {
                 persistToDisk(merged)
             }
@@ -157,6 +168,7 @@ class DeviceRepository(
             val loaded = loadFromDisk()
             hydrated = true
             _state.value = DeviceStoreState.Ready(loaded)
+            hydratedSignal.complete(Unit)
             return loaded
         }
         return currentDevices()

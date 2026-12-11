@@ -48,6 +48,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,39 +72,9 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferFormatting
-import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.TransferPhase
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.launch
-
-sealed interface ShareFailure {
-    data class Transfer(val outcome: TransferOutcome.Failed) : ShareFailure
-    data class Error(val throwable: Throwable) : ShareFailure
-}
-
-sealed interface ShareSheetState {
-    data object LoadingDevices : ShareSheetState
-
-    data object NoDevices : ShareSheetState
-
-    data class SelectDevice(val devices: List<DeviceProfile>) : ShareSheetState
-
-    data class Sending(val device: DeviceProfile) : ShareSheetState
-
-    data class Failed(
-        val device: DeviceProfile,
-        val failure: ShareFailure,
-        val allDevices: List<DeviceProfile>,
-    ) : ShareSheetState
-}
-
-internal fun shouldDismissSheetDrag(
-    offsetPx: Float,
-    velocityPxPerSec: Float,
-    dismissDistancePx: Float,
-    dismissVelocityPxPerSec: Float,
-): Boolean {
-    return offsetPx >= dismissDistancePx || velocityPxPerSec >= dismissVelocityPxPerSec
-}
 
 /**
  * Translucent bottom-sheet UI for system Share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
@@ -123,6 +94,7 @@ fun ShareSheetContent(
     onContinueInBackground: (() -> Unit)?,
     onCancelTransfer: () -> Unit,
     onOpenMainApp: () -> Unit,
+    onOpenDiagnostics: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val canSwipeOrTapDismiss = state !is ShareSheetState.Sending
@@ -170,7 +142,7 @@ fun ShareSheetContent(
             ) + fadeOut(animationSpec = tween(durationMillis = SHARE_SHEET_EXIT_MS)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
+                .centeredMaxContentWidth()
                 .graphicsLayer { translationY = dragOffsetY.value },
         ) {
             Surface(
@@ -267,12 +239,18 @@ fun ShareSheetContent(
                                     err = failure.throwable,
                                 )
                             }
+                            val opId = state.diagnosticOpId
                             FailedSection(
                                 device = state.device,
                                 errorMessage = localizedMessage,
                                 canSwitchDevice = state.allDevices.size > 1,
                                 onRetry = { onRetry(state.device) },
                                 onSwitchDevice = { onSwitchDevice(state.allDevices) },
+                                onOpenDiagnostics = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
+                                    { onOpenDiagnostics(opId) }
+                                } else {
+                                    null
+                                },
                                 onDismiss = onDismiss,
                             )
                         }
@@ -536,6 +514,7 @@ private fun FailedSection(
     canSwitchDevice: Boolean,
     onRetry: () -> Unit,
     onSwitchDevice: () -> Unit,
+    onOpenDiagnostics: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     Column(
@@ -543,11 +522,39 @@ private fun FailedSection(
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 12.dp),
     ) {
-        Text(
-            text = stringResource(R.string.share_failed_title, device.name),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.error,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.share_failed_title, device.name),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            // Keep the bottom recovery button row uncluttered (Close / Switch / Retry) on narrow
+            // screens by placing the low-emphasis diagnostic trace entry in the failure header.
+            if (onOpenDiagnostics != null) {
+                TextButton(
+                    onClick = onOpenDiagnostics,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_bug_report),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.feedback_action_diagnostics),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = errorMessage,

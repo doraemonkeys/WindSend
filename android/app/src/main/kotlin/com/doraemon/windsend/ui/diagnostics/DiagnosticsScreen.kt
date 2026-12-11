@@ -3,6 +3,7 @@ package com.doraemon.windsend.ui.diagnostics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -68,6 +70,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticStats
 import com.doraemon.windsend.diagnostics.PersistedEventHistory
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.runtime.StartupMetrics
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +95,7 @@ fun DiagnosticsScreen(
     onCopyEvent: (String) -> Unit,
     onExportBundle: suspend () -> Result<Unit>,
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -227,125 +232,132 @@ fun DiagnosticsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(innerPadding.withoutBottom(layoutDirection)),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            StatsSummaryCard(
-                stats = stats,
-                startupMetrics = startupMetrics,
-                diskHistory = persistedHistory.takeIf { sourceMode == DiagnosticLogSource.DISK_HISTORY },
-            )
+            Column(
+                modifier = Modifier
+                    .centeredMaxContentWidth()
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatsSummaryCard(
+                    stats = stats,
+                    startupMetrics = startupMetrics,
+                    diskHistory = persistedHistory.takeIf { sourceMode == DiagnosticLogSource.DISK_HISTORY },
+                )
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                val options = DiagnosticLogSource.entries
-                options.forEachIndexed { index, option ->
-                    SegmentedButton(
-                        selected = sourceMode == option,
-                        onClick = { sourceMode = option },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                    ) {
-                        Text(
-                            stringResource(
-                                when (option) {
-                                    DiagnosticLogSource.CURRENT_SESSION -> R.string.diagnostics_source_current
-                                    DiagnosticLogSource.DISK_HISTORY -> R.string.diagnostics_source_disk
-                                },
-                            ),
-                        )
-                    }
-                }
-            }
-
-            if (isLoadingDisk) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.diagnostics_search_placeholder)) },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                trailingIcon = if (searchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.diagnostics_search_clear),
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val options = DiagnosticLogSource.entries
+                    options.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = sourceMode == option,
+                            onClick = { sourceMode = option },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                        ) {
+                            Text(
+                                stringResource(
+                                    when (option) {
+                                        DiagnosticLogSource.CURRENT_SESSION -> R.string.diagnostics_source_current
+                                        DiagnosticLogSource.DISK_HISTORY -> R.string.diagnostics_source_disk
+                                    },
+                                ),
                             )
                         }
                     }
-                } else {
-                    null
-                },
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DiagnosticLevel.entries.forEach { level ->
-                    FilterChip(
-                        selected = minLevelFilter == level,
-                        onClick = { minLevelFilter = level },
-                        label = { Text("${level.name}+") },
-                    )
                 }
-            }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = stageFilter == null,
-                    onClick = { stageFilter = null },
-                    label = { Text(stringResource(R.string.diagnostics_all_stages)) },
-                )
-                DiagnosticStage.entries.forEach { stage ->
-                    FilterChip(
-                        selected = stageFilter == stage,
-                        onClick = { stageFilter = if (stageFilter == stage) null else stage },
-                        label = { Text(stage.name) },
-                    )
+                if (isLoadingDisk) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-            }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(events) { index, event ->
-                    DiagnosticEventCard(
-                        event = event,
-                        keySeed = index,
-                        includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
-                        activeSearchQuery = searchQuery,
-                        onFilterByOpId = { opId ->
-                            searchQuery = opId
-                            minLevelFilter = DiagnosticLevel.TRACE
-                            stageFilter = null
-                        },
-                        onCopy = {
-                            onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    resources.getString(R.string.diagnostics_event_copied),
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.diagnostics_search_placeholder)) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.diagnostics_search_clear),
                                 )
                             }
-                        },
-                    )
+                        }
+                    } else {
+                        null
+                    },
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DiagnosticLevel.entries.forEach { level ->
+                        FilterChip(
+                            selected = minLevelFilter == level,
+                            onClick = { minLevelFilter = level },
+                            label = { Text("${level.name}+") },
+                        )
+                    }
                 }
-                item { Spacer(modifier = Modifier.height(16.dp)) }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = stageFilter == null,
+                        onClick = { stageFilter = null },
+                        label = { Text(stringResource(R.string.diagnostics_all_stages)) },
+                    )
+                    DiagnosticStage.entries.forEach { stage ->
+                        FilterChip(
+                            selected = stageFilter == stage,
+                            onClick = { stageFilter = if (stageFilter == stage) null else stage },
+                            label = { Text(stage.name) },
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 16.dp + innerPadding.calculateBottomPadding()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(events) { index, event ->
+                        DiagnosticEventCard(
+                            event = event,
+                            keySeed = index,
+                            includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
+                            activeSearchQuery = searchQuery,
+                            onFilterByOpId = { opId ->
+                                searchQuery = opId
+                                minLevelFilter = DiagnosticLevel.TRACE
+                                stageFilter = null
+                            },
+                            onCopy = {
+                                onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        resources.getString(R.string.diagnostics_event_copied),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }

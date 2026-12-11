@@ -25,7 +25,10 @@ class DeviceRepositoryTest {
         val repo = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
 
         assertTrue(repo.state.value is DeviceStoreState.Loading)
+        assertFalse(repo.isHydrated)
         repo.hydrate()
+        assertTrue(repo.isHydrated)
+        repo.awaitHydrated()
         assertEquals(emptyList<DeviceProfile>(), repo.currentDevices())
 
         val added = DeviceProfile(

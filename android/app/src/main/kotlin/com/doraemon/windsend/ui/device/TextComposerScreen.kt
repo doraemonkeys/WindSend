@@ -1,8 +1,10 @@
 package com.doraemon.windsend.ui.device
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -40,9 +42,13 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class ComposerSendState {
@@ -61,6 +67,9 @@ private enum class ComposerSendState {
 @Composable
 fun TextComposerScreen(
     device: DeviceProfile?,
+    nextDiagnosticOpId: () -> String,
+    onRecordSendFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
     onSendText: suspend (String, String) -> Unit,
 ) {
@@ -94,6 +103,7 @@ fun TextComposerScreen(
     var text by rememberSaveable(device.id) { mutableStateOf("") }
     var sendState by remember(device.id) { mutableStateOf(ComposerSendState.IDLE) }
     var statusMessage by remember(device.id) { mutableStateOf<String?>(null) }
+    var failedOpId by remember(device.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(device.id) {
         runCatching { focusRequester.requestFocus() }
@@ -118,6 +128,7 @@ fun TextComposerScreen(
                                 text = ""
                                 sendState = ComposerSendState.IDLE
                                 statusMessage = null
+                                failedOpId = null
                             },
                         ) {
                             Icon(
@@ -131,16 +142,23 @@ fun TextComposerScreen(
                         onClick = {
                             sendState = ComposerSendState.SENDING
                             statusMessage = null
-                            scope.launch {
-                                runCatching { onSendText(device.id, text) }
-                                    .onSuccess {
-                                        sendState = ComposerSendState.SENT
-                                        statusMessage = resources.getString(R.string.text_composer_sent, device.name)
+                            failedOpId = null
+                            val opId = nextDiagnosticOpId()
+                            scope.launch(DiagnosticOperationContext(opId)) {
+                                try {
+                                    onSendText(device.id, text)
+                                    sendState = ComposerSendState.SENT
+                                    statusMessage = resources.getString(R.string.text_composer_sent, device.name)
+                                } catch (err: CancellationException) {
+                                    throw err
+                                } catch (err: Throwable) {
+                                    if (err !is ProtocolException) {
+                                        onRecordSendFailure(device.id, opId, err)
                                     }
-                                    .onFailure { err ->
-                                        sendState = ComposerSendState.FAILED
-                                        statusMessage = UserErrorMessageMapper.formatThrowable(resources, err)
-                                    }
+                                    sendState = ComposerSendState.FAILED
+                                    failedOpId = opId
+                                    statusMessage = UserErrorMessageMapper.formatThrowable(resources, err)
+                                }
                             }
                         },
                     ) {
@@ -172,49 +190,73 @@ fun TextComposerScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .consumeWindowInsets(innerPadding)
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            statusMessage?.let { msg ->
-                val (bg, fg) = if (sendState == ComposerSendState.FAILED) {
-                    MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                }
-                StatusBanner(containerColor = bg, contentColor = fg, text = msg)
-            }
-
-            OutlinedTextField(
-                value = text,
-                onValueChange = { next ->
-                    text = next
-                    if (sendState != ComposerSendState.IDLE) {
-                        sendState = ComposerSendState.IDLE
-                        statusMessage = null
-                    }
-                },
-                placeholder = { Text(stringResource(R.string.quick_text_placeholder)) },
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .focusRequester(focusRequester),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                    .centeredMaxContentWidth()
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = pluralStringResource(R.plurals.text_composer_char_count, text.length, text.length),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                statusMessage?.let { msg ->
+                    val (bg, fg) = if (sendState == ComposerSendState.FAILED) {
+                        MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                    }
+                    val opId = failedOpId
+                    StatusBanner(
+                        containerColor = bg,
+                        contentColor = fg,
+                        text = msg,
+                        actionLabel = if (sendState == ComposerSendState.FAILED && !opId.isNullOrBlank()) {
+                            stringResource(R.string.feedback_action_diagnostics)
+                        } else {
+                            null
+                        },
+                        onAction = if (sendState == ComposerSendState.FAILED && !opId.isNullOrBlank()) {
+                            { onOpenDiagnostics(opId) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { next ->
+                        text = next
+                        if (sendState != ComposerSendState.IDLE) {
+                            sendState = ComposerSendState.IDLE
+                            statusMessage = null
+                            failedOpId = null
+                        }
+                    },
+                    placeholder = { Text(stringResource(R.string.quick_text_placeholder)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = pluralStringResource(R.plurals.text_composer_char_count, text.length, text.length),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

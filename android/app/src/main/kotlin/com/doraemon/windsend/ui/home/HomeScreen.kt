@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,6 +66,8 @@ import com.doraemon.windsend.runtime.CopyActionResult
 import com.doraemon.windsend.runtime.PushActionResult
 import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -89,6 +93,7 @@ fun HomeScreen(
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onEnableDynamicColor: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDiagnostics: (String) -> Unit,
     onOpenDeviceSort: () -> Unit,
     onOpenDeviceSettings: (String) -> Unit,
     onOpenTextComposer: (String) -> Unit,
@@ -112,6 +117,7 @@ fun HomeScreen(
     onCancelDeviceTransfer: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
@@ -348,73 +354,89 @@ fun HomeScreen(
                 EmptyDevicesCanvas(modifier = Modifier.fillMaxSize().padding(innerPadding))
             } else {
                 val pullSyncTarget = settings.resolvePullSyncTarget(deviceStoreState.devices)
+                val listContentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 8.dp,
+                    bottom = HOME_LIST_BOTTOM_CLEARANCE_DP + innerPadding.calculateBottomPadding(),
+                )
                 val deviceListContent: @Composable (Modifier) -> Unit = { listModifier ->
                     LazyColumn(
                         modifier = listModifier,
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
+                        contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(items = deviceStoreState.devices, key = { it.id }) { device ->
-                            DeviceCard(
-                                device = device,
-                                isBusy = device.id in busyDeviceIds,
-                                showBusyIndicator = device.id in busyDeviceIds &&
-                                    device.id != pullRefreshingDeviceId,
-                                activeTransfer = activeTransfers[device.id],
-                                onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
-                                onCopy = {
-                                    runDeviceTask(device) {
-                                        HomeFeedbackMapper.fromCopyResult(
-                                            resources = resources,
-                                            result = onCopyFromDevice(device.id),
-                                        )
-                                    }
-                                },
-                                onPush = {
-                                    runDeviceTask(device) {
-                                        HomeFeedbackMapper.fromPushResult(
-                                            resources = resources,
-                                            device = device,
-                                            result = onPushClipboardToDevice(device.id),
-                                        )
-                                    }
-                                },
-                                onTransferFile = {
-                                    pendingTransferDeviceId = device.id
-                                    multiFilePicker.launch(arrayOf("*/*"))
-                                },
-                                onTransferFolder = {
-                                    pendingTransferDeviceId = device.id
-                                    folderPicker.launch(null)
-                                },
-                                onCancelTransfer = { onCancelDeviceTransfer(device.id) },
-                                onQuickText = { onOpenTextComposer(device.id) },
-                                onPing = {
-                                    runDeviceTask(device) {
-                                        onPingDevice(device.id)
-                                        ActionFeedback(
-                                            id = 0L,
-                                            message = resources.getString(R.string.device_ping_success, device.name),
-                                        )
-                                    }
-                                },
-                                onSyncClipboard = { triggerSync(device, fromPullRefresh = false) },
-                                onEdit = { onOpenDeviceSettings(device.id) },
-                                onDelete = { deletingDevice = device },
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Box(modifier = Modifier.centeredMaxContentWidth()) {
+                                    DeviceCard(
+                                        device = device,
+                                        isBusy = device.id in busyDeviceIds,
+                                        showBusyIndicator = device.id in busyDeviceIds &&
+                                            device.id != pullRefreshingDeviceId,
+                                        activeTransfer = activeTransfers[device.id],
+                                        onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
+                                        onCopy = {
+                                            runDeviceTask(device) {
+                                                HomeFeedbackMapper.fromCopyResult(
+                                                    resources = resources,
+                                                    result = onCopyFromDevice(device.id),
+                                                )
+                                            }
+                                        },
+                                        onPush = {
+                                            runDeviceTask(device) {
+                                                HomeFeedbackMapper.fromPushResult(
+                                                    resources = resources,
+                                                    device = device,
+                                                    result = onPushClipboardToDevice(device.id),
+                                                )
+                                            }
+                                        },
+                                        onTransferFile = {
+                                            pendingTransferDeviceId = device.id
+                                            multiFilePicker.launch(arrayOf("*/*"))
+                                        },
+                                        onTransferFolder = {
+                                            pendingTransferDeviceId = device.id
+                                            folderPicker.launch(null)
+                                        },
+                                        onCancelTransfer = { onCancelDeviceTransfer(device.id) },
+                                        onQuickText = { onOpenTextComposer(device.id) },
+                                        onPing = {
+                                            runDeviceTask(device) {
+                                                onPingDevice(device.id)
+                                                ActionFeedback(
+                                                    id = 0L,
+                                                    message = resources.getString(R.string.device_ping_success, device.name),
+                                                )
+                                            }
+                                        },
+                                        onSyncClipboard = { triggerSync(device, fromPullRefresh = false) },
+                                        onEdit = { onOpenDeviceSettings(device.id) },
+                                        onDelete = { deletingDevice = device },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+                val scrollContainerModifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding.withoutBottom(layoutDirection))
                 if (pullSyncTarget != null) {
                     PullToRefreshBox(
                         isRefreshing = pullRefreshingDeviceId != null,
                         onRefresh = { triggerSync(pullSyncTarget, fromPullRefresh = true) },
-                        modifier = Modifier.fillMaxSize().padding(innerPadding),
+                        modifier = scrollContainerModifier,
                     ) {
                         deviceListContent(Modifier.fillMaxSize())
                     }
                 } else {
-                    deviceListContent(Modifier.fillMaxSize().padding(innerPadding))
+                    deviceListContent(scrollContainerModifier)
                 }
             }
         }
@@ -423,12 +445,17 @@ fun HomeScreen(
     if (showAddDialog) {
         AddDeviceDialog(
             existingDevices = devices,
+            nextDiagnosticOpId = nextDiagnosticOpId,
             onDiscover = onDiscoverDevice,
             onPairAt = onPairDeviceAt,
             onCreateFromMatch = onCreateFromMatch,
             onSaveProfile = { profile ->
                 showAddDialog = false
                 onSaveDevice(profile)
+            },
+            onOpenDiagnostics = { opId ->
+                showAddDialog = false
+                onOpenDiagnostics(opId)
             },
             onDismiss = { showAddDialog = false },
         )
@@ -502,3 +529,5 @@ private fun EmptyDevicesCanvas(modifier: Modifier = Modifier) {
         )
     }
 }
+
+private val HOME_LIST_BOTTOM_CLEARANCE_DP = 88.dp

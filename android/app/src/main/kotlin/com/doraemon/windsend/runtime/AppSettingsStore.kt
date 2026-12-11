@@ -43,6 +43,9 @@ class AppSettingsStore(
 
     val settings: StateFlow<AppUiSettings> = store.settings
 
+    val isHydrated: Boolean
+        get() = hydrated.isCompleted
+
     suspend fun awaitHydrated() {
         if (hydrated.isCompleted) return
         hydrated.await()

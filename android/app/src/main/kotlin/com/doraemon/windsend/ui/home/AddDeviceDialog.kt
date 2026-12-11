@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceNameResolver
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -69,7 +70,10 @@ private sealed interface PairingAttempt {
 
     data class Ready(val outcome: MatchOutcome) : PairingAttempt
 
-    data class Failed(val message: String) : PairingAttempt
+    data class Failed(
+        val message: String,
+        val diagnosticOpId: String? = null,
+    ) : PairingAttempt
 }
 
 /**
@@ -79,6 +83,7 @@ private sealed interface PairingAttempt {
 @Composable
 fun AddDeviceDialog(
     existingDevices: List<DeviceProfile>,
+    nextDiagnosticOpId: () -> String,
     onDiscover: suspend () -> MatchOutcome,
     onPairAt: suspend (DeviceEndpoint) -> MatchOutcome,
     onCreateFromMatch: (
@@ -88,6 +93,7 @@ fun AddDeviceDialog(
         updateExistingDevice: DeviceProfile?,
     ) -> DeviceProfile,
     onSaveProfile: (DeviceProfile) -> Unit,
+    onOpenDiagnostics: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
@@ -138,13 +144,17 @@ fun AddDeviceDialog(
     fun startDiscovery() {
         activeJob?.cancel()
         attempt = PairingAttempt.Running(targetAuthority = null)
-        activeJob = scope.launch {
+        val opId = nextDiagnosticOpId()
+        activeJob = scope.launch(DiagnosticOperationContext(opId)) {
             try {
                 applyReadyOutcome(onDiscover())
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                attempt = PairingAttempt.Failed(mapDiscoveryFailureMessage(resources, err))
+                attempt = PairingAttempt.Failed(
+                    message = mapDiscoveryFailureMessage(resources, err),
+                    diagnosticOpId = opId,
+                )
             }
         }
     }
@@ -163,13 +173,17 @@ fun AddDeviceDialog(
         val endpoint = DeviceEndpoint.create(host, port)
         activeJob?.cancel()
         attempt = PairingAttempt.Running(targetAuthority = endpoint.authority)
-        activeJob = scope.launch {
+        val opId = nextDiagnosticOpId()
+        activeJob = scope.launch(DiagnosticOperationContext(opId)) {
             try {
                 applyReadyOutcome(onPairAt(endpoint))
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                attempt = PairingAttempt.Failed(mapDiscoveryFailureMessage(resources, err))
+                attempt = PairingAttempt.Failed(
+                    message = mapDiscoveryFailureMessage(resources, err),
+                    diagnosticOpId = opId,
+                )
             }
         }
     }
@@ -384,7 +398,10 @@ fun AddDeviceDialog(
                 }
 
                 if (mode != PairingMode.MANUAL) {
-                    PairingFeedbackCard(attempt = attempt)
+                    PairingFeedbackCard(
+                        attempt = attempt,
+                        onOpenDiagnostics = onOpenDiagnostics,
+                    )
                     if (readyOutcome != null) {
                         if (matchingExistingDevice != null) {
                             Row(
@@ -523,7 +540,10 @@ private fun QuickPairNoticeCard() {
 }
 
 @Composable
-private fun PairingFeedbackCard(attempt: PairingAttempt) {
+private fun PairingFeedbackCard(
+    attempt: PairingAttempt,
+    onOpenDiagnostics: ((String) -> Unit)? = null,
+) {
     when (attempt) {
         PairingAttempt.Idle -> Unit
 
@@ -580,10 +600,21 @@ private fun PairingFeedbackCard(attempt: PairingAttempt) {
         }
 
         is PairingAttempt.Failed -> {
+            val opId = attempt.diagnosticOpId
             StatusBanner(
                 containerColor = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 text = attempt.message,
+                actionLabel = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
+                    stringResource(R.string.feedback_action_diagnostics)
+                } else {
+                    null
+                },
+                onAction = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
+                    { onOpenDiagnostics(opId) }
+                } else {
+                    null
+                },
             )
         }
     }
