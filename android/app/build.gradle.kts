@@ -1,9 +1,41 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+val releaseKeystoreProperties = Properties().apply {
+    val propsFile = file("key.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+fun releaseSigningValue(propKey: String, vararg envKeys: String): String? {
+    releaseKeystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    for (envKey in envKeys) {
+        System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    }
+    return null
+}
+
+val releaseStoreFilePath = releaseSigningValue("storeFile", "WINDSEND_ANDROID_STORE_FILE", "KEY_PATH")
+val releaseStoreFile = releaseStoreFilePath?.let(::file)?.takeIf { it.isFile }
+val releaseStorePassword = releaseSigningValue("storePassword", "WINDSEND_ANDROID_STORE_PASSWORD", "KEY_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "WINDSEND_ANDROID_KEY_ALIAS", "ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "WINDSEND_ANDROID_KEY_PASSWORD", "KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+// Explicit opt-in for installing R8-minified release builds on local devices/emulators when no
+// release keystore is configured; default CI `assembleRelease` remains unsigned if unconfigured.
+val signReleaseWithDebug = providers.gradleProperty("windsend.signReleaseWithDebug")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+    .get()
 
 android {
     namespace = "com.doraemon.windsend"
@@ -42,10 +74,26 @@ android {
         checkReleaseBuilds = false
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                signReleaseWithDebug -> signingConfigs.getByName("debug")
+                else -> null
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

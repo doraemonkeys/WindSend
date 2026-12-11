@@ -55,6 +55,7 @@
     <string name="device_push_empty_clipboard">Local clipboard is empty</string>
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
     <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
+    <string name="device_sync_image_saved_copied">Swapped with %1$s · saved %2$s &amp; copied to clipboard</string>
     <string name="device_sync_image_saved">Swapped with %1$s · saved image %2$s</string>
     <string name="feedback_action_open">Open</string>
     <string name="feedback_action_share">Share</string>

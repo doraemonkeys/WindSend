@@ -55,6 +55,7 @@
     <string name="device_push_empty_clipboard">本机剪贴板为空，暂无可推送内容</string>
     <string name="device_sync_success_with_text">已与 %1$s 交换：%2$s</string>
     <string name="device_sync_success_empty">已与 %1$s 交换剪贴板</string>
+    <string name="device_sync_image_saved_copied">已与 %1$s 交换 · 已保存图片 %2$s 并写入剪贴板</string>
     <string name="device_sync_image_saved">已与 %1$s 交换 · 已保存图片 %2$s</string>
     <string name="feedback_action_open">打开</string>
     <string name="feedback_action_share">分享</string>

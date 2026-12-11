@@ -130,6 +130,10 @@ fun RelayConfigDialog(
                         },
                         enabled = !isTesting,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                        ),
                         label = { Text(stringResource(R.string.pairing_field_host)) },
                         modifier = Modifier.weight(1f),
                     )
@@ -182,6 +186,10 @@ fun RelayConfigDialog(
                         },
                         enabled = !isTesting,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                         label = { Text(stringResource(R.string.device_settings_relay_password_label)) },
                         visualTransformation = if (obscurePassword) {
                             PasswordVisualTransformation()

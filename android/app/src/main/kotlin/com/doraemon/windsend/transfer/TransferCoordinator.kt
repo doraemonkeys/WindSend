@@ -61,8 +61,10 @@ class TransferCoordinator(
     private val awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
     private val executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
     private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
+    private val onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
+    activeTransfersStore: MutableStateFlow<Map<String, ActiveTransferState>> = MutableStateFlow(emptyMap()),
 ) {
-    private val _activeTransfers = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
+    private val _activeTransfers = activeTransfersStore
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = _activeTransfers.asStateFlow()
 
     private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
@@ -172,9 +174,7 @@ class TransferCoordinator(
             )
             outcomeDeferred.complete(missing)
             if (emitGlobalCompletionEvent) {
-                _completionEvents.tryEmit(
-                    TransferCompletionEvent(transferId = transferId, outcome = missing),
-                )
+                dispatchCompletionEvent(TransferCompletionEvent(transferId = transferId, outcome = missing))
             }
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
@@ -207,9 +207,7 @@ class TransferCoordinator(
             runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
             outcomeDeferred.complete(outcome)
             if (emitGlobalCompletionEvent) {
-                _completionEvents.tryEmit(
-                    TransferCompletionEvent(transferId = transferId, outcome = outcome),
-                )
+                dispatchCompletionEvent(TransferCompletionEvent(transferId = transferId, outcome = outcome))
             }
         }
 
@@ -261,9 +259,7 @@ class TransferCoordinator(
             )
             outcomeDeferred.complete(busy)
             if (emitGlobalCompletionEvent) {
-                _completionEvents.tryEmit(
-                    TransferCompletionEvent(transferId = transferId, outcome = busy),
-                )
+                dispatchCompletionEvent(TransferCompletionEvent(transferId = transferId, outcome = busy))
             }
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
@@ -562,6 +558,11 @@ class TransferCoordinator(
             detailMessage = err.message ?: err::class.java.simpleName,
             serverStatusCode = rejected?.statusCode,
         )
+    }
+
+    private fun dispatchCompletionEvent(event: TransferCompletionEvent) {
+        onCompletionEvent(event)
+        _completionEvents.tryEmit(event)
     }
 
     private fun updateTransferState(

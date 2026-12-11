@@ -97,7 +97,6 @@ class MainActivity : ComponentActivity() {
         val graph = (application as WindSendApplication).appGraph
         appGraph = graph
         val settingsStore = graph.settingsStore
-        val ops = graph.deviceOperations
 
         // Hold splash strictly for local UI hydration (settings + devices.json, never network IPC)
         // with a 50ms hard cap + explicit redraw wakeup so cold start renders the true user theme
@@ -334,16 +333,29 @@ class MainActivity : ComponentActivity() {
                                         onOpenDeviceSort = { route = AppRoute.DeviceSort },
                                         onOpenDeviceSettings = { deviceId -> route = AppRoute.DeviceSettings(deviceId) },
                                         onOpenTextComposer = { deviceId -> route = AppRoute.TextComposer(deviceId) },
-                                        onDiscoverDevice = ops::discoverDevice,
-                                        onPairDeviceAt = ops::pairDeviceAt,
-                                        onCreateFromMatch = ops::createProfileFromMatch,
-                                        onSaveDevice = ops::saveDeviceAsync,
-                                        onDeleteDevice = ops::deleteDeviceAsync,
-                                        onToggleDeviceExpanded = ops::toggleDeviceExpanded,
-                                        onPingDevice = ops::pingDevice,
-                                        onCopyFromDevice = ops::copyFromDevice,
-                                        onPushClipboardToDevice = ops::pushClipboardToDevice,
-                                        onSyncClipboardWithDevice = ops::syncClipboardWithDevice,
+                                        onDiscoverDevice = { graph.deviceOperations.discoverDevice() },
+                                        onPairDeviceAt = { endpoint -> graph.deviceOperations.pairDeviceAt(endpoint) },
+                                        onCreateFromMatch = { outcome, autoSelect, customName, existing ->
+                                            graph.deviceOperations.createProfileFromMatch(
+                                                outcome = outcome,
+                                                autoSelect = autoSelect,
+                                                customName = customName,
+                                                updateExistingDevice = existing,
+                                            )
+                                        },
+                                        onSaveDevice = { profile -> graph.deviceOperations.saveDeviceAsync(profile) },
+                                        onDeleteDevice = { deviceId -> graph.deviceOperations.deleteDeviceAsync(deviceId) },
+                                        onToggleDeviceExpanded = { deviceId, expanded ->
+                                            graph.deviceOperations.toggleDeviceExpanded(deviceId, expanded)
+                                        },
+                                        onPingDevice = { deviceId -> graph.deviceOperations.pingDevice(deviceId) },
+                                        onCopyFromDevice = { deviceId -> graph.deviceOperations.copyFromDevice(deviceId) },
+                                        onPushClipboardToDevice = { deviceId ->
+                                            graph.deviceOperations.pushClipboardToDevice(deviceId)
+                                        },
+                                        onSyncClipboardWithDevice = { deviceId ->
+                                            graph.deviceOperations.syncClipboardWithDevice(deviceId)
+                                        },
                                         onUploadFilesToDevice = { deviceId, uris ->
                                             graph.startFileUpload(deviceId = deviceId, uris = uris)
                                         },
@@ -407,7 +419,9 @@ class MainActivity : ComponentActivity() {
                                     AppRoute.DeviceSort -> DeviceSortScreen(
                                         devices = devices,
                                         onBack = { route = AppRoute.Home },
-                                        onConfirmOrder = ops::reorderDevicesAsync,
+                                        onConfirmOrder = { orderedIds ->
+                                            graph.deviceOperations.reorderDevicesAsync(orderedIds)
+                                        },
                                     )
 
                                     is AppRoute.DeviceSettings -> DeviceSettingsScreen(
@@ -435,17 +449,25 @@ class MainActivity : ComponentActivity() {
                                             )
                                         },
                                         onBack = { route = AppRoute.Home },
-                                        onUpdateDevice = ops::updateDeviceAsync,
+                                        onUpdateDevice = { deviceId, transform ->
+                                            graph.deviceOperations.updateDeviceAsync(deviceId, transform)
+                                        },
                                         onOpenCertificateDetail = { deviceId -> route = AppRoute.CertificateDetail(deviceId) },
-                                        onTestRelay = ops::testRelayConnection,
-                                        onPushRelayConfig = ops::pushRelayConfigToDevice,
+                                        onTestRelay = { host, port, secret, cached ->
+                                            graph.deviceOperations.testRelayConnection(host, port, secret, cached)
+                                        },
+                                        onPushRelayConfig = { draft ->
+                                            graph.deviceOperations.pushRelayConfigToDevice(draft)
+                                        },
                                     )
 
                                     is AppRoute.CertificateDetail -> CertificateDetailScreen(
                                         device = devices.firstOrNull { it.id == current.deviceId },
                                         onBack = { route = AppRoute.DeviceSettings(current.deviceId) },
                                         onSaveCertificate = { device, pem ->
-                                            ops.updateDeviceAsync(device.id) { it.copy(trustedCertificatePem = pem) }
+                                            graph.deviceOperations.updateDeviceAsync(device.id) {
+                                                it.copy(trustedCertificatePem = pem)
+                                            }
                                         },
                                     )
 
@@ -473,7 +495,9 @@ class MainActivity : ComponentActivity() {
                                             )
                                         },
                                         onBack = { route = AppRoute.Home },
-                                        onSendText = ops::sendTextToDevice,
+                                        onSendText = { deviceId, text ->
+                                            graph.deviceOperations.sendTextToDevice(deviceId, text)
+                                        },
                                     )
                                 }
                             }

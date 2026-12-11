@@ -277,7 +277,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     needsNetworkSnapshot = device.canUseRelay || device.autoSelect,
                 )
                 when (val content = payload) {
-                    SharedPayload.Empty -> finish()
+                    SharedPayload.Empty -> finishImmediately()
 
                     is SharedPayload.TextOnly -> {
                         withContext(DiagnosticOperationContext(attemptOpId)) {
@@ -310,7 +310,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                 completeAndFinish(device)
                             }
 
-                            is TransferOutcome.Cancelled -> finish()
+                            is TransferOutcome.Cancelled -> if (!dismissRequested) finishImmediately()
 
                             is TransferOutcome.Failed -> {
                                 sheetState.value = ShareSheetState.Failed(
@@ -324,7 +324,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     }
                 }
             } catch (_: CancellationException) {
-                if (!handedOffToBackground) finish()
+                if (!handedOffToBackground && !dismissRequested) finishImmediately()
             } catch (err: Throwable) {
                 if (!handedOffToBackground) {
                     if (err !is ProtocolException) {

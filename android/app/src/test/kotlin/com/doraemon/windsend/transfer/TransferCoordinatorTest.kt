@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -438,6 +439,34 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun deliversSynchronousRejectionDirectlyToCompletionCallbackAndSharedActiveStore() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val sharedStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
+        val delivered = mutableListOf<TransferCompletionEvent>()
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = emptyMap(),
+                connector = SessionConnector { error("unused") },
+                onCompletionEvent = { event -> synchronized(delivered) { delivered.add(event) } },
+                activeTransfersStore = sharedStore,
+            )
+
+            val outcome = coordinator.startUpload(
+                deviceId = "missing-dev",
+                resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
+            ).awaitOutcome()
+
+            assertTrue(outcome is TransferOutcome.Failed)
+            assertEquals(1, delivered.size)
+            assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, (delivered.first().outcome as TransferOutcome.Failed).failureKind)
+            assertTrue(sharedStore.value.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,
@@ -447,6 +476,8 @@ class TransferCoordinatorTest {
         awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
         executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
+        onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
+        activeTransfersStore: MutableStateFlow<Map<String, ActiveTransferState>> = MutableStateFlow(emptyMap()),
     ): TransferCoordinator {
         val discovery = object : DeviceDiscoveryService {
             override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) =
@@ -476,6 +507,8 @@ class TransferCoordinatorTest {
             awaitEnvironmentReady = awaitEnvironmentReady,
             executionObserver = executionObserver,
             diagnostics = diagnostics,
+            onCompletionEvent = onCompletionEvent,
+            activeTransfersStore = activeTransfersStore,
         )
     }
 

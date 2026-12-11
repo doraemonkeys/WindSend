@@ -26,9 +26,12 @@ class DiagnosticRecorder(
 ) : Closeable {
     private val minLevelRef = AtomicReference(initialMinLevel)
     private val totalRecorded = AtomicLong(0L)
-    private val json = Json {
-        encodeDefaults = false
-        ignoreUnknownKeys = true
+    // Lazily constructed because disk history decoding and bundle export only run off hot startup paths.
+    private val json: Json by lazy {
+        Json {
+            encodeDefaults = false
+            ignoreUnknownKeys = true
+        }
     }
 
     var minLevel: DiagnosticLevel

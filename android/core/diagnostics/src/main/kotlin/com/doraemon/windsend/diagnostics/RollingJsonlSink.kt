@@ -34,13 +34,14 @@ class RollingJsonlSink(
     }
 
     private sealed interface Command {
-        data class Write(val line: String) : Command
+        data class Write(val event: DiagnosticEvent) : Command
         data class Flush(val latch: CountDownLatch) : Command
         data class Clear(val latch: CountDownLatch) : Command
         data object Shutdown : Command
     }
 
-    private val json = Json { encodeDefaults = false }
+    // Constructed lazily on the writer thread so Application.onCreate never pays Json classloading.
+    private val json: Json by lazy { Json { encodeDefaults = false } }
     private val queue = ArrayBlockingQueue<Command>(queueCapacity)
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
@@ -53,14 +54,14 @@ class RollingJsonlSink(
     fun droppedCount(): Long = dropped.get()
 
     /**
-     * Enqueues an event without blocking the caller. If the bounded queue is full, drops the
-     * oldest pending write entry so high-frequency operations remain unblocked.
+     * Enqueues an event without blocking or running JSON serialization on the caller's thread. If
+     * the bounded queue is full, drops the oldest pending write entry so high-frequency operations
+     * remain unblocked.
      */
     fun enqueue(event: DiagnosticEvent) {
         if (closed.get()) return
         ensureWorkerStarted()
-        val line = json.encodeToString(event)
-        val command = Command.Write(line)
+        val command = Command.Write(event)
         if (queue.offer(command)) {
             return
         }
@@ -239,8 +240,9 @@ class RollingJsonlSink(
                 val cmd = queue.take()
                 when (cmd) {
                     is Command.Write -> {
+                        val line = runCatching { json.encodeToString(cmd.event) }.getOrNull() ?: continue
                         synchronized(fileLock) {
-                            val lineBytes = cmd.line.toByteArray(StandardCharsets.UTF_8).size + 1L
+                            val lineBytes = line.toByteArray(StandardCharsets.UTF_8).size + 1L
                             val active = activeFile()
                             val currentSize = if (writer != null) activeFileBytes else active.length()
                             if (currentSize > 0L && currentSize + lineBytes > maxFileBytes) {
@@ -250,7 +252,7 @@ class RollingJsonlSink(
                             }
                             val target = ensureOpenWriter() ?: return@synchronized
                             runCatching {
-                                target.write(cmd.line)
+                                target.write(line)
                                 target.newLine()
                                 activeFileBytes += lineBytes
                                 if (queue.isEmpty()) {

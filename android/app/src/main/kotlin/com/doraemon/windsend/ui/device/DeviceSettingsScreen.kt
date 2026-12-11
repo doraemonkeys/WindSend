@@ -576,10 +576,23 @@ private fun EditSingleFieldDialog(
                         errorMsg = null
                     },
                     singleLine = true,
-                    keyboardOptions = if (field == InlineFieldEdit.PORT) {
-                        KeyboardOptions(keyboardType = KeyboardType.Number)
-                    } else {
-                        KeyboardOptions.Default
+                    keyboardOptions = when (field) {
+                        InlineFieldEdit.PORT -> KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            autoCorrectEnabled = false,
+                        )
+
+                        InlineFieldEdit.HOST -> KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                        )
+
+                        InlineFieldEdit.SECRET -> KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        )
+
+                        InlineFieldEdit.NAME -> KeyboardOptions.Default
                     },
                     visualTransformation = if (field == InlineFieldEdit.SECRET && obscureSecret) {
                         PasswordVisualTransformation()

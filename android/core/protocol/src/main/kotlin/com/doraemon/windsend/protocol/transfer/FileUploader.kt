@@ -497,7 +497,7 @@ class FileUploader(
     }
 
     companion object {
-        private val random = SecureRandom()
+        private val random: SecureRandom by lazy { SecureRandom() }
 
         fun nextNonZeroUnsigned32(): Long {
             val unsigned = random.nextInt().toUInt().toLong()

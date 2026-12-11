@@ -67,4 +67,32 @@ class RollingJsonlSinkTest {
             assertEquals(0, sink.storageStats().fileCount)
         }
     }
+
+    @Test
+    fun `drops oldest pending writes without blocking when queue saturates`() {
+        val logDir = File(tempDir, "backpressure-logs")
+        RollingJsonlSink(
+            directory = logDir,
+            maxFileBytes = 64L * 1024L,
+            maxFiles = 2,
+            queueCapacity = 4,
+        ).use { sink ->
+            repeat(40) { idx ->
+                sink.enqueue(
+                    DiagnosticEvent(
+                        tsEpochMs = 2000L + idx,
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.TRANSFER,
+                        event = "burst.$idx",
+                    ),
+                )
+            }
+            assertTrue(sink.flush())
+            val lines = sink.readAllLines()
+            assertTrue(lines.isNotEmpty())
+            val decoded = lines.map { Json.decodeFromString<DiagnosticEvent>(it) }
+            assertEquals(2039L, decoded.last().tsEpochMs)
+            assertEquals(40L, decoded.size.toLong() + sink.droppedCount())
+        }
+    }
 }

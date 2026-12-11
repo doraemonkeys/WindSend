@@ -47,7 +47,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -63,9 +62,11 @@ data class StartupMetrics(
 /**
  * Lightweight composition root created in `Application.onCreate()`.
  *
- * All disk I/O and ConnectivityManager registration stay strictly off the main thread so cold
- * start to first frame remains unobstructed. Feature logic lives in [AppSettingsStore],
- * [DeviceOperations], and [TransferCoordinator].
+ * Cold-start contract:
+ * - Only UI hydration essentials ([diagnostics], [settingsStore], [deviceRepository],
+ *   [networkMonitor], and lightweight transfer state holders) are instantiated eagerly.
+ * - Heavy protocol, TLS, crypto, storage, and transfer engines initialize lazily off the
+ *   cold-start critical path so Frame 1 never pays unnecessary classloading or `SecureRandom` setup.
  */
 class AppGraph(
     private val applicationContext: Context,
@@ -102,60 +103,11 @@ class AppGraph(
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
 
-    val clipboardBridge: ClipboardBridge = AndroidClipboardBridge(applicationContext)
     val networkMonitor: AndroidNetworkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics)
-    val runtimeRegistry: DeviceRuntimeRegistry = DeviceRuntimeRegistry()
-    val tlsConnector: JvmTlsSocketConnector = JvmTlsSocketConnector()
-    val relayConnector: RelayConnector = RelayConnector(
-        tlsUpgrader = tlsConnector,
-        diagnostics = diagnostics,
-    )
-    val client: WindSendClient = WindSendClient(
-        connectionFactory = tlsConnector,
-        diagnostics = diagnostics,
-        relayConnector = relayConnector,
-        runtimeRegistry = runtimeRegistry,
-        networkEnvironment = networkMonitor,
-        onRelayKdfCacheUpdated = { profile, cache ->
-            deviceRepository.updateById(profile.id) { it.withRelayKdfCache(cache) }
-        },
-        onDirectFallbackToRelay = { profile ->
-            deviceOperations.scheduleBackgroundLanRediscovery(profile)
-        },
-    )
-    val discoveryService: LanDiscoveryService = LanDiscoveryService(
-        client = client,
-        diagnostics = diagnostics,
-    )
-    val actionExecutor: DeviceActionExecutor = DeviceActionExecutor(
-        discoveryService = discoveryService,
-        runtimeRegistry = runtimeRegistry,
-        diagnostics = diagnostics,
-        networkEnvironment = networkMonitor,
-    )
-    val uploadResolver: ContentUriUploadResolver = ContentUriUploadResolver(
-        context = applicationContext,
-        spoolRootDir = spoolDir,
-        diagnostics = diagnostics,
-    )
-    val downloadStorageStore: DownloadStorageStore = DownloadStorageStore(
-        context = applicationContext,
-        diagnostics = diagnostics,
-        configProvider = {
-            val current = settings.value
-            SaveDirectoryConfig(
-                fileTreeUri = current.fileSaveTreeUri,
-                imageTreeUri = current.imageSaveTreeUri,
-            )
-        },
-    )
-    val fileUploader: FileUploader = FileUploader(diagnostics = diagnostics)
-    val fileDownloader: FileDownloader = FileDownloader(diagnostics = diagnostics)
-    val shareShortcuts: ShareShortcutPublisher = AndroidShareShortcutPublisher(
-        context = applicationContext,
-        scope = backgroundScope,
-        diagnostics = diagnostics,
-    )
+
+    private val activeTransfersStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
+    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = activeTransfersStore.asStateFlow()
+
     val transferForegroundController: TransferForegroundController = TransferForegroundController(
         scope = backgroundScope,
         foregroundState = foregroundTracker,
@@ -166,41 +118,6 @@ class AppGraph(
         stopForegroundService = {
             TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = false)
         },
-    )
-    val transferCoordinator: TransferCoordinator = TransferCoordinator(
-        scope = backgroundScope,
-        actionExecutor = actionExecutor,
-        uploader = fileUploader,
-        downloader = fileDownloader,
-        destinationFactoryProvider = downloadStorageStore::createBatchDestinationFactory,
-        resolveProfile = { deviceId -> deviceRepository.findById(deviceId) },
-        onIpDiscovered = { profile, newIp ->
-            deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
-        },
-        localDeviceNameProvider = { settings.value.localDeviceName },
-        connectorFactory = { profile, localName, preferDirectFirst ->
-            client.sessionConnector(
-                profile = profile,
-                localDeviceName = localName,
-                preferDirectFirst = preferDirectFirst,
-            )
-        },
-        onSingleImageDownloaded = { saved ->
-            if (saved.sizeBytes > ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES) {
-                false
-            } else {
-                clipboardBridge.writeImageFromUri(
-                    sourceUri = saved.locationUri.toUri(),
-                    fileName = saved.displayName,
-                    mimeType = saved.mimeType,
-                ) != null
-            }
-        },
-        awaitEnvironmentReady = { profile ->
-            awaitTransferEnvironmentReady(needsNetworkSnapshot = profile.canUseRelay || profile.autoSelect)
-        },
-        executionObserver = transferForegroundController,
-        diagnostics = diagnostics,
     )
     val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
@@ -214,56 +131,165 @@ class AppGraph(
             )
         },
     )
-    val deviceOperations: DeviceOperations = DeviceOperations(
-        backgroundScope = backgroundScope,
-        settingsStore = settingsStore,
-        deviceRepository = deviceRepository,
-        runtimeRegistry = runtimeRegistry,
-        clipboardBridge = clipboardBridge,
-        client = client,
-        discoveryService = discoveryService,
-        actionExecutor = actionExecutor,
-        uploadResolver = uploadResolver,
-        downloadStorageStore = downloadStorageStore,
-        transferCoordinator = transferCoordinator,
-        shareShortcuts = shareShortcuts,
-        awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
-    )
-    val lanPrewarmCoordinator: LanPrewarmCoordinator = LanPrewarmCoordinator(
-        scope = backgroundScope,
-        diagnostics = diagnostics,
-        networkEnvironment = networkMonitor,
-        runtimeRegistry = runtimeRegistry,
-        isAppForeground = { foregroundTracker.isAnyActivityForeground },
-        isTransferActive = { activeTransfers.value.isNotEmpty() },
-        resolvePrimaryDevice = {
-            val devices = deviceRepository.currentDevices()
-            settings.value.resolvePullSyncTarget(devices) ?: devices.firstOrNull()
-        },
-        directPing = { profile, endpoint, timeoutMs ->
-            client.ping(
-                profile = profile,
-                localDeviceName = settings.value.localDeviceName,
-                endpointOverride = endpoint,
-                timeoutMs = timeoutMs,
-                emitDiagnostics = false,
-            )
-        },
-        backgroundRediscover = { profile ->
-            actionExecutor.tryBackgroundRediscovery(
-                profile = profile,
-                localDeviceName = settings.value.localDeviceName,
-                onIpDiscovered = { stale, newIp ->
-                    deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
-                },
-            )
-        },
-    )
-
-    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = transferCoordinator.activeTransfers
-    val transferCompletions: SharedFlow<TransferCompletionEvent> = transferCoordinator.completionEvents
     val pendingForegroundTransferCompletions: StateFlow<List<TransferCompletionEvent>> =
         transferCompletionRouter.pendingForegroundEvents
+
+    val clipboardBridge: ClipboardBridge by lazy { AndroidClipboardBridge(applicationContext) }
+    val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
+    val tlsConnector: JvmTlsSocketConnector by lazy { JvmTlsSocketConnector() }
+    val relayConnector: RelayConnector by lazy {
+        RelayConnector(
+            tlsUpgrader = tlsConnector,
+            diagnostics = diagnostics,
+        )
+    }
+    val client: WindSendClient by lazy {
+        WindSendClient(
+            connectionFactory = tlsConnector,
+            diagnostics = diagnostics,
+            relayConnector = relayConnector,
+            runtimeRegistry = runtimeRegistry,
+            networkEnvironment = networkMonitor,
+            onRelayKdfCacheUpdated = { profile, cache ->
+                deviceRepository.updateById(profile.id) { it.withRelayKdfCache(cache) }
+            },
+            onDirectFallbackToRelay = { profile ->
+                deviceOperations.scheduleBackgroundLanRediscovery(profile)
+            },
+        )
+    }
+    val discoveryService: LanDiscoveryService by lazy {
+        LanDiscoveryService(
+            client = client,
+            diagnostics = diagnostics,
+        )
+    }
+    val actionExecutor: DeviceActionExecutor by lazy {
+        DeviceActionExecutor(
+            discoveryService = discoveryService,
+            runtimeRegistry = runtimeRegistry,
+            diagnostics = diagnostics,
+            networkEnvironment = networkMonitor,
+        )
+    }
+    val uploadResolver: ContentUriUploadResolver by lazy {
+        ContentUriUploadResolver(
+            context = applicationContext,
+            spoolRootDir = spoolDir,
+            diagnostics = diagnostics,
+        )
+    }
+    val downloadStorageStore: DownloadStorageStore by lazy {
+        DownloadStorageStore(
+            context = applicationContext,
+            diagnostics = diagnostics,
+            configProvider = {
+                val current = settings.value
+                SaveDirectoryConfig(
+                    fileTreeUri = current.fileSaveTreeUri,
+                    imageTreeUri = current.imageSaveTreeUri,
+                )
+            },
+        )
+    }
+    val fileUploader: FileUploader by lazy { FileUploader(diagnostics = diagnostics) }
+    val fileDownloader: FileDownloader by lazy { FileDownloader(diagnostics = diagnostics) }
+    val shareShortcuts: ShareShortcutPublisher by lazy {
+        AndroidShareShortcutPublisher(
+            context = applicationContext,
+            scope = backgroundScope,
+            diagnostics = diagnostics,
+        )
+    }
+    private val transferCoordinatorDelegate = lazy {
+        TransferCoordinator(
+            scope = backgroundScope,
+            actionExecutor = actionExecutor,
+            uploader = fileUploader,
+            downloader = fileDownloader,
+            destinationFactoryProvider = downloadStorageStore::createBatchDestinationFactory,
+            resolveProfile = { deviceId -> deviceRepository.findById(deviceId) },
+            onIpDiscovered = { profile, newIp ->
+                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
+            },
+            localDeviceNameProvider = { settings.value.localDeviceName },
+            connectorFactory = { profile, localName, preferDirectFirst ->
+                client.sessionConnector(
+                    profile = profile,
+                    localDeviceName = localName,
+                    preferDirectFirst = preferDirectFirst,
+                )
+            },
+            onSingleImageDownloaded = { saved ->
+                if (saved.sizeBytes > ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES) {
+                    false
+                } else {
+                    clipboardBridge.writeImageFromUri(
+                        sourceUri = saved.locationUri.toUri(),
+                        fileName = saved.displayName,
+                        mimeType = saved.mimeType,
+                    ) != null
+                }
+            },
+            awaitEnvironmentReady = { profile ->
+                awaitTransferEnvironmentReady(needsNetworkSnapshot = profile.canUseRelay || profile.autoSelect)
+            },
+            executionObserver = transferForegroundController,
+            diagnostics = diagnostics,
+            onCompletionEvent = transferCompletionRouter::route,
+            activeTransfersStore = activeTransfersStore,
+        )
+    }
+    val transferCoordinator: TransferCoordinator by transferCoordinatorDelegate
+    val deviceOperations: DeviceOperations by lazy {
+        DeviceOperations(
+            backgroundScope = backgroundScope,
+            settingsStore = settingsStore,
+            deviceRepository = deviceRepository,
+            runtimeRegistry = runtimeRegistry,
+            clipboardBridge = clipboardBridge,
+            client = client,
+            discoveryService = discoveryService,
+            actionExecutor = actionExecutor,
+            uploadResolver = uploadResolver,
+            downloadStorageStore = downloadStorageStore,
+            transferCoordinator = transferCoordinator,
+            shareShortcuts = shareShortcuts,
+            awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
+        )
+    }
+    val lanPrewarmCoordinator: LanPrewarmCoordinator by lazy {
+        LanPrewarmCoordinator(
+            scope = backgroundScope,
+            diagnostics = diagnostics,
+            networkEnvironment = networkMonitor,
+            runtimeRegistry = runtimeRegistry,
+            isAppForeground = { foregroundTracker.isAnyActivityForeground },
+            isTransferActive = { activeTransfers.value.isNotEmpty() },
+            resolvePrimaryDevice = {
+                val devices = deviceRepository.currentDevices()
+                settings.value.resolvePullSyncTarget(devices) ?: devices.firstOrNull()
+            },
+            directPing = { profile, endpoint, timeoutMs ->
+                client.ping(
+                    profile = profile,
+                    localDeviceName = settings.value.localDeviceName,
+                    endpointOverride = endpoint,
+                    timeoutMs = timeoutMs,
+                    emitDiagnostics = false,
+                )
+            },
+            backgroundRediscover = { profile ->
+                actionExecutor.tryBackgroundRediscovery(
+                    profile = profile,
+                    localDeviceName = settings.value.localDeviceName,
+                    onIpDiscovered = { stale, newIp ->
+                        deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
+                    },
+                )
+            },
+        )
+    }
 
     init {
         // Hydrate devices.json concurrently on its own coroutine so Home cards and cold
@@ -283,11 +309,6 @@ class AppGraph(
             settingsHydration.join()
             networkRegistration.join()
             startupReady.complete(Unit)
-        }
-        backgroundScope.launch {
-            transferCompletions.collect { event ->
-                transferCompletionRouter.route(event)
-            }
         }
     }
 
@@ -311,6 +332,7 @@ class AppGraph(
             startupReady.await()
             shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
             uploadResolver.cleanupOrphanedSpoolFiles()
+            cleanupStaleDiagnosticExports()
             lanPrewarmCoordinator.triggerIfEligible(reason = "first_frame")
         }
     }
@@ -476,14 +498,22 @@ class AppGraph(
         }
     }
 
-    fun cancelDeviceTransfer(deviceId: String) = transferCoordinator.cancelDeviceTransfer(deviceId)
+    fun cancelDeviceTransfer(deviceId: String) {
+        if (transferCoordinatorDelegate.isInitialized()) {
+            transferCoordinator.cancelDeviceTransfer(deviceId)
+        }
+    }
 
-    fun cancelAllTransfers() = transferCoordinator.cancelAllTransfers()
+    fun cancelAllTransfers() {
+        if (transferCoordinatorDelegate.isInitialized()) {
+            transferCoordinator.cancelAllTransfers()
+        }
+    }
 
     suspend fun exportDiagnosticBundle(): File = withContext(Dispatchers.IO) {
-        val fileName = "windsend-diagnostics-${System.currentTimeMillis()}.txt"
+        val fileName = "$DIAGNOSTICS_EXPORT_PREFIX${System.currentTimeMillis()}$DIAGNOSTICS_EXPORT_SUFFIX"
         val target = File(exportDir, fileName)
-        diagnostics.writeExportBundle(
+        val written = diagnostics.writeExportBundle(
             targetFile = target,
             metadata = mapOf(
                 "applicationId" to BuildConfig.APPLICATION_ID,
@@ -495,6 +525,34 @@ class AppGraph(
                 "configuredDevices" to deviceRepository.currentDevices().size.toString(),
             ),
         )
+        val removed = pruneDiagnosticExports(exportDir = exportDir, keepFile = written)
+        if (removed > 0) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STORAGE,
+                event = "diagnostics.export.pruned",
+                fields = mapOf("removedCount" to removed.toString()),
+            )
+        }
+        written
+    }
+
+    private fun cleanupStaleDiagnosticExports() {
+        val removed = pruneDiagnosticExports(
+            exportDir = exportDir,
+            keepFile = null,
+            maxRetainedFiles = MAX_EXPORT_BUNDLE_FILES,
+            nowEpochMs = System.currentTimeMillis(),
+            maxAgeMs = DIAGNOSTICS_EXPORT_MAX_AGE_MS,
+        )
+        if (removed > 0) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STORAGE,
+                event = "diagnostics.export.stale_cleaned",
+                fields = mapOf("removedCount" to removed.toString()),
+            )
+        }
     }
 
     companion object {
@@ -502,5 +560,48 @@ class AppGraph(
         private const val DIAGNOSTICS_DIR = "diagnostics"
         private const val DIAGNOSTICS_EXPORT_DIR = "diagnostics-export"
         private const val TRANSFER_SPOOL_DIR = "transfer-spool"
+        internal const val DIAGNOSTICS_EXPORT_PREFIX = "windsend-diagnostics-"
+        internal const val DIAGNOSTICS_EXPORT_SUFFIX = ".txt"
+        internal const val MAX_EXPORT_BUNDLE_FILES = 3
+        internal const val DIAGNOSTICS_EXPORT_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+
+        /**
+         * Keeps `cacheDir/diagnostics-export/` bounded to [maxRetainedFiles] newest bundles (and
+         * optionally drops bundles older than [maxAgeMs]) while always preserving [keepFile] so an
+         * active share-sheet URI remains readable.
+         */
+        internal fun pruneDiagnosticExports(
+            exportDir: File,
+            keepFile: File?,
+            maxRetainedFiles: Int = MAX_EXPORT_BUNDLE_FILES,
+            nowEpochMs: Long? = null,
+            maxAgeMs: Long? = null,
+        ): Int {
+            val candidates = exportDir.listFiles()?.filter { file ->
+                file.isFile &&
+                    file.name.startsWith(DIAGNOSTICS_EXPORT_PREFIX) &&
+                    file.name.endsWith(DIAGNOSTICS_EXPORT_SUFFIX)
+            } ?: return 0
+
+            val keepPath = keepFile?.absolutePath
+            val ordered = candidates.sortedWith(
+                compareByDescending<File> { it.lastModified() }.thenByDescending { it.name },
+            )
+            var retained = 0
+            var removed = 0
+            for (file in ordered) {
+                val isKeepTarget = keepPath != null && file.absolutePath == keepPath
+                val isExpired = nowEpochMs != null &&
+                    maxAgeMs != null &&
+                    (nowEpochMs - file.lastModified()) > maxAgeMs
+                val keep = isKeepTarget || (!isExpired && retained < maxRetainedFiles)
+                if (keep) {
+                    retained++
+                } else if (runCatching { file.delete() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+            return removed
+        }
     }
 }

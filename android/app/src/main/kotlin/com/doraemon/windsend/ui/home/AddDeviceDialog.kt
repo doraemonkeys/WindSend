@@ -284,6 +284,10 @@ fun AddDeviceDialog(
                             },
                             enabled = !isPairing,
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
                             label = { Text(stringResource(R.string.pairing_field_host)) },
                             placeholder = { Text(stringResource(R.string.pairing_field_host_hint)) },
                             modifier = Modifier
@@ -333,6 +337,10 @@ fun AddDeviceDialog(
                             value = host,
                             onValueChange = { host = it; validationError = null },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
                             label = { Text(stringResource(R.string.pairing_field_host)) },
                             placeholder = { Text(stringResource(R.string.pairing_field_host_hint)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -349,6 +357,10 @@ fun AddDeviceDialog(
                             value = secretKey,
                             onValueChange = { secretKey = it; validationError = null },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                            ),
                             label = { Text(stringResource(R.string.pairing_field_secret)) },
                             visualTransformation = if (obscureSecret) {
                                 PasswordVisualTransformation()

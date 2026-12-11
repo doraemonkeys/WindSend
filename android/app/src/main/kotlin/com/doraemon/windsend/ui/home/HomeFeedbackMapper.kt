@@ -223,22 +223,29 @@ internal object HomeFeedbackMapper {
                 )
             }
 
-            is SyncActionResult.ImageReceived -> ActionFeedback(
-                id = 0L,
-                message = resources.getString(
-                    R.string.device_sync_image_saved,
-                    device.name,
-                    result.saved.displayName,
-                ),
-                openTarget = FeedbackOpenTarget.SingleFile(
-                    uri = result.saved.uri,
-                    mimeType = result.saved.mimeType,
-                ),
-                shareTarget = FeedbackShareTarget.Files(
-                    uris = listOf(result.saved.uri),
-                    mimeType = result.saved.mimeType,
-                ),
-            )
+            is SyncActionResult.ImageReceived -> {
+                val msgRes = if (result.copiedToClipboard) {
+                    R.string.device_sync_image_saved_copied
+                } else {
+                    R.string.device_sync_image_saved
+                }
+                ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(
+                        msgRes,
+                        device.name,
+                        result.saved.displayName,
+                    ),
+                    openTarget = FeedbackOpenTarget.SingleFile(
+                        uri = result.saved.uri,
+                        mimeType = result.saved.mimeType,
+                    ),
+                    shareTarget = FeedbackShareTarget.Files(
+                        uris = listOf(result.saved.uri),
+                        mimeType = result.saved.mimeType,
+                    ),
+                )
+            }
         }
     }
 

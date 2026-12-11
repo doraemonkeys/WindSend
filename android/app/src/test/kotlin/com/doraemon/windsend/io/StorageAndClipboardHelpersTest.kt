@@ -3,6 +3,7 @@ package com.doraemon.windsend.io
 import android.content.Intent
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.share.ShareIntentParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -166,6 +167,63 @@ class StorageAndClipboardHelpersTest {
         assertFalse(orphan1.exists())
         assertFalse(orphan2.exists())
         assertTrue(active.exists())
+        assertTrue(unrelated.exists())
+    }
+
+    @Test
+    fun prunesDiagnosticExportsToBoundedCountAndExpiryWhilePreservingKeepTarget() {
+        val exportDir = tempFolder.newFolder("diagnostics-export")
+        val nowMs = 10_000_000_000L
+        val hourMs = 60L * 60L * 1000L
+
+        val f1 = java.io.File(exportDir, "windsend-diagnostics-1001.txt").apply {
+            writeText("1")
+            setLastModified(nowMs - 40L * hourMs)
+        }
+        val f2 = java.io.File(exportDir, "windsend-diagnostics-1002.txt").apply {
+            writeText("2")
+            setLastModified(nowMs - 30L * hourMs)
+        }
+        val f3 = java.io.File(exportDir, "windsend-diagnostics-1003.txt").apply {
+            writeText("3")
+            setLastModified(nowMs - 5L * hourMs)
+        }
+        val f4 = java.io.File(exportDir, "windsend-diagnostics-1004.txt").apply {
+            writeText("4")
+            setLastModified(nowMs - 2L * hourMs)
+        }
+        val f5 = java.io.File(exportDir, "windsend-diagnostics-1005.txt").apply {
+            writeText("5")
+            setLastModified(nowMs - 1L * hourMs)
+        }
+        val unrelated = java.io.File(exportDir, "notes.txt").apply { writeText("keep") }
+
+        // After exporting f5: retain newest 3 (f3, f4, f5) and prune f1, f2.
+        val prunedOnExport = AppGraph.pruneDiagnosticExports(
+            exportDir = exportDir,
+            keepFile = f5,
+            maxRetainedFiles = 3,
+        )
+        assertEquals(2, prunedOnExport)
+        assertFalse(f1.exists())
+        assertFalse(f2.exists())
+        assertTrue(f3.exists())
+        assertTrue(f4.exists())
+        assertTrue(f5.exists())
+        assertTrue(unrelated.exists())
+
+        // Startup cleanup with 3h maxAge drops f3 (5h old) while keeping f4, f5 and unrelated.
+        val prunedOnStartup = AppGraph.pruneDiagnosticExports(
+            exportDir = exportDir,
+            keepFile = null,
+            maxRetainedFiles = 3,
+            nowEpochMs = nowMs,
+            maxAgeMs = 3L * hourMs,
+        )
+        assertEquals(1, prunedOnStartup)
+        assertFalse(f3.exists())
+        assertTrue(f4.exists())
+        assertTrue(f5.exists())
         assertTrue(unrelated.exists())
     }
 }
