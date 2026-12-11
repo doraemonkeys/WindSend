@@ -21,7 +21,9 @@ import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.TransferCoordinator
+import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,6 +91,7 @@ class DeviceOperations(
     private val uploadResolver: ContentUriUploadResolver,
     private val downloadStorageStore: DownloadStorageStore,
     private val transferCoordinator: TransferCoordinator,
+    private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
 ) {
     private val localDeviceName: String
         get() = settingsStore.settings.value.localDeviceName
@@ -120,11 +123,13 @@ class DeviceOperations(
         val saved = deviceRepository.upsert(profile)
         // Reset cached direct/relay reachability so newly edited host/port/relay settings apply immediately.
         runtimeRegistry.resetDevice(saved.id)
+        shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
         return saved
     }
 
     suspend fun reorderDevices(orderedIds: List<String>) {
-        deviceRepository.reorder(orderedIds)
+        val reordered = deviceRepository.reorder(orderedIds)
+        shareShortcuts.syncDevicesAsync(reordered)
     }
 
     suspend fun deleteDevice(deviceId: String) {
@@ -132,6 +137,7 @@ class DeviceOperations(
         deviceRepository.delete(deviceId)
         runtimeRegistry.remove(deviceId)
         settingsStore.onDeviceDeleted(deviceId)
+        shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
     }
 
     fun toggleDeviceExpanded(deviceId: String, expanded: Boolean) {
@@ -313,6 +319,7 @@ class DeviceOperations(
                             },
                         )
                     },
+                    startKind = TransferStartKind.CLIPBOARD_IMAGE,
                     emitGlobalCompletionEvent = true,
                 )
                 PushActionResult.TransferStarted(isImage = true, itemCount = 1)
@@ -322,6 +329,7 @@ class DeviceOperations(
                 transferCoordinator.startUpload(
                     deviceId = deviceId,
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
+                    startKind = TransferStartKind.FILE_UPLOAD,
                     emitGlobalCompletionEvent = true,
                 )
                 PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)

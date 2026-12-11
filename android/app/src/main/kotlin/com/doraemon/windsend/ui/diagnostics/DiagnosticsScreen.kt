@@ -27,15 +27,20 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,12 +59,20 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.DiagnosticStats
+import com.doraemon.windsend.diagnostics.PersistedEventHistory
 import com.doraemon.windsend.runtime.StartupMetrics
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private enum class DiagnosticLogSource {
+    CURRENT_SESSION,
+    DISK_HISTORY,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,14 +87,56 @@ fun DiagnosticsScreen(
     val scope = rememberCoroutineScope()
 
     var refreshTick by remember { mutableIntStateOf(0) }
+    var sourceMode by remember { mutableStateOf(DiagnosticLogSource.CURRENT_SESSION) }
     var searchQuery by remember { mutableStateOf("") }
     var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
     var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
-    val stats = remember(refreshTick) { recorder.stats() }
-    val events = remember(refreshTick, searchQuery, minLevelFilter, stageFilter) {
-        recorder.recentEvents(
+    var stats by remember {
+        mutableStateOf(
+            DiagnosticStats(
+                totalRecorded = recorder.recordedCount(),
+                droppedCount = 0L,
+                inMemoryCount = 0,
+                diskFileCount = 0,
+                diskTotalBytes = 0L,
+            ),
+        )
+    }
+    var persistedHistory by remember { mutableStateOf<PersistedEventHistory?>(null) }
+    var isLoadingDisk by remember { mutableStateOf(false) }
+
+    // Keep disk stat() and JSONL parsing strictly off the UI thread so search & scrolling stay 60-120fps.
+    LaunchedEffect(refreshTick, sourceMode) {
+        if (sourceMode == DiagnosticLogSource.DISK_HISTORY) {
+            isLoadingDisk = true
+        }
+        val (loadedStats, loadedHistory) = withContext(Dispatchers.IO) {
+            val nextStats = recorder.stats()
+            val nextHistory = if (sourceMode == DiagnosticLogSource.DISK_HISTORY) {
+                recorder.readPersistedHistory()
+            } else {
+                null
+            }
+            nextStats to nextHistory
+        }
+        stats = loadedStats
+        if (loadedHistory != null) {
+            persistedHistory = loadedHistory
+        }
+        isLoadingDisk = false
+    }
+
+    val rawEvents = remember(refreshTick, sourceMode, persistedHistory) {
+        when (sourceMode) {
+            DiagnosticLogSource.CURRENT_SESSION -> recorder.recentEvents()
+            DiagnosticLogSource.DISK_HISTORY -> persistedHistory?.events.orEmpty()
+        }
+    }
+    val events = remember(rawEvents, searchQuery, minLevelFilter, stageFilter) {
+        DiagnosticRecorder.filterEvents(
+            events = rawEvents,
             minLevel = minLevelFilter,
             stage = stageFilter,
             query = searchQuery,
@@ -161,7 +216,35 @@ fun DiagnosticsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            StatsSummaryCard(stats = stats, startupMetrics = startupMetrics)
+            StatsSummaryCard(
+                stats = stats,
+                startupMetrics = startupMetrics,
+                diskHistory = persistedHistory.takeIf { sourceMode == DiagnosticLogSource.DISK_HISTORY },
+            )
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val options = DiagnosticLogSource.entries
+                options.forEachIndexed { index, option ->
+                    SegmentedButton(
+                        selected = sourceMode == option,
+                        onClick = { sourceMode = option },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    ) {
+                        Text(
+                            stringResource(
+                                when (option) {
+                                    DiagnosticLogSource.CURRENT_SESSION -> R.string.diagnostics_source_current
+                                    DiagnosticLogSource.DISK_HISTORY -> R.string.diagnostics_source_disk
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (isLoadingDisk) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
 
             OutlinedTextField(
                 value = searchQuery,
@@ -212,7 +295,11 @@ fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(events) { index, event ->
-                    DiagnosticEventCard(event = event, keySeed = index)
+                    DiagnosticEventCard(
+                        event = event,
+                        keySeed = index,
+                        includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
+                    )
                 }
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
@@ -233,8 +320,11 @@ fun DiagnosticsScreen(
                 TextButton(
                     onClick = {
                         showClearDialog = false
-                        recorder.clear()
-                        refreshTick++
+                        scope.launch {
+                            withContext(Dispatchers.IO) { recorder.clear() }
+                            persistedHistory = null
+                            refreshTick++
+                        }
                     },
                 ) {
                     Text(stringResource(R.string.common_clear))
@@ -248,6 +338,7 @@ fun DiagnosticsScreen(
 private fun StatsSummaryCard(
     stats: DiagnosticStats,
     startupMetrics: StartupMetrics,
+    diskHistory: PersistedEventHistory?,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -284,12 +375,36 @@ private fun StatsSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (diskHistory != null) {
+                val crashCount = remember(diskHistory) {
+                    diskHistory.events.count { it.stage == DiagnosticStage.CRASH }
+                }
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.diagnostics_disk_history_summary,
+                        diskHistory.totalLinesRead,
+                        diskHistory.events.size,
+                        diskHistory.totalLinesRead,
+                        crashCount,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (crashCount > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun DiagnosticEventCard(event: DiagnosticEvent, keySeed: Int) {
+private fun DiagnosticEventCard(
+    event: DiagnosticEvent,
+    keySeed: Int,
+    includeDate: Boolean,
+) {
     var expanded by remember(event.tsEpochMs, event.event, keySeed) { mutableStateOf(false) }
     val levelColor = when (event.level) {
         DiagnosticLevel.ERROR -> MaterialTheme.colorScheme.error
@@ -317,7 +432,7 @@ private fun DiagnosticEventCard(event: DiagnosticEvent, keySeed: Int) {
                     color = levelColor,
                 )
                 Text(
-                    text = formatTimestamp(event.tsEpochMs),
+                    text = formatTimestamp(event.tsEpochMs, includeDate = includeDate),
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -374,8 +489,11 @@ private fun emitSelfCheckTrace(recorder: DiagnosticRecorder) {
 private val TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
 
-private fun formatTimestamp(epochMs: Long): String =
-    TIME_FORMATTER.format(Instant.ofEpochMilli(epochMs))
+private val DATE_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+
+private fun formatTimestamp(epochMs: Long, includeDate: Boolean): String =
+    (if (includeDate) DATE_TIME_FORMATTER else TIME_FORMATTER).format(Instant.ofEpochMilli(epochMs))
 
 private fun formatByteCount(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"

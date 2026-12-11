@@ -6,6 +6,7 @@ package com.doraemon.windsend.diagnostics
  */
 class DiagnosticRedactor(
     private val maxFieldValueLength: Int = DEFAULT_MAX_VALUE_LENGTH,
+    private val maxStackTraceLength: Int = DEFAULT_MAX_STACK_TRACE_LENGTH,
 ) {
     fun sanitize(event: DiagnosticEvent): DiagnosticEvent {
         if (event.fields.isEmpty()) return event
@@ -23,10 +24,12 @@ class DiagnosticRedactor(
         if (containsPemBlock(value) || isLikelyHexSecret(value)) {
             return redactedPlaceholder(value.length)
         }
-        return if (value.length > maxFieldValueLength) {
-            value.substring(0, maxFieldValueLength) + "...<truncated:len=${value.length}>"
+        val scrubbed = scrubEmbeddedSecrets(value)
+        val limit = if (isStackTraceKey(key)) maxStackTraceLength else maxFieldValueLength
+        return if (scrubbed.length > limit) {
+            scrubbed.substring(0, limit) + "...<truncated:len=${scrubbed.length}>"
         } else {
-            value
+            scrubbed
         }
     }
 
@@ -57,11 +60,26 @@ class DiagnosticRedactor(
         return hasDigit && hasHexLetter
     }
 
+    private fun isStackTraceKey(key: String): Boolean {
+        return key.equals(STACK_TRACE_FIELD_KEY, ignoreCase = true)
+    }
+
+    private fun scrubEmbeddedSecrets(value: String): String {
+        if (value.length < MIN_HEX_SECRET_LENGTH) return value
+        return EMBEDDED_HEX_TOKEN_REGEX.replace(value) { match ->
+            val token = match.value
+            if (isLikelyHexSecret(token)) redactedPlaceholder(token.length) else token
+        }
+    }
+
     private fun redactedPlaceholder(originalLength: Int): String = "[REDACTED:len=$originalLength]"
 
     companion object {
         const val DEFAULT_MAX_VALUE_LENGTH: Int = 512
+        const val DEFAULT_MAX_STACK_TRACE_LENGTH: Int = 4096
+        const val STACK_TRACE_FIELD_KEY: String = "stackTrace"
         private const val MIN_HEX_SECRET_LENGTH: Int = 32
+        private val EMBEDDED_HEX_TOKEN_REGEX: Regex = Regex("[0-9a-fA-F]{32,}")
 
         private val SENSITIVE_KEY_TOKENS = listOf(
             "secret",

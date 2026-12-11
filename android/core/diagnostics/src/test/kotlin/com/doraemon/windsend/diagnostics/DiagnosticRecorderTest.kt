@@ -86,6 +86,34 @@ class DiagnosticRecorderTest {
             assertFalse(bundle.contains("00112233445566778899aabbccddeeff"))
             assertFalse(bundle.contains("do-not-leak"))
             assertTrue(bundle.contains("connect.failed"))
+            assertEquals(3L, recorder.recordedCount())
+        }
+    }
+
+    @Test
+    fun `reads bounded persisted disk history and tolerates malformed trailing lines`() {
+        val dir = File(tempDir, "history")
+        DiagnosticRecorder(fileSink = RollingJsonlSink(directory = dir)).use { writer ->
+            repeat(5) { idx ->
+                writer.record(
+                    level = DiagnosticLevel.INFO,
+                    stage = DiagnosticStage.STARTUP,
+                    event = "boot.event.$idx",
+                )
+            }
+            writer.flush()
+        }
+
+        // Simulate abrupt SIGKILL leaving a partial JSON line on disk.
+        val activeLog = File(dir, "${RollingJsonlSink.DEFAULT_BASE_FILE_NAME}.jsonl")
+        activeLog.appendText("{\"tsEpochMs\":1700000000,\"level\":\"ERR\n")
+
+        DiagnosticRecorder(fileSink = RollingJsonlSink(directory = dir)).use { reader ->
+            val bounded = reader.readPersistedHistory(maxEvents = 4)
+            assertEquals(6, bounded.totalLinesRead)
+            assertTrue(bounded.truncatedToLimit)
+            assertEquals(1, bounded.malformedLineCount)
+            assertEquals(listOf("boot.event.2", "boot.event.3", "boot.event.4"), bounded.events.map { it.event })
         }
     }
 }

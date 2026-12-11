@@ -20,6 +20,7 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
 import com.doraemon.windsend.platform.ClipboardBridge
+import com.doraemon.windsend.platform.ProcessForegroundTracker
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -28,13 +29,18 @@ import com.doraemon.windsend.protocol.relay.RelayConnector
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.share.AndroidShareShortcutPublisher
+import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferCoordinator
-import com.doraemon.windsend.transfer.TransferExecutionObserver
+import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.transfer.TransferStartKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,9 +68,11 @@ data class StartupMetrics(
 class AppGraph(
     private val applicationContext: Context,
     private val appCreateMonotonicNanos: Long,
+    val foregroundTracker: ProcessForegroundTracker,
 ) {
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val firstFrameRecorded = AtomicBoolean(false)
+    private val startupReady = CompletableDeferred<Unit>()
 
     private val diagnosticsDir = File(applicationContext.filesDir, DIAGNOSTICS_DIR)
     private val exportDir = File(applicationContext.cacheDir, DIAGNOSTICS_EXPORT_DIR)
@@ -141,6 +149,22 @@ class AppGraph(
     )
     val fileUploader: FileUploader = FileUploader(diagnostics = diagnostics)
     val fileDownloader: FileDownloader = FileDownloader(diagnostics = diagnostics)
+    val shareShortcuts: ShareShortcutPublisher = AndroidShareShortcutPublisher(
+        context = applicationContext,
+        scope = backgroundScope,
+        diagnostics = diagnostics,
+    )
+    val transferForegroundController: TransferForegroundController = TransferForegroundController(
+        scope = backgroundScope,
+        foregroundState = foregroundTracker,
+        diagnostics = diagnostics,
+        startForegroundService = {
+            TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = true)
+        },
+        stopForegroundService = {
+            TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = false)
+        },
+    )
     val transferCoordinator: TransferCoordinator = TransferCoordinator(
         scope = backgroundScope,
         actionExecutor = actionExecutor,
@@ -170,9 +194,7 @@ class AppGraph(
                 ) != null
             }
         },
-        executionObserver = TransferExecutionObserver { hasActive ->
-            TransferForegroundService.syncRunningState(applicationContext, hasActive)
-        },
+        executionObserver = transferForegroundController,
     )
     val deviceOperations: DeviceOperations = DeviceOperations(
         backgroundScope = backgroundScope,
@@ -186,16 +208,62 @@ class AppGraph(
         uploadResolver = uploadResolver,
         downloadStorageStore = downloadStorageStore,
         transferCoordinator = transferCoordinator,
+        shareShortcuts = shareShortcuts,
+    )
+    val lanPrewarmCoordinator: LanPrewarmCoordinator = LanPrewarmCoordinator(
+        scope = backgroundScope,
+        diagnostics = diagnostics,
+        networkEnvironment = networkMonitor,
+        runtimeRegistry = runtimeRegistry,
+        isAppForeground = { foregroundTracker.isAnyActivityForeground },
+        resolvePrimaryDevice = {
+            val devices = deviceRepository.currentDevices()
+            settings.value.resolvePullSyncTarget(devices) ?: devices.firstOrNull()
+        },
+        directPing = { profile, endpoint, timeoutMs ->
+            client.ping(
+                profile = profile,
+                localDeviceName = settings.value.localDeviceName,
+                endpointOverride = endpoint,
+                timeoutMs = timeoutMs,
+                emitDiagnostics = false,
+            )
+        },
+        backgroundRediscover = { profile ->
+            actionExecutor.tryBackgroundRediscovery(
+                profile = profile,
+                localDeviceName = settings.value.localDeviceName,
+                onIpDiscovered = { stale, newIp ->
+                    deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
+                },
+            )
+        },
     )
 
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = transferCoordinator.activeTransfers
     val transferCompletions: SharedFlow<TransferCompletionEvent> = transferCoordinator.completionEvents
 
     init {
-        settingsStore.hydrateAsync()
         backgroundScope.launch {
+            settingsStore.hydrate()
             networkMonitor.registerAsync()
             deviceRepository.hydrate()
+            startupReady.complete(Unit)
+        }
+        backgroundScope.launch {
+            transferCompletions.collect { event ->
+                // Post completion/failure notifications only when MainActivity is not resumed so
+                // foreground sessions rely purely on ActionFeedbackBar without duplicate alerts.
+                if (!foregroundTracker.isMainActivityResumed) {
+                    val current = settings.value
+                    TransferNotificationManager.postCompletionNotification(
+                        context = applicationContext,
+                        outcome = event.outcome,
+                        fileSaveTreeUri = current.fileSaveTreeUri,
+                        imageSaveTreeUri = current.imageSaveTreeUri,
+                    )
+                }
+            }
         }
     }
 
@@ -215,6 +283,19 @@ class AppGraph(
                 "model" to Build.MODEL,
             ),
         )
+        backgroundScope.launch {
+            startupReady.await()
+            shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+            lanPrewarmCoordinator.triggerIfEligible(reason = "first_frame")
+        }
+    }
+
+    fun onMainForegroundResumed() {
+        if (!firstFrameRecorded.get()) return
+        backgroundScope.launch {
+            startupReady.await()
+            lanPrewarmCoordinator.triggerIfEligible(reason = "resume")
+        }
     }
 
     fun startFileUpload(
@@ -225,6 +306,7 @@ class AppGraph(
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris) },
+            startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
         )
     }
@@ -237,13 +319,15 @@ class AppGraph(
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
+            startKind = TransferStartKind.FOLDER_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
         )
     }
 
     /**
      * Watches a share upload handed off to background from `ShareReceiverActivity` so completion
-     * still delivers a concise Toast and companion text even after the share sheet finishes.
+     * delivers companion text plus a completion notification (falling back to a concise Toast when
+     * notifications are disabled).
      */
     fun trackBackgroundShareUpload(
         handle: TransferHandle,
@@ -257,22 +341,40 @@ class AppGraph(
                     if (!companionText.isNullOrBlank()) {
                         runCatching { deviceOperations.sendTextToDevice(deviceId, companionText) }
                     }
-                    withContext(Dispatchers.Main.immediate) {
-                        Toast.makeText(
-                            applicationContext,
-                            applicationContext.getString(R.string.share_sent_to, deviceName),
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                    val current = settings.value
+                    val notified = TransferNotificationManager.postCompletionNotification(
+                        context = applicationContext,
+                        outcome = outcome,
+                        fileSaveTreeUri = current.fileSaveTreeUri,
+                        imageSaveTreeUri = current.imageSaveTreeUri,
+                    )
+                    if (!notified) {
+                        withContext(Dispatchers.Main.immediate) {
+                            Toast.makeText(
+                                applicationContext,
+                                applicationContext.getString(R.string.share_sent_to, deviceName),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
                 }
 
                 is TransferOutcome.Failed -> {
-                    withContext(Dispatchers.Main.immediate) {
-                        Toast.makeText(
-                            applicationContext,
-                            applicationContext.getString(R.string.share_failed_toast, deviceName, outcome.errorMessage),
-                            Toast.LENGTH_LONG,
-                        ).show()
+                    val current = settings.value
+                    val notified = TransferNotificationManager.postCompletionNotification(
+                        context = applicationContext,
+                        outcome = outcome,
+                        fileSaveTreeUri = current.fileSaveTreeUri,
+                        imageSaveTreeUri = current.imageSaveTreeUri,
+                    )
+                    if (!notified) {
+                        withContext(Dispatchers.Main.immediate) {
+                            Toast.makeText(
+                                applicationContext,
+                                applicationContext.getString(R.string.share_failed_toast, deviceName, outcome.errorMessage),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     }
                 }
 

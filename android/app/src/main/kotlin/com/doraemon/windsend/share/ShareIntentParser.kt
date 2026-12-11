@@ -3,6 +3,7 @@ package com.doraemon.windsend.share
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 
 sealed interface SharedPayload {
     data object Empty : SharedPayload
@@ -20,6 +21,12 @@ sealed interface SharedPayload {
  * intents, merging `EXTRA_STREAM` with `ClipData` URIs while preserving selection order.
  */
 object ShareIntentParser {
+    fun extractDirectShareDeviceId(intent: Intent?): String? {
+        if (intent == null) return null
+        val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+        return ShareShortcutPlanner.deviceIdFromShortcutId(shortcutId)
+    }
+
     fun parse(intent: Intent?): SharedPayload {
         if (intent == null) return SharedPayload.Empty
         val action = intent.action

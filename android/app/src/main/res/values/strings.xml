@@ -71,6 +71,12 @@
     <string name="transfer_download_cancelled">Cancelled download from %1$s</string>
     <string name="transfer_notification_channel_name">File transfers</string>
     <string name="transfer_notification_channel_desc">Shows live progress while uploading or downloading files in the background</string>
+    <string name="transfer_result_channel_name">Transfer results</string>
+    <string name="transfer_result_channel_desc">Notifies when a background upload or download finishes or fails</string>
+    <string name="transfer_result_upload_done_title">Upload complete</string>
+    <string name="transfer_result_download_done_title">Download complete</string>
+    <string name="transfer_result_upload_failed_title">Upload to %1$s failed</string>
+    <string name="transfer_result_download_failed_title">Download from %1$s failed</string>
     <string name="transfer_notification_title_generic">WindSend transfer in progress</string>
     <string name="transfer_notification_uploading_to">Uploading to %1$s</string>
     <string name="transfer_notification_downloading_from">Downloading from %1$s</string>
@@ -206,6 +212,8 @@
     <string name="settings_pull_sync_device">Pull-to-refresh sync device</string>
     <string name="settings_pull_sync_first">First device (Default)</string>
     <string name="settings_pull_sync_disabled">Disabled</string>
+    <string name="settings_transfer_notifications">Background transfer notifications</string>
+    <string name="settings_transfer_notifications_disabled">Off · Tap to show background progress and completion alerts</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_follow_system_theme">Follow system theme</string>
     <string name="settings_dynamic_color">Dynamic color (Material You)</string>
@@ -232,6 +240,12 @@
     <string name="diagnostics_export_failed">Export failed: %1$s</string>
     <string name="diagnostics_search_placeholder">Filter by event, opId, device, or error</string>
     <string name="diagnostics_all_stages">ALL STAGES</string>
+    <string name="diagnostics_source_current">Current run</string>
+    <string name="diagnostics_source_disk">Disk history</string>
+    <plurals name="diagnostics_disk_history_summary">
+        <item quantity="one">Showing %1$d of %2$d disk event · Crashes: %3$d</item>
+        <item quantity="other">Showing %1$d of %2$d disk events · Crashes: %3$d</item>
+    </plurals>
     <string name="diagnostics_clear_title">Clear diagnostic logs?</string>
     <string name="diagnostics_clear_message">Removes in-memory events and rotated JSONL log files on disk.</string>
     <string name="diagnostics_cold_start_label">Cold start first frame: %1$s</string>

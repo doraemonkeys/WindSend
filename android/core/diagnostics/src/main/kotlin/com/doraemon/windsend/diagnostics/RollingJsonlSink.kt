@@ -101,6 +101,12 @@ class RollingJsonlSink(
         return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
+    data class TailLinesResult(
+        val lines: List<String>,
+        val totalLinesRead: Int,
+        val truncatedToLimit: Boolean,
+    )
+
     /**
      * Returns all persisted JSONL lines ordered from oldest rotated segment to the active file.
      */
@@ -118,6 +124,45 @@ class RollingJsonlSink(
                 }
             }
             return lines
+        }
+    }
+
+    /**
+     * Returns up to the most recent [maxLines] persisted JSONL lines in chronological order
+     * (oldest to newest within the retained tail) without holding unbounded history in RAM.
+     */
+    fun readRecentLines(maxLines: Int): TailLinesResult {
+        require(maxLines >= 1) { "maxLines must be at least 1" }
+        flush()
+        synchronized(fileLock) {
+            val files = orderedExistingFiles()
+            if (files.isEmpty()) {
+                return TailLinesResult(
+                    lines = emptyList(),
+                    totalLinesRead = 0,
+                    truncatedToLimit = false,
+                )
+            }
+            val tail = ArrayDeque<String>(minOf(maxLines, 256))
+            var totalRead = 0
+            var truncated = false
+            for (file in files) {
+                file.forEachLine(StandardCharsets.UTF_8) { line ->
+                    if (line.isNotBlank()) {
+                        totalRead++
+                        if (tail.size == maxLines) {
+                            tail.removeFirst()
+                            truncated = true
+                        }
+                        tail.addLast(line)
+                    }
+                }
+            }
+            return TailLinesResult(
+                lines = tail.toList(),
+                totalLinesRead = totalRead,
+                truncatedToLimit = truncated,
+            )
         }
     }
 

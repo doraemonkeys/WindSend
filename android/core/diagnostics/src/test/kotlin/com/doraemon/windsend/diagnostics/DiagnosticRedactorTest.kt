@@ -55,4 +55,17 @@ class DiagnosticRedactorTest {
         assertTrue(sanitized.startsWith(longMessage.substring(0, 32)))
         assertTrue(sanitized.endsWith("...<truncated:len=${longMessage.length}>"))
     }
+
+    @Test
+    fun `scrubs embedded hex secrets and allows longer stackTrace budget`() {
+        val dedicated = DiagnosticRedactor(maxFieldValueLength = 32, maxStackTraceLength = 128)
+        val traceWithSecret = "RuntimeException: key=0123456789abcdef0123456789abcdef\n" +
+            "\tat com.doraemon.windsend.Foo.bar(Foo.kt:42)"
+        val sanitized = dedicated.sanitizeField(DiagnosticRedactor.STACK_TRACE_FIELD_KEY, traceWithSecret)
+
+        assertFalse(sanitized.contains("0123456789abcdef0123456789abcdef"))
+        assertTrue(sanitized.contains("[REDACTED:len=32]"))
+        assertTrue(sanitized.length > 32)
+        assertTrue(sanitized.contains("Foo.kt:42"))
+    }
 }

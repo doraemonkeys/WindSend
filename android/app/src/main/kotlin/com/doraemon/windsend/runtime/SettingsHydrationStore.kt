@@ -28,6 +28,7 @@ data class AppUiSettings(
     val imageSaveTreeUri: String? = null,
     val pullSyncPolicy: PullSyncPolicy = PullSyncPolicy.FIRST_DEVICE,
     val pullSyncDeviceId: String? = null,
+    val notificationPermissionPrompted: Boolean = false,
 ) {
     fun resolvePullSyncTarget(devices: List<DeviceProfile>): DeviceProfile? {
         return when (pullSyncPolicy) {
@@ -54,6 +55,7 @@ enum class SettingField {
     FILE_SAVE_TREE_URI,
     IMAGE_SAVE_TREE_URI,
     PULL_SYNC_TARGET,
+    NOTIFICATION_PERMISSION_PROMPTED,
 }
 
 /**
@@ -85,6 +87,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         imageSaveTreeUri: String? = null,
         pullSyncPolicy: PullSyncPolicy? = null,
         pullSyncDeviceId: String? = null,
+        notificationPermissionPrompted: Boolean? = null,
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
@@ -139,6 +142,11 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                 },
                 pullSyncPolicy = resolvedPolicy,
                 pullSyncDeviceId = resolvedSyncDeviceId,
+                notificationPermissionPrompted = if (SettingField.NOTIFICATION_PERMISSION_PROMPTED in dirtyFields) {
+                    current.notificationPermissionPrompted
+                } else {
+                    notificationPermissionPrompted ?: current.notificationPermissionPrompted
+                },
             )
             _settings.value = merged
             return merged

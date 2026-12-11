@@ -1,12 +1,18 @@
 package com.doraemon.windsend
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +27,7 @@ import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
@@ -77,12 +84,15 @@ private sealed interface AppRoute {
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var appGraph: AppGraph
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val graph = (application as WindSendApplication).appGraph
+        appGraph = graph
         val settingsStore = graph.settingsStore
         val ops = graph.deviceOperations
         graph.diagnostics.record(
@@ -104,6 +114,30 @@ class MainActivity : ComponentActivity() {
             val activeTransfers by graph.activeTransfers.collectAsState()
             val scope = rememberCoroutineScope()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                graph.diagnostics.record(
+                    level = DiagnosticLevel.INFO,
+                    stage = DiagnosticStage.UI,
+                    event = "notifications.permission.result",
+                    fields = mapOf("granted" to granted.toString()),
+                )
+            }
+
+            // Prompt POST_NOTIFICATIONS at most once, non-blockingly, only when an active transfer
+            // promotes to Foreground Service in MainActivity (never on cold start or quick clips).
+            LaunchedEffect(graph.transferForegroundController) {
+                graph.transferForegroundController.notificationPromptEvents.collect {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !TransferNotificationManager.hasNotificationPermission(this@MainActivity) &&
+                        !settingsStore.settings.value.notificationPermissionPrompted
+                    ) {
+                        settingsStore.markNotificationPermissionPrompted()
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
 
             val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
             val systemDark = isSystemInDarkTheme()
@@ -161,12 +195,22 @@ class MainActivity : ComponentActivity() {
                         settings = settings,
                         devices = devices,
                         startupMetrics = startupMetrics,
-                        recordedEventCount = graph.diagnostics.stats().totalRecorded,
+                        recordedEventCount = graph.diagnostics.recordedCount(),
                         onBack = { route = AppRoute.Home },
                         onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
                         onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
                         onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
                         onPullSyncTargetChanged = settingsStore::updatePullSyncTarget,
+                        onEnableTransferNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !settingsStore.settings.value.notificationPermissionPrompted
+                            ) {
+                                settingsStore.markNotificationPermissionPrompted()
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                openNotificationSettings()
+                            }
+                        },
                         onFollowSystemThemeChanged = { followSystem ->
                             val next = when {
                                 followSystem -> ThemePreference.FOLLOW_SYSTEM
@@ -237,5 +281,26 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(shareIntent, getString(R.string.diagnostics_export_chooser)))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::appGraph.isInitialized) {
+            appGraph.onMainForegroundResumed()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (::appGraph.isInitialized) {
+            appGraph.transferForegroundController.onUserLeavingForeground()
+        }
+    }
+
+    private fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        }
+        runCatching { startActivity(intent) }
     }
 }

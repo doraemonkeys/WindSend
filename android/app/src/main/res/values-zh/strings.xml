@@ -69,6 +69,12 @@
     <string name="transfer_download_cancelled">已取消从 %1$s 下载</string>
     <string name="transfer_notification_channel_name">文件传输</string>
     <string name="transfer_notification_channel_desc">在后台上传或下载文件时显示实时传输进度</string>
+    <string name="transfer_result_channel_name">传输结果通知</string>
+    <string name="transfer_result_channel_desc">在后台上传或下载完成或失败时发送结果提醒</string>
+    <string name="transfer_result_upload_done_title">上传完成</string>
+    <string name="transfer_result_download_done_title">下载完成</string>
+    <string name="transfer_result_upload_failed_title">上传到 %1$s 失败</string>
+    <string name="transfer_result_download_failed_title">从 %1$s 下载失败</string>
     <string name="transfer_notification_title_generic">WindSend 正在传输</string>
     <string name="transfer_notification_uploading_to">正在上传到 %1$s</string>
     <string name="transfer_notification_downloading_from">正在从 %1$s 下载</string>
@@ -201,6 +207,8 @@
     <string name="settings_pull_sync_device">下拉同步默认设备</string>
     <string name="settings_pull_sync_first">首个设备（默认）</string>
     <string name="settings_pull_sync_disabled">已禁用</string>
+    <string name="settings_transfer_notifications">后台传输通知</string>
+    <string name="settings_transfer_notifications_disabled">未开启 · 点击开启以查看后台进度条与完成提醒</string>
     <string name="settings_section_appearance">外观</string>
     <string name="settings_follow_system_theme">跟随系统主题</string>
     <string name="settings_dynamic_color">动态取色（Material You）</string>
@@ -226,6 +234,11 @@
     <string name="diagnostics_export_failed">导出失败：%1$s</string>
     <string name="diagnostics_search_placeholder">按事件、opId、设备或错误筛选</string>
     <string name="diagnostics_all_stages">全部阶段</string>
+    <string name="diagnostics_source_current">本次运行</string>
+    <string name="diagnostics_source_disk">磁盘历史</string>
+    <plurals name="diagnostics_disk_history_summary">
+        <item quantity="other">已载入 %1$d / %2$d 条磁盘日志 · 崩溃记录：%3$d</item>
+    </plurals>
     <string name="diagnostics_clear_title">清空诊断日志？</string>
     <string name="diagnostics_clear_message">将清除内存缓冲区与磁盘上轮转保存的 JSONL 日志文件。</string>
     <string name="diagnostics_cold_start_label">冷启首帧耗时：%1$s</string>

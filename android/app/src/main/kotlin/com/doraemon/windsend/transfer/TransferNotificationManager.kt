@@ -1,28 +1,57 @@
 package com.doraemon.windsend.transfer
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Builds low-noise ongoing progress notifications for [TransferForegroundService].
+ * Builds ongoing foreground progress notifications and background-only completion/failure alerts.
  *
- * Notification channel creation stays lazy (only when an actual file transfer starts) so cold
- * startup pays zero NotificationManager IPC cost.
+ * Notification channels are created lazily on first real transfer so cold startup pays zero
+ * NotificationManager Binder IPC cost.
  */
 object TransferNotificationManager {
     const val CHANNEL_ID: String = "windsend_transfers"
+    const val RESULTS_CHANNEL_ID: String = "windsend_transfer_results"
     const val NOTIFICATION_ID: Int = 1001
 
+    private const val RESULT_NOTIFICATION_BASE_ID: Int = 1100
+    private const val RESULT_NOTIFICATION_SLOTS: Int = 16
     private const val PROGRESS_MAX: Int = 1000
     private const val REQUEST_OPEN_APP: Int = 2001
     private const val REQUEST_CANCEL_ALL: Int = 2002
+    private const val REQUEST_RESULT_BASE: Int = 2100
+
+    private val resultSequence = AtomicInteger(0)
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -38,21 +67,27 @@ object TransferNotificationManager {
         manager.createNotificationChannel(channel)
     }
 
+    private fun ensureResultsChannel(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(RESULTS_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            RESULTS_CHANNEL_ID,
+            context.getString(R.string.transfer_result_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.transfer_result_channel_desc)
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
     fun buildOngoingNotification(
         context: Context,
         activeTransfers: Collection<ActiveTransferState>,
     ): Notification {
         ensureChannel(context)
 
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            REQUEST_OPEN_APP,
-            Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
+        val openAppIntent = createOpenMainAppPendingIntent(context, REQUEST_OPEN_APP)
         val cancelIntent = PendingIntent.getService(
             context,
             REQUEST_CANCEL_ALL,
@@ -117,6 +152,8 @@ object TransferNotificationManager {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            // Short transfers never start FGS at all; once promoted, show live progress immediately.
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent)
             .addAction(0, context.getString(R.string.common_cancel), cancelIntent)
 
@@ -126,5 +163,197 @@ object TransferNotificationManager {
             builder.setProgress(0, 0, true)
         }
         return builder.build()
+    }
+
+    /**
+     * Posts a tap-to-open completion or failure notification for background transfers.
+     *
+     * Returns `true` when posted so callers (e.g. background share handoff) can suppress redundant
+     * fallback Toasts.
+     */
+    @SuppressLint("MissingPermission")
+    fun postCompletionNotification(
+        context: Context,
+        outcome: TransferOutcome,
+        fileSaveTreeUri: String?,
+        imageSaveTreeUri: String?,
+    ): Boolean {
+        if (outcome is TransferOutcome.Cancelled) return false
+        if (!hasNotificationPermission(context)) return false
+        ensureResultsChannel(context)
+
+        val slot = (resultSequence.getAndIncrement() and Int.MAX_VALUE) % RESULT_NOTIFICATION_SLOTS
+        val notificationId = RESULT_NOTIFICATION_BASE_ID + slot
+        val requestCode = REQUEST_RESULT_BASE + slot
+
+        val (title, body, tapIntent) = when (outcome) {
+            is TransferOutcome.Success -> when (val completed = outcome.completed) {
+                is CompletedTransfer.Uploaded -> {
+                    val res = completed.result
+                    val text = if (res.fileCount == 0 && res.emptyDirCount > 0) {
+                        context.getString(R.string.transfer_sent_dirs, outcome.deviceName)
+                    } else {
+                        context.resources.getQuantityString(
+                            R.plurals.transfer_sent_files_summary,
+                            res.fileCount,
+                            res.fileCount,
+                            outcome.deviceName,
+                            TransferFormatting.formatBytes(res.totalBytes),
+                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        )
+                    }
+                    Triple(
+                        context.getString(R.string.transfer_result_upload_done_title),
+                        text,
+                        createOpenMainAppPendingIntent(context, requestCode),
+                    )
+                }
+
+                is CompletedTransfer.Downloaded -> {
+                    val res = completed.result
+                    val savedItems = res.savedItems
+                    val allImages = savedItems.isNotEmpty() &&
+                        savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
+                    val text = when {
+                        res.fileCount == 0 && res.directoryCount > 0 ->
+                            context.getString(R.string.transfer_received_dirs, outcome.deviceName)
+
+                        completed.copiedSingleImageToClipboard && savedItems.size == 1 ->
+                            context.getString(
+                                R.string.transfer_received_single_image_copied,
+                                savedItems.first().displayName,
+                                TransferFormatting.formatBytes(res.totalBytes),
+                            )
+
+                        else -> context.resources.getQuantityString(
+                            R.plurals.transfer_received_files_summary,
+                            res.fileCount,
+                            res.fileCount,
+                            outcome.deviceName,
+                            TransferFormatting.formatBytes(res.totalBytes),
+                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
+                        )
+                    }
+                    val targetPendingIntent = if (res.fileCount == 1 && savedItems.size == 1) {
+                        val item = savedItems.first()
+                        createOpenFilePendingIntent(
+                            context = context,
+                            requestCode = requestCode,
+                            uriString = item.locationUri,
+                            mimeType = item.mimeType,
+                        )
+                    } else {
+                        createOpenDirectoryPendingIntent(
+                            context = context,
+                            requestCode = requestCode,
+                            customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
+                            isImagesBucket = allImages,
+                        )
+                    }
+                    Triple(
+                        context.getString(R.string.transfer_result_download_done_title),
+                        text,
+                        targetPendingIntent,
+                    )
+                }
+            }
+
+            is TransferOutcome.Failed -> {
+                val titleRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
+                    R.string.transfer_result_download_failed_title
+                } else {
+                    R.string.transfer_result_upload_failed_title
+                }
+                Triple(
+                    context.getString(titleRes, outcome.deviceName),
+                    outcome.errorMessage,
+                    createOpenMainAppPendingIntent(context, requestCode),
+                )
+            }
+
+            is TransferOutcome.Cancelled -> return false
+        }
+
+        val notification = NotificationCompat.Builder(context, RESULTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_devices)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(tapIntent)
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun createOpenMainAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun createOpenFilePendingIntent(
+        context: Context,
+        requestCode: Int,
+        uriString: String,
+        mimeType: String,
+    ): PendingIntent {
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uriString.toUri(), mimeType.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            viewIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun createOpenDirectoryPendingIntent(
+        context: Context,
+        requestCode: Int,
+        customTreeUri: String?,
+        isImagesBucket: Boolean,
+    ): PendingIntent {
+        val targetIntent = when {
+            !customTreeUri.isNullOrBlank() -> {
+                val treeUri = customTreeUri.toUri()
+                val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                val dirUri = if (docId != null) {
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                } else {
+                    treeUri
+                }
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(dirUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+
+            isImagesBucket -> Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+            else -> Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            targetIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 }

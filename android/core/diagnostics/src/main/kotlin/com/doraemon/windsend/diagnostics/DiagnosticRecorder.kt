@@ -26,7 +26,10 @@ class DiagnosticRecorder(
 ) : Closeable {
     private val minLevelRef = AtomicReference(initialMinLevel)
     private val totalRecorded = AtomicLong(0L)
-    private val json = Json { encodeDefaults = false }
+    private val json = Json {
+        encodeDefaults = false
+        ignoreUnknownKeys = true
+    }
 
     var minLevel: DiagnosticLevel
         get() = minLevelRef.get()
@@ -100,20 +103,45 @@ class DiagnosticRecorder(
         stage: DiagnosticStage? = null,
         query: String = "",
     ): List<DiagnosticEvent> {
-        val trimmedQuery = query.trim().lowercase()
-        return ringBuffer.snapshot().filter { event ->
-            if (event.level.priority < minLevel.priority) return@filter false
-            if (stage != null && event.stage != stage) return@filter false
-            if (trimmedQuery.isEmpty()) return@filter true
-            event.event.lowercase().contains(trimmedQuery) ||
-                (event.opId?.lowercase()?.contains(trimmedQuery) == true) ||
-                (event.deviceId?.lowercase()?.contains(trimmedQuery) == true) ||
-                (event.errorKind?.name?.lowercase()?.contains(trimmedQuery) == true) ||
-                event.fields.any { (k, v) ->
-                    k.lowercase().contains(trimmedQuery) || v.lowercase().contains(trimmedQuery)
-                }
-        }
+        return filterEvents(
+            events = ringBuffer.snapshot(),
+            minLevel = minLevel,
+            stage = stage,
+            query = query,
+        )
     }
+
+    /**
+     * Reads up to [maxEvents] most recent persisted events from the rolling disk JSONL files in
+     * chronological order, tolerating truncated/corrupt trailing lines left by abrupt process kills.
+     */
+    fun readPersistedHistory(maxEvents: Int = DEFAULT_PERSISTED_HISTORY_LIMIT): PersistedEventHistory {
+        val sink = fileSink ?: return PersistedEventHistory(
+            events = ringBuffer.snapshot().takeLast(maxEvents),
+            totalLinesRead = ringBuffer.size(),
+            malformedLineCount = 0,
+            truncatedToLimit = ringBuffer.size() > maxEvents,
+        )
+        val tail = sink.readRecentLines(maxEvents)
+        val decoded = ArrayList<DiagnosticEvent>(tail.lines.size)
+        var malformed = 0
+        for (line in tail.lines) {
+            val parsed = runCatching { json.decodeFromString<DiagnosticEvent>(line) }.getOrNull()
+            if (parsed != null) {
+                decoded.add(parsed)
+            } else {
+                malformed++
+            }
+        }
+        return PersistedEventHistory(
+            events = decoded,
+            totalLinesRead = tail.totalLinesRead,
+            malformedLineCount = malformed,
+            truncatedToLimit = tail.truncatedToLimit,
+        )
+    }
+
+    fun recordedCount(): Long = totalRecorded.get()
 
     fun stats(): DiagnosticStats {
         val disk = fileSink?.storageStats() ?: DiagnosticStorageStats(fileCount = 0, totalBytes = 0L)
@@ -173,6 +201,31 @@ class DiagnosticRecorder(
 
     override fun close() {
         fileSink?.close()
+    }
+
+    companion object {
+        const val DEFAULT_PERSISTED_HISTORY_LIMIT: Int = 1_000
+
+        fun filterEvents(
+            events: List<DiagnosticEvent>,
+            minLevel: DiagnosticLevel = DiagnosticLevel.TRACE,
+            stage: DiagnosticStage? = null,
+            query: String = "",
+        ): List<DiagnosticEvent> {
+            val trimmedQuery = query.trim().lowercase()
+            return events.filter { event ->
+                if (event.level.priority < minLevel.priority) return@filter false
+                if (stage != null && event.stage != stage) return@filter false
+                if (trimmedQuery.isEmpty()) return@filter true
+                event.event.lowercase().contains(trimmedQuery) ||
+                    (event.opId?.lowercase()?.contains(trimmedQuery) == true) ||
+                    (event.deviceId?.lowercase()?.contains(trimmedQuery) == true) ||
+                    (event.errorKind?.name?.lowercase()?.contains(trimmedQuery) == true) ||
+                    event.fields.any { (k, v) ->
+                        k.lowercase().contains(trimmedQuery) || v.lowercase().contains(trimmedQuery)
+                    }
+            }
+        }
     }
 }
 

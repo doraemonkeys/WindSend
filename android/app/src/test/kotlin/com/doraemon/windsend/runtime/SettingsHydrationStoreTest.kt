@@ -22,10 +22,11 @@ class SettingsHydrationStoreTest {
             ),
         )
 
-        // User toggles dark mode, renames device, and resets file save folder before disk hydration finishes.
+        // User toggles dark mode, renames device, resets file save folder, and answers notification prompt before disk hydration finishes.
         store.mutate(SettingField.THEME_PREFERENCE) { it.copy(themePreference = ThemePreference.DARK) }
         store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = "MyPhone") }
         store.mutate(SettingField.FILE_SAVE_TREE_URI) { it.copy(fileSaveTreeUri = null) }
+        store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) { it.copy(notificationPermissionPrompted = true) }
 
         val merged = store.applyHydrated(
             themePreference = ThemePreference.LIGHT,
@@ -35,6 +36,7 @@ class SettingsHydrationStoreTest {
             localDeviceName = "OldPhoneName",
             fileSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FCustom",
             imageSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
+            notificationPermissionPrompted = false,
         )
 
         assertEquals(ThemePreference.DARK, merged.themePreference)
@@ -47,6 +49,7 @@ class SettingsHydrationStoreTest {
         assertEquals(AppColorSeed.MINT_GREEN, merged.colorSeed)
         assertTrue(merged.useDynamicColor)
         assertEquals(DiagnosticLevel.WARN, merged.diagnosticMinLevel)
+        assertTrue(merged.notificationPermissionPrompted)
     }
 
     @Test

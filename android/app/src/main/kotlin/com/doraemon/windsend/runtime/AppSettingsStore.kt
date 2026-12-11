@@ -38,36 +38,43 @@ class AppSettingsStore(
 
     val settings: StateFlow<AppUiSettings> = store.settings
 
-    fun hydrateAsync() {
-        backgroundScope.launch {
-            val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val theme = prefs.getString(KEY_THEME_PREF, null)
-                ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
-            val seed = prefs.getString(KEY_COLOR_SEED, null)
-                ?.let { name -> AppColorSeed.entries.firstOrNull { it.name == name } }
-            val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
-            val level = prefs.getString(KEY_LOG_LEVEL, null)
-                ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
-            val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
-            val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
-            val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
-            val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
-                ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
-            val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
+    suspend fun hydrate() {
+        val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val theme = prefs.getString(KEY_THEME_PREF, null)
+            ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
+        val seed = prefs.getString(KEY_COLOR_SEED, null)
+            ?.let { name -> AppColorSeed.entries.firstOrNull { it.name == name } }
+        val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
+        val level = prefs.getString(KEY_LOG_LEVEL, null)
+            ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
+        val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
+        val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
+        val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
+        val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
+            ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
+        val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
+        val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
 
-            val merged = store.applyHydrated(
-                themePreference = theme,
-                colorSeed = seed,
-                useDynamicColor = dynamic,
-                diagnosticMinLevel = level,
-                localDeviceName = localName,
-                fileSaveTreeUri = fileSaveTree,
-                imageSaveTreeUri = imageSaveTree,
-                pullSyncPolicy = pullSyncPolicy,
-                pullSyncDeviceId = pullSyncDeviceId,
-            )
-            diagnostics.minLevel = merged.diagnosticMinLevel
+        val merged = store.applyHydrated(
+            themePreference = theme,
+            colorSeed = seed,
+            useDynamicColor = dynamic,
+            diagnosticMinLevel = level,
+            localDeviceName = localName,
+            fileSaveTreeUri = fileSaveTree,
+            imageSaveTreeUri = imageSaveTree,
+            pullSyncPolicy = pullSyncPolicy,
+            pullSyncDeviceId = pullSyncDeviceId,
+            notificationPermissionPrompted = notificationPrompted,
+        )
+        diagnostics.minLevel = merged.diagnosticMinLevel
+    }
+
+    fun markNotificationPermissionPrompted() {
+        store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) {
+            it.copy(notificationPermissionPrompted = true)
         }
+        persistSettingAsync(KEY_NOTIFICATION_PROMPTED, "true")
     }
 
     fun updateThemePreference(preference: ThemePreference) {
@@ -196,5 +203,6 @@ class AppSettingsStore(
         private const val KEY_IMAGE_SAVE_TREE_URI = "image_save_tree_uri"
         private const val KEY_PULL_SYNC_POLICY = "pull_sync_policy"
         private const val KEY_PULL_SYNC_DEVICE_ID = "pull_sync_device_id"
+        private const val KEY_NOTIFICATION_PROMPTED = "notification_permission_prompted"
     }
 }

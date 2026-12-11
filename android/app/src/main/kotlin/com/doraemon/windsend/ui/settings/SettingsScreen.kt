@@ -35,17 +35,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.io.DownloadStorageStore
@@ -53,6 +58,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncPolicy
 import com.doraemon.windsend.runtime.StartupMetrics
+import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.theme.ThemePreference
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,14 +73,30 @@ fun SettingsScreen(
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
     onPullSyncTargetChanged: (PullSyncPolicy, String?) -> Unit,
+    onEnableTransferNotifications: () -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onDiagnosticLevelChanged: (DiagnosticLevel) -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
     var showPullSyncDialog by remember { mutableStateOf(false) }
+    var notificationsEnabled by remember {
+        mutableStateOf(TransferNotificationManager.hasNotificationPermission(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsEnabled = TransferNotificationManager.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val fileDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -205,6 +227,20 @@ fun SettingsScreen(
                         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                     },
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
+                        headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
+                        supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                }
             }
 
             SectionTitle(stringResource(R.string.settings_section_appearance))
@@ -292,6 +328,20 @@ fun SettingsScreen(
                         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                     },
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
+                    HorizontalDivider()
+                    ListItem(
+                        modifier = Modifier.clickable(onClick = onEnableTransferNotifications),
+                        headlineContent = { Text(stringResource(R.string.settings_transfer_notifications)) },
+                        supportingContent = { Text(stringResource(R.string.settings_transfer_notifications_disabled)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_devices), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                }
             }
         }
     }

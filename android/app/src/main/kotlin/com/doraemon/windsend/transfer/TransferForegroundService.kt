@@ -136,12 +136,16 @@ class TransferForegroundService : Service() {
         const val ACTION_CANCEL_ALL: String = "com.doraemon.windsend.action.CANCEL_ALL_TRANSFERS"
         private const val MIN_NOTIFICATION_UPDATE_INTERVAL_MS: Long = 350L
 
-        fun syncRunningState(context: Context, hasActiveTransfers: Boolean) {
+        fun syncRunningState(context: Context, hasActiveTransfers: Boolean): Boolean {
             val intent = Intent(context, TransferForegroundService::class.java)
-            if (hasActiveTransfers) {
-                runCatching { ContextCompat.startForegroundService(context, intent) }
+            return if (hasActiveTransfers) {
+                runCatching {
+                    ContextCompat.startForegroundService(context, intent)
+                    true
+                }.getOrDefault(false)
             } else {
                 runCatching { context.stopService(intent) }
+                false
             }
         }
 
@@ -150,8 +154,8 @@ class TransferForegroundService : Service() {
          * this foreground service so lazy multi-file uploads never hit `SecurityException` after
          * the share sheet closes. Android revokes the service-scoped grants automatically on `stopSelf()`.
          */
-        fun retainSharedUriPermissions(context: Context, uris: List<Uri>) {
-            if (uris.isEmpty()) return
+        fun retainSharedUriPermissions(context: Context, uris: List<Uri>): Boolean {
+            if (uris.isEmpty()) return false
             val clip = ClipData.newRawUri("windsend-share", uris.first()).apply {
                 for (index in 1 until uris.size) {
                     addItem(ClipData.Item(uris[index]))
@@ -161,7 +165,10 @@ class TransferForegroundService : Service() {
                 clipData = clip
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrDefault(false)
         }
     }
 }

@@ -162,8 +162,13 @@ class TransferCoordinatorTest {
                     )
                     OpenedSession(session, ConnectionMode.DIRECT)
                 },
-                executionObserver = TransferExecutionObserver { active ->
-                    synchronized(activeTransitions) { activeTransitions.add(active) }
+                executionObserver = TransferExecutionObserver { activeMap ->
+                    val hasActive = activeMap.isNotEmpty()
+                    synchronized(activeTransitions) {
+                        if (activeTransitions.lastOrNull() != hasActive) {
+                            activeTransitions.add(hasActive)
+                        }
+                    }
                 },
             )
 

@@ -47,6 +47,7 @@ data class ActiveTransferState(
     val deviceName: String,
     val direction: TransferDirection,
     val phase: TransferPhase,
+    val startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
     val transferredBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val completedFiles: Int = 0,
@@ -114,7 +115,7 @@ class TransferHandle(
 }
 
 fun interface TransferExecutionObserver {
-    fun onTransfersActiveChanged(hasActiveTransfers: Boolean)
+    fun onActiveTransfersChanged(activeTransfers: Map<String, ActiveTransferState>)
 
     companion object {
         val NoOp: TransferExecutionObserver = TransferExecutionObserver {}
@@ -157,11 +158,15 @@ class TransferCoordinator(
     fun startUpload(
         deviceId: String,
         resolveBatch: suspend () -> ResolvedUploadBatch,
+        startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
         emitGlobalCompletionEvent: Boolean = true,
     ): TransferHandle {
         return launchDeviceTransfer(
             deviceId = deviceId,
             direction = TransferDirection.UPLOAD,
+            startKind = startKind,
+            initialTotalBytes = 0L,
+            initialTotalFiles = 0,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
         ) { transferId, profile ->
             executeUpload(
@@ -178,16 +183,20 @@ class TransferCoordinator(
         items: List<RouteTransferInfo>,
         emitGlobalCompletionEvent: Boolean = true,
     ): TransferHandle {
+        val plan = DownloadPlan.fromServerItems(items)
         return launchDeviceTransfer(
             deviceId = deviceId,
             direction = TransferDirection.DOWNLOAD,
+            startKind = TransferStartKind.DOWNLOAD,
+            initialTotalBytes = plan.totalBytes,
+            initialTotalFiles = plan.totalFiles,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
         ) { transferId, profile ->
             executeDownload(
                 transferId = transferId,
                 deviceId = profile.id,
                 deviceName = profile.name,
-                items = items,
+                plan = plan,
             )
         }
     }
@@ -210,6 +219,9 @@ class TransferCoordinator(
     private fun launchDeviceTransfer(
         deviceId: String,
         direction: TransferDirection,
+        startKind: TransferStartKind,
+        initialTotalBytes: Long,
+        initialTotalFiles: Int,
         emitGlobalCompletionEvent: Boolean,
         runTransfer: suspend (transferId: String, profile: DeviceProfile) -> TransferOutcome,
     ): TransferHandle {
@@ -234,29 +246,31 @@ class TransferCoordinator(
             deviceName = initialProfile.name,
             direction = direction,
             phase = TransferPhase.PREPARING,
+            startKind = startKind,
+            totalBytes = initialTotalBytes,
+            totalFiles = initialTotalFiles,
         )
 
         var launchedJob: Job? = null
-        var becameActive = false
+        var snapshotAfterClaim: Map<String, ActiveTransferState>? = null
         val claimed = synchronized(lock) {
             if (activeJobsByDevice.containsKey(deviceId)) {
                 false
             } else {
-                val wasEmpty = activeJobsByDevice.isEmpty()
                 val created = scope.launch(start = CoroutineStart.LAZY) {
                     val outcome = runTransfer(transferId, initialProfile)
-                    val becameIdle = synchronized(lock) {
+                    val snapshotAfterFinish = synchronized(lock) {
                         if (activeJobsByDevice[deviceId]?.transferId == transferId) {
                             activeJobsByDevice.remove(deviceId)
                         }
+                        var updated: Map<String, ActiveTransferState> = emptyMap()
                         _activeTransfers.update { current ->
-                            if (current[deviceId]?.transferId == transferId) current - deviceId else current
+                            updated = if (current[deviceId]?.transferId == transferId) current - deviceId else current
+                            updated
                         }
-                        activeJobsByDevice.isEmpty()
+                        updated
                     }
-                    if (becameIdle) {
-                        runCatching { executionObserver.onTransfersActiveChanged(false) }
-                    }
+                    runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
                     outcomeDeferred.complete(outcome)
                     if (emitGlobalCompletionEvent) {
                         _completionEvents.tryEmit(
@@ -265,9 +279,12 @@ class TransferCoordinator(
                     }
                 }
                 activeJobsByDevice[deviceId] = ActiveJobEntry(transferId = transferId, job = created)
-                _activeTransfers.update { it + (deviceId to initialState) }
+                _activeTransfers.update { current ->
+                    val next = current + (deviceId to initialState)
+                    snapshotAfterClaim = next
+                    next
+                }
                 launchedJob = created
-                becameActive = wasEmpty
                 true
             }
         }
@@ -281,8 +298,8 @@ class TransferCoordinator(
             outcomeDeferred.complete(busy)
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
-        if (becameActive) {
-            runCatching { executionObserver.onTransfersActiveChanged(true) }
+        snapshotAfterClaim?.let { snapshot ->
+            runCatching { executionObserver.onActiveTransfersChanged(snapshot) }
         }
         launchedJob!!.start()
 
@@ -319,6 +336,9 @@ class TransferCoordinator(
                             ?: batch.plan.emptyDirs.firstOrNull().orEmpty(),
                     )
                 }
+                // Notify observer now that resolved totalBytes / totalFiles are known so large
+                // uploads promote to FGS immediately while the Activity is still in foreground.
+                runCatching { executionObserver.onActiveTransfersChanged(_activeTransfers.value) }
 
                 val localName = localDeviceNameProvider()
                 val preferDirectFirst = batch.plan.totalBytes > TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES
@@ -382,10 +402,9 @@ class TransferCoordinator(
         transferId: String,
         deviceId: String,
         deviceName: String,
-        items: List<RouteTransferInfo>,
+        plan: DownloadPlan,
     ): TransferOutcome {
         return try {
-            val plan = DownloadPlan.fromServerItems(items)
             if (plan.isEmpty) {
                 return TransferOutcome.Failed(
                     deviceId = deviceId,

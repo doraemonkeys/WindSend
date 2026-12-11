@@ -24,6 +24,7 @@ enum class DiagnosticStage {
     SHARE,
     STORAGE,
     UI,
+    CRASH,
 }
 
 /**
@@ -49,6 +50,7 @@ enum class DiagnosticErrorKind(
     STORAGE_PERMISSION(isRetryable = false, triggersLanRediscovery = false),
     IO_SOURCE(isRetryable = false, triggersLanRediscovery = false),
     CANCELLED(isRetryable = false, triggersLanRediscovery = false),
+    UNCAUGHT_CRASH(isRetryable = false, triggersLanRediscovery = false),
     UNKNOWN(isRetryable = false, triggersLanRediscovery = false),
 }
 
@@ -77,6 +79,13 @@ data class DiagnosticStats(
     val inMemoryCount: Int,
     val diskFileCount: Int,
     val diskTotalBytes: Long,
+)
+
+data class PersistedEventHistory(
+    val events: List<DiagnosticEvent>,
+    val totalLinesRead: Int,
+    val malformedLineCount: Int,
+    val truncatedToLimit: Boolean,
 )
 
 interface DiagnosticClock {

@@ -70,6 +70,7 @@ class ShareReceiverActivity : ComponentActivity() {
             return
         }
 
+        val directTargetDeviceId = ShareIntentParser.extractDirectShareDeviceId(intent)
         val fileCount = (payload as? SharedPayload.Files)?.uris?.size ?: 0
         val hasText = payload is SharedPayload.TextOnly ||
             (payload as? SharedPayload.Files)?.companionText != null
@@ -80,6 +81,7 @@ class ShareReceiverActivity : ComponentActivity() {
             fields = mapOf(
                 "fileCount" to fileCount.toString(),
                 "hasText" to hasText.toString(),
+                "directShare" to (directTargetDeviceId != null).toString(),
             ),
         )
 
@@ -88,6 +90,21 @@ class ShareReceiverActivity : ComponentActivity() {
                 .filterIsInstance<DeviceStoreState.Ready>()
                 .first()
             allDevices = ready.devices
+            val directTarget = directTargetDeviceId?.let { targetId ->
+                ready.devices.firstOrNull { it.id == targetId }
+            }
+            if (directTarget != null) {
+                startSending(directTarget)
+                return@launch
+            }
+            if (directTargetDeviceId != null) {
+                graph.diagnostics.record(
+                    level = DiagnosticLevel.WARN,
+                    stage = DiagnosticStage.SHARE,
+                    event = "share.direct_target.missing",
+                    deviceId = directTargetDeviceId,
+                )
+            }
             when (ready.devices.size) {
                 0 -> sheetState.value = ShareSheetState.NoDevices
                 1 -> startSending(ready.devices.first())
@@ -148,6 +165,13 @@ class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (::graph.isInitialized) {
+            graph.transferForegroundController.onUserLeavingForeground()
+        }
+    }
+
     override fun onDestroy() {
         if (isFinishing && !handedOffToBackground) {
             activeTransferHandle?.cancel()
@@ -161,6 +185,7 @@ class ShareReceiverActivity : ComponentActivity() {
         handedOffToBackground = false
         activeSendingDevice = device
         sheetState.value = ShareSheetState.Sending(device)
+        graph.shareShortcuts.reportDeviceUsedAsync(device.id)
 
         activeSendJob = lifecycleScope.launch {
             try {
@@ -230,8 +255,11 @@ class ShareReceiverActivity : ComponentActivity() {
         val filesPayload = payload as? SharedPayload.Files ?: return
 
         handedOffToBackground = true
-        // Transfer temporary URI read permissions to TransferForegroundService before destroying this Activity.
-        TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
+        // Transfer temporary URI read permissions to TransferForegroundService immediately while
+        // this Activity is still resumed so finish() never drops content:// grants.
+        graph.transferForegroundController.promoteForBackgroundHandoff {
+            TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
+        }
         graph.trackBackgroundShareUpload(
             handle = handle,
             deviceId = device.id,
