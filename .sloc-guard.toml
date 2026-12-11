@@ -1,0 +1,80 @@
+# sloc-guard configuration file
+# See: https://github.com/doraemonkeys/sloc-guard for documentation
+version = "2"
+
+# =============================================================================
+# Scanner: How to discover files
+# =============================================================================
+[scanner]
+gitignore = true # Respect root .gitignore and android/.gitignore
+exclude = [
+  ".git/**",
+  # Scope currently limited to native Android (android/).
+  # Prefer `sloc-guard check android` in CI/scripts so untracked top-level dirs are never scanned.
+  "flutter/**",
+  "windSend-rs/**",
+  "bin/**",
+  "app_icon/**",
+  "docs/**",
+  # Android / Gradle build & IDE artifacts (defense-in-depth alongside android/.gitignore)
+  "**/.gradle/**",
+  "**/build/**",
+  "**/.cxx/**",
+  "**/.kotlin/**",
+  "**/.idea/**",
+]
+
+# =============================================================================
+# Content: SLOC (Source Lines of Code) limits
+# =============================================================================
+[content]
+extensions = ["kt", "kts", "java"]
+max_lines = 700
+warn_threshold = 0.9 # Warn at 90% of limit
+skip_comments = true
+skip_blank = true
+
+# Content Rules: Override limits for specific paths (last match wins)
+[[content.rules]]
+pattern = "android/**/src/{main,debug,release}/**/ui/**/*.kt"
+max_lines = 800
+reason = "Jetpack Compose UI files carry declarative layout markup overhead"
+
+[[content.rules]]
+pattern = "android/**/src/{test,androidTest,testFixtures}/**/*.{kt,java}"
+max_lines = 1100
+reason = "Android tests and test harnesses need room for fixtures and table-driven cases"
+
+# =============================================================================
+# Structure: Directory organization limits
+# =============================================================================
+# No global max_files/max_dirs/max_depth: Android res/drawable must stay flat (AAPT)
+# and JVM package roots are naturally deep, so limits apply only to source sets below.
+[structure]
+warn_threshold = 0.9
+
+[[structure.rules]]
+scope = "android/**/src/{main,debug,release}/{kotlin,java}/"
+max_files = 20
+max_dirs = 25
+reason = "Android Kotlin/Java production source: keep modules small"
+
+[[structure.rules]]
+scope = "android/**/src/{test,androidTest,testFixtures}/"
+max_dirs = 25
+reason = "Android test suites grow by scenario; keep directory navigation manageable without a file-count cap"
+
+# =============================================================================
+# Baseline: Grandfather existing violations
+# =============================================================================
+[baseline]
+# ratchet = "warn"                        # warn|auto|strict - enforce violations can only decrease
+
+# =============================================================================
+# Trend: History tracking settings
+# =============================================================================
+[trend]
+max_entries = 100        # Keep last 100 snapshots
+max_age_days = 90        # Delete entries older than 90 days
+min_interval_secs = 3600 # At most one entry per hour
+# min_code_delta = 10                     # Ignore changes < 10 lines
