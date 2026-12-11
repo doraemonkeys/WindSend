@@ -39,6 +39,7 @@ enum class DiagnosticErrorKind(
     TIMEOUT(isRetryable = true, triggersLanRediscovery = true),
     TLS_HANDSHAKE(isRetryable = false, triggersLanRediscovery = false),
     AUTH_UNAUTHORIZED(isRetryable = false, triggersLanRediscovery = true),
+    PAIRING_REJECTED(isRetryable = false, triggersLanRediscovery = false),
     RELAY_DEVICE_BUSY(isRetryable = true, triggersLanRediscovery = false),
     RELAY_DEVICE_OFFLINE(isRetryable = false, triggersLanRediscovery = false),
     RELAY_AUTH_FAILED(isRetryable = false, triggersLanRediscovery = false),

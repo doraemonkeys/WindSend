@@ -1,4 +1,144 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WindSend</string>
+    <string name="common_back">Back</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_close">Close</string>
+    <string name="common_save">Save</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_send">Send</string>
+    <string name="common_clear">Clear</string>
+
+    <!-- Home -->
+    <string name="home_toggle_brightness">Toggle theme brightness</string>
+    <string name="home_select_color">Select theme color</string>
+    <string name="home_more_options">More options</string>
+    <string name="home_menu_settings">Settings</string>
+    <string name="home_menu_history">Transfer History</string>
+    <string name="home_menu_about">About</string>
+    <string name="home_history_coming_soon">Transfer history arrives with file transfers</string>
+    <string name="home_add_device">Add device</string>
+    <string name="home_empty_title">No devices yet</string>
+    <string name="home_empty_body">Tap + to pair a desktop WindSend peer via LAN Quick Pair, direct IP, or manual setup.</string>
+    <string name="home_about_title">WindSend Native</string>
+    <string name="home_about_body">Version %1$s\nPackage: %2$s\n\nNative Kotlin client built for fast cold start, zero-copy file streaming, and structured diagnostics.</string>
+
+    <!-- Device Card & Actions -->
+    <string name="device_action_copy">Copy</string>
+    <string name="device_action_push">Push</string>
+    <string name="device_action_transfer_file">Transfer File</string>
+    <string name="device_action_quick_text">Quick text input</string>
+    <string name="device_action_expand">Expand device actions</string>
+    <string name="device_action_collapse">Collapse device actions</string>
+    <string name="device_menu_test_connection">Test connection (Ping)</string>
+    <string name="device_menu_sync_clipboard">Swap clipboard</string>
+    <string name="device_menu_edit">Edit device</string>
+    <string name="device_menu_delete">Delete device</string>
+    <string name="device_delete_title">Delete device?</string>
+    <string name="device_delete_message">Remove %1$s from this phone? You can pair it again anytime.</string>
+    <string name="device_ping_success">Connected to %1$s</string>
+    <string name="device_copy_text_success">Copied: %1$s</string>
+    <string name="device_copy_empty_text">Copied empty text</string>
+    <string name="device_copy_image_pending">Desktop clipboard holds an image (%1$s); image save arrives with file transfer.</string>
+    <plurals name="device_copy_files_pending">
+        <item quantity="one">Desktop clipboard holds %1$d file; file download arrives in the next milestone.</item>
+        <item quantity="other">Desktop clipboard holds %1$d files; file download arrives in the next milestone.</item>
+    </plurals>
+    <string name="device_push_success">Pushed to %1$s</string>
+    <string name="device_push_empty_clipboard">Local clipboard has no text to push</string>
+    <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
+    <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
+    <string name="device_sync_image_pending">Swapped clipboard; desktop returned an image (%1$s).</string>
+    <string name="device_file_transfer_coming_soon">Zero-copy file transfer arrives in the next milestone</string>
+    <string name="device_action_failed">Action failed: %1$s</string>
+    <string name="quick_text_title">Send text to %1$s</string>
+    <string name="quick_text_placeholder">Type or paste text to push to desktop clipboard</string>
+
+    <!-- Add / Edit Device -->
+    <string name="add_device_title">Add Device</string>
+    <string name="add_device_submit">Add Device</string>
+    <string name="edit_device_title">Edit Device</string>
+    <string name="pairing_mode_auto">Auto</string>
+    <string name="pairing_mode_direct">Direct</string>
+    <string name="pairing_mode_manual">Manual</string>
+    <string name="pairing_notice_title">Enable \"Allow to be searched\" on desktop WindSend</string>
+    <string name="pairing_notice_hint">Desktop Quick Pair automatically turns off after one successful match.</string>
+    <string name="pairing_start_discovery">Start LAN Discovery</string>
+    <string name="pairing_connect_fetch">Connect &amp; Fetch Credentials</string>
+    <string name="pairing_scanning">Scanning local network…</string>
+    <string name="pairing_connecting_to">Connecting to %1$s…</string>
+    <string name="pairing_ready_hint">Credentials &amp; CA certificate verified and ready to save</string>
+    <string name="pairing_manual_hint">Enter your desktop WindSend connection details and CA certificate PEM.</string>
+    <string name="pairing_field_name">Device Name</string>
+    <string name="pairing_field_host">IP Address or Host</string>
+    <string name="pairing_field_host_hint">e.g. 192.168.1.10</string>
+    <string name="pairing_field_port">Port</string>
+    <string name="pairing_field_secret">Secret Key (Hex)</string>
+    <string name="pairing_field_cert">Trusted CA Certificate (PEM)</string>
+    <string name="pairing_toggle_secret_show">Show secret key</string>
+    <string name="pairing_toggle_secret_hide">Hide secret key</string>
+    <string name="pairing_auto_select_ip">Auto-discover IP on LAN changes</string>
+    <string name="pairing_err_no_network">No private Wi-Fi/LAN network available.</string>
+    <string name="pairing_err_no_device">No pairable WindSend desktop found on LAN.</string>
+    <string name="pairing_err_found_but_disabled">Found a WindSend desktop on LAN, but \"Allow to be searched\" is turned off.</string>
+    <string name="pairing_err_rejected">Desktop rejected pairing. Enable \"Allow to be searched\" and try again.</string>
+    <string name="pairing_err_connection">Could not reach %1$s. Check IP, port, and firewall.</string>
+    <string name="pairing_err_protocol">Invalid credentials or certificate from %1$s.</string>
+    <string name="pairing_err_name_empty">Device name cannot be empty</string>
+    <string name="pairing_err_name_duplicate">A device with this name already exists</string>
+    <string name="pairing_err_host_empty">IP address or host cannot be empty</string>
+    <string name="pairing_err_port_invalid">Port must be between 1 and 65535</string>
+    <string name="pairing_err_secret_invalid">Secret key must be a valid 16-, 24-, or 32-byte hex string</string>
+    <string name="pairing_err_cert_invalid">Certificate must be a valid X.509 PEM block</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_general">General</string>
+    <string name="settings_local_device_name">Local device name</string>
+    <string name="settings_local_device_name_hint">Shown in desktop notifications when pushing content</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_follow_system_theme">Follow system theme</string>
+    <string name="settings_dynamic_color">Dynamic color (Material You)</string>
+    <string name="settings_dynamic_color_subtitle">Adapt accents to device wallpaper</string>
+    <string name="settings_section_diagnostics">Diagnostics &amp; Debug</string>
+    <string name="settings_min_log_level">Minimum log level</string>
+    <string name="settings_diagnostics_entry">Diagnostics &amp; Debug Logs</string>
+    <plurals name="settings_diagnostics_summary">
+        <item quantity="one">%1$d event · %2$s</item>
+        <item quantity="other">%1$d events · %2$s</item>
+    </plurals>
+    <string name="settings_first_frame_ms">%1$d ms first frame</string>
+    <string name="settings_measuring_cold_start">Measuring cold start</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_self_check">Run diagnostic self-check</string>
+    <string name="diagnostics_self_check_recorded">Self-check trace recorded (secrets redacted)</string>
+    <string name="diagnostics_refresh">Refresh events</string>
+    <string name="diagnostics_clear_logs">Clear logs</string>
+    <string name="diagnostics_export">Export diagnostic bundle</string>
+    <string name="diagnostics_export_subject">WindSend Diagnostics</string>
+    <string name="diagnostics_export_chooser">Export WindSend Diagnostics</string>
+    <string name="diagnostics_export_failed">Export failed: %1$s</string>
+    <string name="diagnostics_search_placeholder">Filter by event, opId, device, or error</string>
+    <string name="diagnostics_all_stages">ALL STAGES</string>
+    <string name="diagnostics_clear_title">Clear diagnostic logs?</string>
+    <string name="diagnostics_clear_message">Removes in-memory events and rotated JSONL log files on disk.</string>
+    <string name="diagnostics_cold_start_label">Cold start first frame: %1$s</string>
+    <string name="diagnostics_stats_counts">Recorded: %1$d · Buffer: %2$d · Dropped: %3$d</string>
+    <plurals name="diagnostics_stats_disk">
+        <item quantity="one">Disk JSONL: %1$d file · %2$s</item>
+        <item quantity="other">Disk JSONL: %1$d files · %2$s</item>
+    </plurals>
+
+    <!-- Color Seeds -->
+    <string name="color_seed_baseline">Baseline</string>
+    <string name="color_seed_mint_green">Mint Green</string>
+    <string name="color_seed_sky_blue">Sky Blue</string>
+    <string name="color_seed_soft_pink">Soft Pink</string>
+    <string name="color_seed_light_lavender">Light Lavender</string>
+    <string name="color_seed_indigo">Indigo</string>
+    <string name="color_seed_teal">Teal</string>
+    <string name="color_seed_orange">Orange</string>
+    <string name="color_seed_red">Red</string>
 </resources>

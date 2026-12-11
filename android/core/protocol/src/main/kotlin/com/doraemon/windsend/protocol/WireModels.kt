@@ -1,80 +1,109 @@
 package com.doraemon.windsend.protocol
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * Wire protocol contracts mirroring `windSend-rs/src/route/protocol.rs`.
  * Server wire names are fixed until the native rewrite is complete.
  */
-@Serializable
-enum class RouteAction {
-    @SerialName("ping")
-    PING,
+internal abstract class WireEnumSerializer<T : Enum<T>>(
+    serialName: String,
+    private val entries: List<T>,
+    private val wireNameOf: (T) -> String,
+    private val fallback: T,
+) : KSerializer<T> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor(serialName, PrimitiveKind.STRING)
 
-    @SerialName("pasteText")
-    PASTE_TEXT,
+    private val lookup: Map<String, T> = entries.associateBy(wireNameOf)
 
-    @SerialName("pasteFile")
-    PASTE_FILE,
+    override fun serialize(encoder: Encoder, value: T) {
+        encoder.encodeString(wireNameOf(value))
+    }
 
-    @SerialName("copy")
-    COPY,
-
-    @SerialName("download")
-    DOWNLOAD,
-
-    @SerialName("match")
-    MATCH,
-
-    @SerialName("syncText")
-    SYNC_TEXT,
-
-    @SerialName("subscribeClipboard")
-    SUBSCRIBE_CLIPBOARD,
-
-    @SerialName("setRelayServer")
-    SET_RELAY_SERVER,
-
-    @SerialName("endConnection")
-    END_CONNECTION,
+    override fun deserialize(decoder: Decoder): T {
+        val raw = decoder.decodeString()
+        return lookup[raw] ?: fallback
+    }
 }
 
-@Serializable
-enum class RouteDataType {
-    @SerialName("text")
-    TEXT,
-
-    @SerialName("clip-image")
-    CLIP_IMAGE,
-
-    @SerialName("files")
-    FILES,
-
-    @SerialName("binary")
-    BINARY,
+@Serializable(with = RouteActionSerializer::class)
+enum class RouteAction(val wireName: String) {
+    PING("ping"),
+    PASTE_TEXT("pasteText"),
+    PASTE_FILE("pasteFile"),
+    COPY("copy"),
+    DOWNLOAD("download"),
+    MATCH("match"),
+    SYNC_TEXT("syncText"),
+    SUBSCRIBE_CLIPBOARD("subscribeClipboard"),
+    SET_RELAY_SERVER("setRelayServer"),
+    END_CONNECTION("endConnection"),
+    UNKNOWN("unknown"),
 }
 
-@Serializable
-enum class UploadType {
-    @SerialName("dir")
-    DIR,
+internal object RouteActionSerializer : WireEnumSerializer<RouteAction>(
+    serialName = "com.doraemon.windsend.protocol.RouteAction",
+    entries = RouteAction.entries,
+    wireNameOf = RouteAction::wireName,
+    fallback = RouteAction.UNKNOWN,
+)
 
-    @SerialName("file")
-    FILE,
-
-    @SerialName("uploadInfo")
-    UPLOAD_INFO,
+/**
+ * Mirrors `RouteDataType` in `windSend-rs/src/route/protocol.rs`, including `#[serde(other)]`
+ * tolerance so empty or future wire values decode to [UNKNOWN] rather than failing framing.
+ */
+@Serializable(with = RouteDataTypeSerializer::class)
+enum class RouteDataType(val wireName: String) {
+    TEXT("text"),
+    CLIP_IMAGE("clip-image"),
+    FILES("files"),
+    BINARY("binary"),
+    UNKNOWN("unknown"),
 }
 
-@Serializable
-enum class PathType {
-    @SerialName("dir")
-    DIR,
+internal object RouteDataTypeSerializer : WireEnumSerializer<RouteDataType>(
+    serialName = "com.doraemon.windsend.protocol.RouteDataType",
+    entries = RouteDataType.entries,
+    wireNameOf = RouteDataType::wireName,
+    fallback = RouteDataType.UNKNOWN,
+)
 
-    @SerialName("file")
-    FILE,
+@Serializable(with = UploadTypeSerializer::class)
+enum class UploadType(val wireName: String) {
+    DIR("dir"),
+    FILE("file"),
+    UPLOAD_INFO("uploadInfo"),
+    UNKNOWN("unknown"),
 }
+
+internal object UploadTypeSerializer : WireEnumSerializer<UploadType>(
+    serialName = "com.doraemon.windsend.protocol.UploadType",
+    entries = UploadType.entries,
+    wireNameOf = UploadType::wireName,
+    fallback = UploadType.UNKNOWN,
+)
+
+@Serializable(with = PathTypeSerializer::class)
+enum class PathType(val wireName: String) {
+    DIR("dir"),
+    FILE("file"),
+    UNKNOWN("unknown"),
+}
+
+internal object PathTypeSerializer : WireEnumSerializer<PathType>(
+    serialName = "com.doraemon.windsend.protocol.PathType",
+    entries = PathType.entries,
+    wireNameOf = PathType::wireName,
+    fallback = PathType.UNKNOWN,
+)
 
 @Serializable
 data class RouteRequestHead(

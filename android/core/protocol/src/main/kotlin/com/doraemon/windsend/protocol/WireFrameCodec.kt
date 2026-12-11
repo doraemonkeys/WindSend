@@ -9,18 +9,37 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 
+data class WireResponseFrame(
+    val head: RouteResponseHead,
+    val body: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is WireResponseFrame) return false
+        return head == other.head && body.contentEquals(other.body)
+    }
+
+    override fun hashCode(): Int = 31 * head.hashCode() + body.contentHashCode()
+}
+
 /**
- * Encodes and decodes WindSend's 4-byte little-endian length-prefixed JSON headers.
- * Enforces the server's 10 KiB header cap (`MAX_HEAD_LEN` in `windSend-rs/src/route/router.rs`).
+ * Encodes and decodes WindSend's 4-byte little-endian length-prefixed JSON headers and bounded
+ * message bodies. Enforces the server's 10 KiB header cap (`MAX_HEAD_LEN` in
+ * `windSend-rs/src/route/router.rs`).
  */
 object WireFrameCodec {
     const val LENGTH_PREFIX_BYTES: Int = 4
     const val MAX_HEADER_BYTES: Int = 10 * 1024
+    const val DEFAULT_MAX_BODY_BYTES: Int = 64 * 1024 * 1024
+    const val MAX_CONTROL_BODY_BYTES: Int = 64 * 1024
+
+    private val EMPTY_BYTES = ByteArray(0)
 
     val wireJson: Json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     fun encodeRequestHead(head: RouteRequestHead): ByteArray {
@@ -33,6 +52,40 @@ object WireFrameCodec {
 
     fun writeRequestHead(output: OutputStream, head: RouteRequestHead) {
         output.write(encodeRequestHead(head))
+    }
+
+    fun writeRequestFrame(
+        output: OutputStream,
+        head: RouteRequestHead,
+        body: ByteArray = EMPTY_BYTES,
+    ) {
+        if (head.dataLen != body.size.toLong()) {
+            throw ProtocolException.Framing(
+                "Request head dataLen (${head.dataLen}) does not match body size (${body.size})",
+            )
+        }
+        output.write(encodeRequestHead(head))
+        if (body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
+    }
+
+    fun writeResponseFrame(
+        output: OutputStream,
+        head: RouteResponseHead,
+        body: ByteArray = EMPTY_BYTES,
+    ) {
+        if (head.dataLen != body.size.toLong()) {
+            throw ProtocolException.Framing(
+                "Response head dataLen (${head.dataLen}) does not match body size (${body.size})",
+            )
+        }
+        output.write(encodeResponseHead(head))
+        if (body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
     }
 
     fun readRequestHead(input: InputStream): RouteRequestHead {
@@ -53,6 +106,43 @@ object WireFrameCodec {
         }
     }
 
+    fun readResponseFrame(
+        input: InputStream,
+        maxBodyBytes: Int = DEFAULT_MAX_BODY_BYTES,
+    ): WireResponseFrame {
+        require(maxBodyBytes >= 0) { "maxBodyBytes must be non-negative, got $maxBodyBytes" }
+        val head = readResponseHead(input)
+        if (head.dataLen < 0L || head.dataLen > maxBodyBytes.toLong()) {
+            throw ProtocolException.Framing(
+                "Invalid response body length: ${head.dataLen} (max $maxBodyBytes)",
+            )
+        }
+        val body = if (head.dataLen == 0L) {
+            EMPTY_BYTES
+        } else {
+            readExactBytes(input, head.dataLen.toInt())
+        }
+        return WireResponseFrame(head = head, body = body)
+    }
+
+    fun readExactBytes(input: InputStream, count: Int): ByteArray {
+        require(count >= 0) { "count must be non-negative, got $count" }
+        if (count == 0) return EMPTY_BYTES
+        val buffer = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(buffer, offset, count - offset)
+            if (read < 0) {
+                throw ProtocolException.Framing(
+                    "Unexpected EOF while reading frame ($offset/$count bytes)",
+                    EOFException(),
+                )
+            }
+            offset += read
+        }
+        return buffer
+    }
+
     private fun encodeJsonHeader(jsonText: String): ByteArray {
         val body = jsonText.toByteArray(StandardCharsets.UTF_8)
         if (body.isEmpty() || body.size > MAX_HEADER_BYTES) {
@@ -69,30 +159,14 @@ object WireFrameCodec {
     }
 
     private fun readHeaderPayload(input: InputStream): String {
-        val lenBytes = readExact(input, LENGTH_PREFIX_BYTES)
+        val lenBytes = readExactBytes(input, LENGTH_PREFIX_BYTES)
         val headerLength = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
         if (headerLength <= 0 || headerLength > MAX_HEADER_BYTES) {
             throw ProtocolException.Framing(
                 "Invalid incoming header length: $headerLength (max $MAX_HEADER_BYTES)",
             )
         }
-        val bodyBytes = readExact(input, headerLength)
+        val bodyBytes = readExactBytes(input, headerLength)
         return String(bodyBytes, StandardCharsets.UTF_8)
-    }
-
-    private fun readExact(input: InputStream, count: Int): ByteArray {
-        val buffer = ByteArray(count)
-        var offset = 0
-        while (offset < count) {
-            val read = input.read(buffer, offset, count - offset)
-            if (read < 0) {
-                throw ProtocolException.Framing(
-                    "Unexpected EOF while reading frame ($offset/$count bytes)",
-                    EOFException(),
-                )
-            }
-            offset += read
-        }
-        return buffer
     }
 }

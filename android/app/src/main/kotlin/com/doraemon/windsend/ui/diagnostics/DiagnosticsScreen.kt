@@ -43,8 +43,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
@@ -55,6 +59,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +69,7 @@ fun DiagnosticsScreen(
     onBack: () -> Unit,
     onExportBundle: suspend () -> Result<Unit>,
 ) {
+    val resources = LocalResources.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -86,10 +92,13 @@ fun DiagnosticsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Diagnostics") },
+                title = { Text(stringResource(R.string.diagnostics_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
                     }
                 },
                 actions = {
@@ -98,29 +107,48 @@ fun DiagnosticsScreen(
                             emitSelfCheckTrace(recorder)
                             refreshTick++
                             scope.launch {
-                                snackbarHostState.showSnackbar("Self-check trace recorded (secrets redacted)")
+                                snackbarHostState.showSnackbar(
+                                    resources.getString(R.string.diagnostics_self_check_recorded),
+                                )
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Run diagnostic self-check")
+                        Icon(
+                            Icons.Outlined.PlayArrow,
+                            contentDescription = stringResource(R.string.diagnostics_self_check),
+                        )
                     }
                     IconButton(onClick = { refreshTick++ }) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh events")
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.diagnostics_refresh),
+                        )
                     }
                     IconButton(onClick = { showClearDialog = true }) {
-                        Icon(Icons.Outlined.Delete, contentDescription = "Clear logs")
+                        Icon(
+                            Icons.Outlined.Delete,
+                            contentDescription = stringResource(R.string.diagnostics_clear_logs),
+                        )
                     }
                     IconButton(
                         onClick = {
                             scope.launch {
                                 val result = onExportBundle()
                                 result.onFailure { err ->
-                                    snackbarHostState.showSnackbar("Export failed: ${err.message}")
+                                    snackbarHostState.showSnackbar(
+                                        resources.getString(
+                                            R.string.diagnostics_export_failed,
+                                            err.message ?: err::class.java.simpleName,
+                                        ),
+                                    )
                                 }
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Export diagnostic bundle")
+                        Icon(
+                            Icons.Outlined.Share,
+                            contentDescription = stringResource(R.string.diagnostics_export),
+                        )
                     }
                 },
             )
@@ -140,7 +168,7 @@ fun DiagnosticsScreen(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text("Filter by event, opId, device, or error") },
+                placeholder = { Text(stringResource(R.string.diagnostics_search_placeholder)) },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             )
 
@@ -168,7 +196,7 @@ fun DiagnosticsScreen(
                 FilterChip(
                     selected = stageFilter == null,
                     onClick = { stageFilter = null },
-                    label = { Text("ALL STAGES") },
+                    label = { Text(stringResource(R.string.diagnostics_all_stages)) },
                 )
                 DiagnosticStage.entries.forEach { stage ->
                     FilterChip(
@@ -194,11 +222,11 @@ fun DiagnosticsScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear diagnostic logs?") },
-            text = { Text("Removes in-memory events and rotated JSONL log files on disk.") },
+            title = { Text(stringResource(R.string.diagnostics_clear_title)) },
+            text = { Text(stringResource(R.string.diagnostics_clear_message)) },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.common_cancel))
                 }
             },
             confirmButton = {
@@ -209,7 +237,7 @@ fun DiagnosticsScreen(
                         refreshTick++
                     },
                 ) {
-                    Text("Clear")
+                    Text(stringResource(R.string.common_clear))
                 }
             },
         )
@@ -233,16 +261,26 @@ private fun StatsSummaryCard(
         ) {
             val firstFrame = startupMetrics.firstFrameMillis?.let { "${it} ms" } ?: "—"
             Text(
-                text = "Cold start first frame: $firstFrame",
+                text = stringResource(R.string.diagnostics_cold_start_label, firstFrame),
                 style = MaterialTheme.typography.titleSmall,
             )
             Text(
-                text = "Recorded: ${stats.totalRecorded} · Buffer: ${stats.inMemoryCount} · Dropped: ${stats.droppedCount}",
+                text = stringResource(
+                    R.string.diagnostics_stats_counts,
+                    stats.totalRecorded,
+                    stats.inMemoryCount,
+                    stats.droppedCount,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Disk JSONL: ${stats.diskFileCount} file(s) · ${formatByteCount(stats.diskTotalBytes)}",
+                text = pluralStringResource(
+                    R.plurals.diagnostics_stats_disk,
+                    stats.diskFileCount,
+                    stats.diskFileCount,
+                    formatByteCount(stats.diskTotalBytes),
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -342,5 +380,5 @@ private fun formatTimestamp(epochMs: Long): String =
 private fun formatByteCount(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-    else -> String.format("%.2f MB", bytes.toDouble() / (1024.0 * 1024.0))
+    else -> String.format(Locale.US, "%.2f MB", bytes.toDouble() / (1024.0 * 1024.0))
 }

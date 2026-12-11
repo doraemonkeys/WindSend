@@ -23,6 +23,9 @@ sealed class ProtocolException(
     class Unauthorized(message: String) :
         ProtocolException(DiagnosticErrorKind.AUTH_UNAUTHORIZED, message)
 
+    class PairingRejected(val statusCode: Int, message: String) :
+        ProtocolException(DiagnosticErrorKind.PAIRING_REJECTED, message)
+
     class RelayDeviceBusy(message: String) :
         ProtocolException(DiagnosticErrorKind.RELAY_DEVICE_BUSY, message)
 

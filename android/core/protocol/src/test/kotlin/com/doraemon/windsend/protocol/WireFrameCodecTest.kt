@@ -77,4 +77,46 @@ class WireFrameCodecTest {
             WireFrameCodec.readResponseHead(ByteArrayInputStream(zeroLen))
         }
     }
+
+    @Test
+    fun `decodes unknown enum wire values safely instead of failing framing`() {
+        val rawJson = """{"code":200,"msg":null,"dataType":"future-media","dataLen":0}"""
+        val jsonBytes = rawJson.toByteArray(StandardCharsets.UTF_8)
+        val packet = ByteBuffer.allocate(4 + jsonBytes.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(jsonBytes.size)
+            .put(jsonBytes)
+            .array()
+
+        val resp = WireFrameCodec.readResponseHead(ByteArrayInputStream(packet))
+        assertEquals(RouteDataType.UNKNOWN, resp.dataType)
+        assertEquals("", resp.msg)
+
+        val transferJson = """[{"path":"/tmp/x","size":10,"type":"symlink","savePath":""}]"""
+        val items = WireFrameCodec.wireJson.decodeFromString<List<RouteTransferInfo>>(transferJson)
+        assertEquals(PathType.UNKNOWN, items.single().type)
+    }
+
+    @Test
+    fun `writes and reads bounded response frames and rejects oversized bodies`() {
+        val payload = "hello windsend".toByteArray(StandardCharsets.UTF_8)
+        val out = java.io.ByteArrayOutputStream()
+        WireFrameCodec.writeResponseFrame(
+            output = out,
+            head = RouteResponseHead(
+                code = RouteResponseHead.HTTP_OK,
+                msg = "ok",
+                dataType = RouteDataType.TEXT,
+                dataLen = payload.size.toLong(),
+            ),
+            body = payload,
+        )
+
+        val frame = WireFrameCodec.readResponseFrame(ByteArrayInputStream(out.toByteArray()), maxBodyBytes = 1024)
+        assertEquals("hello windsend", String(frame.body, StandardCharsets.UTF_8))
+
+        assertThrows(ProtocolException.Framing::class.java) {
+            WireFrameCodec.readResponseFrame(ByteArrayInputStream(out.toByteArray()), maxBodyBytes = 4)
+        }
+    }
 }

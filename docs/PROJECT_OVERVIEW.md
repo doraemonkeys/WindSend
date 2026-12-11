@@ -20,8 +20,8 @@ Native Kotlin + Jetpack Compose Android client rewrite (`applicationId`: `com.do
 | Module | Purpose |
 |--------|---------|
 | `:core:diagnostics` | Pure-JVM structured event recorder, automatic secret/payload redaction, bounded ring buffer, async rolling JSONL sink with drop-oldest backpressure, WindSend error taxonomy |
-| `:core:protocol` | Pure-JVM wire protocol models/framing (`windSend-rs` contract), AES-GCM / PBKDF2 / auth header crypto, typed `ProtocolException`, zero-copy `PositionedByteSource` |
-| `:app` | Native Compose Material 3 UI shell, settings, diagnostics viewer/exporter (`FileProvider`), Android `ContentUriByteSource` adapter |
+| `:core:protocol` | Pure-JVM wire protocol models/framing (`windSend-rs` contract, unknown-enum resilient), AES-GCM / PBKDF2 / auth header crypto, pinned-CA & bootstrap-pairing TLS/SNI transport, persistent `WindSendSession` + `WindSendClient` (`match`/`ping`/`copy`/`pasteText`/`syncClipboard`/`endConnection`), bounded-concurrency LAN discovery, `DeviceProfile` / `DeviceConnectionState` split, single-flight rediscovery `DeviceActionExecutor`, zero-copy `PositionedByteSource` |
+| `:app` | Native Compose Material 3 UI shell (EN/ZH localized), atomic `DeviceRepository`, Home device cards & 3-mode pairing dialog, settings, diagnostics viewer/exporter (`FileProvider`), Android `ContentUriByteSource` & `AndroidClipboardBridge` |
 
 ---
 

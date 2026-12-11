@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by graph.settings.collectAsState()
             val startupMetrics by graph.startupMetrics.collectAsState()
+            val deviceStoreState by graph.deviceStoreState.collectAsState()
             var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
 
             val systemDark = isSystemInDarkTheme()
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     AppDestination.HOME -> HomeScreen(
                         isDarkTheme = effectiveDark,
                         selectedSeed = settings.colorSeed,
+                        deviceStoreState = deviceStoreState,
                         onToggleBrightness = {
                             val next = if (effectiveDark) {
                                 ThemePreference.LIGHT
@@ -88,13 +90,17 @@ class MainActivity : ComponentActivity() {
                         },
                         onSelectColorSeed = graph::updateColorSeed,
                         onOpenSettings = { destination = AppDestination.SETTINGS },
-                        onAddDeviceClick = {
-                            graph.diagnostics.record(
-                                level = DiagnosticLevel.INFO,
-                                stage = DiagnosticStage.UI,
-                                event = "home.add_device.tapped",
-                            )
-                        },
+                        onDiscoverDevice = graph::discoverDevice,
+                        onPairDeviceAt = graph::pairDeviceAt,
+                        onCreateFromMatch = graph::createProfileFromMatch,
+                        onSaveDevice = { profile -> graph.saveDevice(profile) },
+                        onDeleteDevice = graph::deleteDevice,
+                        onToggleDeviceExpanded = graph::toggleDeviceExpanded,
+                        onPingDevice = graph::pingDevice,
+                        onCopyFromDevice = graph::copyFromDevice,
+                        onReadLocalClipboardText = graph.clipboardBridge::readText,
+                        onSendTextToDevice = graph::sendTextToDevice,
+                        onSyncTextWithDevice = graph::syncTextWithDevice,
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
@@ -102,6 +108,7 @@ class MainActivity : ComponentActivity() {
                         startupMetrics = startupMetrics,
                         recordedEventCount = graph.diagnostics.stats().totalRecorded,
                         onBack = { destination = AppDestination.HOME },
+                        onLocalDeviceNameChanged = graph::updateLocalDeviceName,
                         onFollowSystemThemeChanged = { followSystem ->
                             val next = if (followSystem) {
                                 ThemePreference.FOLLOW_SYSTEM
@@ -137,10 +144,10 @@ class MainActivity : ComponentActivity() {
         )
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "WindSend Diagnostics")
+            putExtra(Intent.EXTRA_SUBJECT, getString(R.string.diagnostics_export_subject))
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(shareIntent, "Export WindSend Diagnostics"))
+        startActivity(Intent.createChooser(shareIntent, getString(R.string.diagnostics_export_chooser)))
     }
 }

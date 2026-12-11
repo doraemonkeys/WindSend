@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.theme
 
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import com.doraemon.windsend.R
 
 enum class ThemePreference {
     FOLLOW_SYSTEM,
@@ -23,16 +25,16 @@ enum class ThemePreference {
  * Seed palette matching WindSend's existing Material 3 theme options so the native rewrite feels
  * familiar immediately while optionally supporting Android 12+ Material You dynamic color.
  */
-enum class AppColorSeed(val label: String, val seedColor: Color) {
-    BASELINE("Baseline", Color(0xFF6750A4)),
-    MINT_GREEN("Mint Green", Color(0xFF28BA7A)),
-    SKY_BLUE("Sky Blue", Color(0xFF039BE5)),
-    SOFT_PINK("Soft Pink", Color(0xFFF05D74)),
-    LIGHT_LAVENDER("Light Lavender", Color(0xFF8E7ACA)),
-    INDIGO("Indigo", Color(0xFF3F51B5)),
-    TEAL("Teal", Color(0xFF009688)),
-    ORANGE("Orange", Color(0xFFEF6C00)),
-    RED("Red", Color(0xFFD32F2F)),
+enum class AppColorSeed(@param:StringRes val labelRes: Int, val seedColor: Color) {
+    BASELINE(R.string.color_seed_baseline, Color(0xFF6750A4)),
+    MINT_GREEN(R.string.color_seed_mint_green, Color(0xFF28BA7A)),
+    SKY_BLUE(R.string.color_seed_sky_blue, Color(0xFF039BE5)),
+    SOFT_PINK(R.string.color_seed_soft_pink, Color(0xFFF05D74)),
+    LIGHT_LAVENDER(R.string.color_seed_light_lavender, Color(0xFF8E7ACA)),
+    INDIGO(R.string.color_seed_indigo, Color(0xFF3F51B5)),
+    TEAL(R.string.color_seed_teal, Color(0xFF009688)),
+    ORANGE(R.string.color_seed_orange, Color(0xFFEF6C00)),
+    RED(R.string.color_seed_red, Color(0xFFD32F2F)),
 }
 
 @Composable

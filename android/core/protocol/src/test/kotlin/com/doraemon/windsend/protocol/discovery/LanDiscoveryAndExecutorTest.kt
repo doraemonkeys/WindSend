@@ -1,0 +1,397 @@
+package com.doraemon.windsend.protocol.discovery
+
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.protocol.MatchResponseBody
+import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.RouteDataType
+import com.doraemon.windsend.protocol.RouteResponseHead
+import com.doraemon.windsend.protocol.WireFrameCodec
+import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
+import com.doraemon.windsend.protocol.client.WindSendClient
+import com.doraemon.windsend.protocol.crypto.AesGcmCipher
+import com.doraemon.windsend.protocol.device.DeviceActionExecutor
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
+import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
+import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
+import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.nio.charset.StandardCharsets
+import java.security.cert.X509Certificate
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+class LanDiscoveryAndExecutorTest {
+    @Test
+    fun `filters RFC1918 IPv4 addresses and virtual or cellular adapters`() {
+        assertTrue(JvmLocalNetworkProvider.isPrivateIpv4("192.168.1.42"))
+        assertTrue(JvmLocalNetworkProvider.isPrivateIpv4("10.0.0.5"))
+        assertTrue(JvmLocalNetworkProvider.isPrivateIpv4("172.16.8.9"))
+        assertTrue(JvmLocalNetworkProvider.isPrivateIpv4("172.31.255.1"))
+        assertFalse(JvmLocalNetworkProvider.isPrivateIpv4("172.32.0.1"))
+        assertFalse(JvmLocalNetworkProvider.isPrivateIpv4("8.8.8.8"))
+        assertFalse(JvmLocalNetworkProvider.isPrivateIpv4("169.254.1.2"))
+
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("vEthernet (WSL)"))
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("docker0"))
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("tun0"))
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("tailscale0"))
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("rmnet_data0"))
+        assertTrue(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("lo"))
+        assertFalse(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("wlan0"))
+        assertFalse(JvmLocalNetworkProvider.isVirtualOrNonLanInterface("eth0"))
+    }
+
+    @Test
+    fun `plans outward priority probe sequence excluding self IP and duplicates`() {
+        val plan = LanSubnetPlanner.planProbeSequence(
+            localIps = listOf("192.168.1.100", "192.168.1.105"),
+            preferredIp = "192.168.1.200",
+            nearbyRadius = 2,
+        )
+
+        // Second IP on same /24 is deduplicated; total hosts = 254 - 1 (self .100) = 253
+        assertEquals(253, plan.totalCount)
+        assertEquals(
+            listOf("192.168.1.200", "192.168.1.99", "192.168.1.101", "192.168.1.98", "192.168.1.102"),
+            plan.priorityIps,
+        )
+        assertFalse("192.168.1.100" in plan.priorityIps)
+        assertFalse("192.168.1.100" in plan.remainingIps)
+        assertEquals(253, (plan.priorityIps + plan.remainingIps).toSet().size)
+    }
+
+    @Test
+    fun `enforces bounded concurrency, cancels remaining probes on hit, and avoids diagnostic log flood`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "lan-hit.internal")
+            val activeProbes = AtomicInteger(0)
+            val maxObservedConcurrency = AtomicInteger(0)
+            val totalProbes = AtomicInteger(0)
+
+            val fakeFactory = object : TlsConnectionFactory {
+                override suspend fun connect(
+                    endpoint: DeviceEndpoint,
+                    trustPolicy: TlsTrustPolicy,
+                    connectTimeoutMs: Int,
+                ): TransportConnection {
+                    totalProbes.incrementAndGet()
+                    val nowActive = activeProbes.incrementAndGet()
+                    maxObservedConcurrency.accumulateAndGet(nowActive, ::maxOf)
+                    try {
+                        if (endpoint.host == "192.168.50.102") {
+                            delay(25)
+                            return scriptedMatchConnection(
+                                certPair = certPair,
+                                responseHead = RouteResponseHead(
+                                    code = RouteResponseHead.HTTP_OK,
+                                    msg = WireFrameCodec.wireJson.encodeToString(
+                                        MatchResponseBody(
+                                            deviceName = "Workstation",
+                                            secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+                                            caCertificate = certPair.caPem,
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+                        delay(150)
+                        throw ProtocolException.Timeout("probe timeout")
+                    } finally {
+                        activeProbes.decrementAndGet()
+                    }
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val client = WindSendClient(fakeFactory, diagnostics)
+            val discovery = LanDiscoveryService(
+                client = client,
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.50.100")
+                },
+                diagnostics = diagnostics,
+                maxConcurrency = 8,
+                priorityHeadStartMs = 200L,
+            )
+
+            val found = discovery.discover(localDeviceName = "Pixel-Native")
+            assertEquals("Workstation", found.deviceName)
+            assertEquals("192.168.50.102", found.endpoint.host)
+            assertTrue(maxObservedConcurrency.get() <= 8, "Expected <= 8 concurrent probes, got ${maxObservedConcurrency.get()}")
+            assertTrue(totalProbes.get() < 50, "Expected early cancellation well before 253 probes, got ${totalProbes.get()}")
+
+            // Exactly 2 events for the whole scan (start + found), zero per-probe spam!
+            val events = diagnostics.recentEvents()
+            assertEquals(2, events.size)
+            assertEquals("discovery.discover.start", events[0].event)
+            assertEquals("discovery.discover.found", events[1].event)
+            assertEquals("priority", events[1].fields["matchedWave"])
+        }
+
+    @Test
+    fun `reports sawPairingRejectedPeer when a desktop responds 401 during LAN discover`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "reject.internal")
+            val fakeFactory = object : TlsConnectionFactory {
+                override suspend fun connect(
+                    endpoint: DeviceEndpoint,
+                    trustPolicy: TlsTrustPolicy,
+                    connectTimeoutMs: Int,
+                ): TransportConnection {
+                    if (endpoint.host == "192.168.9.11") {
+                        return scriptedMatchConnection(
+                            certPair = certPair,
+                            responseHead = RouteResponseHead(
+                                code = RouteResponseHead.HTTP_UNAUTHORIZED,
+                                msg = "search not allowed",
+                            ),
+                        )
+                    }
+                    throw ProtocolException.NetworkUnreachable("refused")
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder()
+            val discovery = LanDiscoveryService(
+                client = WindSendClient(fakeFactory, diagnostics),
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = listOf("192.168.9.10")
+                },
+                diagnostics = diagnostics,
+                maxConcurrency = 16,
+                priorityHeadStartMs = 0L,
+            )
+
+            val err = assertThrows(DiscoveryException.NoPairableDevice::class.java) {
+                runBlocking { discovery.discover("Pixel") }
+            }
+            assertTrue(err.sawPairingRejectedPeer)
+            assertEquals(DiagnosticErrorKind.PAIRING_REJECTED, err.errorKind)
+        }
+
+    @Test
+    fun `executor retries once with single-flight LAN rediscovery and skips non-rediscovery errors`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "exec.internal")
+            val profileRef = AtomicReference(
+                DeviceProfile(
+                    id = "dev-exec",
+                    name = "Desktop",
+                    ip = "192.168.1.10",
+                    secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+                    trustedCertificatePem = certPair.caPem,
+                    autoSelect = true,
+                ),
+            )
+            val findCalls = AtomicInteger(0)
+            val fakeDiscovery = object : DeviceDiscoveryService {
+                override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) =
+                    error("unused")
+
+                override suspend fun pairAt(endpoint: DeviceEndpoint, localDeviceName: String, timeoutMs: Int) =
+                    error("unused")
+
+                override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): String {
+                    findCalls.incrementAndGet()
+                    delay(40)
+                    return "192.168.1.88"
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder()
+            val registry = DeviceRuntimeRegistry()
+            val executor = DeviceActionExecutor(fakeDiscovery, registry, diagnostics)
+
+            // Two concurrent failing actions on the same device share ONE single-flight findServer scan.
+            val results = listOf(
+                async {
+                    executor.execute(
+                        deviceId = "dev-exec",
+                        actionName = "copy",
+                        localDeviceName = "Pixel",
+                        resolveProfile = { profileRef.get() },
+                        onIpDiscovered = { old, ip ->
+                            old.withUpdatedIp(ip).also { profileRef.set(it) }
+                        },
+                    ) { profile ->
+                        if (profile.ip == "192.168.1.10") {
+                            throw ProtocolException.NetworkUnreachable("stale IP")
+                        }
+                        "copied-from-${profile.ip}"
+                    }
+                },
+                async {
+                    executor.execute(
+                        deviceId = "dev-exec",
+                        actionName = "pasteText",
+                        localDeviceName = "Pixel",
+                        resolveProfile = { profileRef.get() },
+                        onIpDiscovered = { old, ip ->
+                            old.withUpdatedIp(ip).also { profileRef.set(it) }
+                        },
+                    ) { profile ->
+                        if (profile.ip == "192.168.1.10") {
+                            throw ProtocolException.Timeout("stale IP timeout")
+                        }
+                        "pasted-to-${profile.ip}"
+                    }
+                },
+            ).awaitAll()
+
+            assertEquals(listOf("copied-from-192.168.1.88", "pasted-to-192.168.1.88"), results)
+            assertEquals(1, findCalls.get(), "Concurrent rediscoveries must deduplicate into one scan")
+            assertEquals("192.168.1.88", profileRef.get().ip)
+
+            // Non-rediscovery error (TLS mismatch) must NOT trigger findServer
+            assertThrows(ProtocolException.TlsHandshake::class.java) {
+                runBlocking {
+                    executor.execute(
+                        deviceId = "dev-exec",
+                        actionName = "copy",
+                        localDeviceName = "Pixel",
+                        resolveProfile = { profileRef.get() },
+                        onIpDiscovered = { old, ip -> old.withUpdatedIp(ip) },
+                    ) {
+                        throw ProtocolException.TlsHandshake("cert mismatch")
+                    }
+                }
+            }
+            assertEquals(1, findCalls.get())
+
+            // autoSelect = false must NOT trigger findServer
+            profileRef.set(profileRef.get().copy(autoSelect = false))
+            assertThrows(ProtocolException.NetworkUnreachable::class.java) {
+                runBlocking {
+                    executor.execute(
+                        deviceId = "dev-exec",
+                        actionName = "copy",
+                        localDeviceName = "Pixel",
+                        resolveProfile = { profileRef.get() },
+                        onIpDiscovered = { old, ip -> old.withUpdatedIp(ip) },
+                    ) {
+                        throw ProtocolException.NetworkUnreachable("offline")
+                    }
+                }
+            }
+            assertEquals(1, findCalls.get())
+        }
+
+    @Test
+    fun `findServer verifies real encrypted ping-pong challenge over TLS`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "ping-probe.internal")
+        val cipher = AesGcmCipher.fromHex(MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX)
+        val fakeFactory = object : TlsConnectionFactory {
+            override suspend fun connect(
+                endpoint: DeviceEndpoint,
+                trustPolicy: TlsTrustPolicy,
+                connectTimeoutMs: Int,
+            ): TransportConnection {
+                if (endpoint.host != "10.0.0.42") {
+                    throw ProtocolException.NetworkUnreachable("refused")
+                }
+                val clientToServerOut = PipedOutputStream()
+                val clientToServerIn = PipedInputStream(clientToServerOut)
+                val serverToClientOut = PipedOutputStream()
+                val serverToClientIn = PipedInputStream(serverToClientOut)
+                Thread {
+                    runCatching {
+                        val req = WireFrameCodec.readRequestHead(clientToServerIn)
+                        if (req.action == RouteAction.PING) {
+                            val encryptedPong = cipher.encrypt(
+                                "pong".toByteArray(StandardCharsets.UTF_8),
+                                req.aad.toByteArray(StandardCharsets.UTF_8),
+                            )
+                            WireFrameCodec.writeResponseFrame(
+                                serverToClientOut,
+                                RouteResponseHead(
+                                    code = RouteResponseHead.HTTP_OK,
+                                    dataType = RouteDataType.TEXT,
+                                    dataLen = encryptedPong.size.toLong(),
+                                ),
+                                encryptedPong,
+                            )
+                        }
+                    }
+                }.start()
+                return object : TransportConnection {
+                    override val input: InputStream = serverToClientIn
+                    override val output: OutputStream = clientToServerOut
+                    override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
+                    override val sniHost: String = "ping-probe.internal"
+                    override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
+                    override fun close() {
+                        runCatching { clientToServerOut.close() }
+                        runCatching { serverToClientIn.close() }
+                    }
+                }
+            }
+        }
+
+        val diagnostics = DiagnosticRecorder()
+        val discovery = LanDiscoveryService(
+            client = WindSendClient(fakeFactory, diagnostics),
+            networkProvider = object : LocalNetworkProvider {
+                override fun localPrivateIpv4Addresses(): List<String> = listOf("10.0.0.40")
+            },
+            diagnostics = diagnostics,
+        )
+        val profile = DeviceProfile(
+            id = "dev-ping",
+            name = "Desktop",
+            ip = "10.0.0.99",
+            secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+            trustedCertificatePem = certPair.caPem,
+        )
+
+        val discovered = discovery.findServer(profile, "Pixel")
+        assertEquals("10.0.0.42", discovered)
+        assertNull(
+            LanDiscoveryService(
+                client = WindSendClient(fakeFactory, diagnostics),
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = emptyList()
+                },
+                diagnostics = diagnostics,
+            ).findServer(profile, "Pixel"),
+        )
+    }
+
+    private fun scriptedMatchConnection(
+        certPair: TestCertificateAuthority.IssuedCertPair,
+        responseHead: RouteResponseHead,
+    ): TransportConnection {
+        val respBytes = ByteArrayOutputStream().also {
+            WireFrameCodec.writeResponseFrame(it, responseHead)
+        }.toByteArray()
+        return object : TransportConnection {
+            override val input: InputStream = ByteArrayInputStream(respBytes)
+            override val output: OutputStream = ByteArrayOutputStream()
+            override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
+            override val sniHost: String? = null
+            override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
+            override fun close() = Unit
+        }
+    }
+}

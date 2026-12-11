@@ -1,0 +1,300 @@
+package com.doraemon.windsend.protocol.client
+
+import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.RouteDataType
+import com.doraemon.windsend.protocol.RouteRequestHead
+import com.doraemon.windsend.protocol.RouteResponseHead
+import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.protocol.WireFrameCodec
+import com.doraemon.windsend.protocol.WireResponseFrame
+import com.doraemon.windsend.protocol.crypto.AesGcmCipher
+import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
+import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
+
+/**
+ * Persistent authenticated WindSend session over an already-established pinned TLS connection.
+ *
+ * `windSend-rs` keeps a TLS stream open in a loop serving multiple sequential requests until EOF
+ * or `endConnection`. Modeling this reusable session separately from single-shot [WindSendClient]
+ * helpers lets future connection pooling (chunked file transfer) reuse the exact same wire logic.
+ */
+class WindSendSession(
+    private val connection: TransportConnection,
+    private val localDeviceName: String,
+    private val targetIp: String,
+    private val cipher: AesGcmCipher,
+    private val authGenerator: AuthHeaderGenerator,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : Closeable {
+    val sniHost: String?
+        get() = connection.sniHost
+
+    suspend fun ping(readTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS) {
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.PING,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+        )
+        val response = exchange(
+            request = request,
+            body = EMPTY_BYTES,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+        )
+        ensureOk(response.head)
+        val decrypted = cipher.decrypt(
+            packet = response.body,
+            aad = auth.aad.toByteArray(StandardCharsets.UTF_8),
+        )
+        val pongText = String(decrypted, StandardCharsets.UTF_8)
+        if (pongText != EXPECTED_PONG) {
+            throw ProtocolException.Framing("Unexpected ping challenge response: '$pongText'")
+        }
+    }
+
+    suspend fun copy(readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS): CopyPayload {
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.COPY,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+        )
+        val response = exchange(
+            request = request,
+            body = EMPTY_BYTES,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
+        )
+        ensureOk(response.head)
+        return when (response.head.dataType) {
+            RouteDataType.TEXT, RouteDataType.UNKNOWN -> {
+                CopyPayload.Text(String(response.body, StandardCharsets.UTF_8))
+            }
+
+            RouteDataType.CLIP_IMAGE -> {
+                CopyPayload.Image(
+                    fileName = response.head.msg,
+                    pngBytes = response.body,
+                )
+            }
+
+            RouteDataType.FILES -> {
+                val jsonText = String(response.body, StandardCharsets.UTF_8)
+                val items = runCatching {
+                    WireFrameCodec.wireJson.decodeFromString<List<RouteTransferInfo>>(jsonText)
+                }.getOrElse { err ->
+                    throw ProtocolException.Framing("Malformed copy files metadata JSON", err)
+                }
+                val totalBytes = response.head.totalFileSize ?: items.sumOf { it.size }
+                CopyPayload.Files(items = items, totalFileSize = totalBytes)
+            }
+
+            RouteDataType.BINARY -> {
+                throw ProtocolException.Framing("Unexpected binary dataType in copy response")
+            }
+        }
+    }
+
+    suspend fun pasteText(
+        text: String,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ) {
+        val payloadBytes = text.toByteArray(StandardCharsets.UTF_8)
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.PASTE_TEXT,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            dataLen = payloadBytes.size.toLong(),
+        )
+        val response = exchange(
+            request = request,
+            body = payloadBytes,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+        )
+        ensureOk(response.head)
+    }
+
+    suspend fun syncClipboard(
+        input: SyncClipboardInput,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ): SyncClipboardPayload {
+        val (syncDataType, payloadBytes) = when (input) {
+            is SyncClipboardInput.Text -> {
+                RouteDataType.TEXT to input.text.toByteArray(StandardCharsets.UTF_8)
+            }
+
+            is SyncClipboardInput.Image -> {
+                RouteDataType.CLIP_IMAGE to input.imageBytes
+            }
+        }
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.SYNC_TEXT,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            dataLen = payloadBytes.size.toLong(),
+            syncDataType = syncDataType,
+        )
+        val response = exchange(
+            request = request,
+            body = payloadBytes,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
+        )
+        ensureOk(response.head)
+        return when (response.head.dataType) {
+            RouteDataType.CLIP_IMAGE -> SyncClipboardPayload.Image(
+                fileName = response.head.msg,
+                pngBytes = response.body,
+            )
+
+            RouteDataType.TEXT, RouteDataType.UNKNOWN -> SyncClipboardPayload.Text(
+                String(response.body, StandardCharsets.UTF_8),
+            )
+
+            RouteDataType.FILES, RouteDataType.BINARY -> {
+                throw ProtocolException.Framing(
+                    "Unexpected dataType '${response.head.dataType.wireName}' in syncClipboard response",
+                )
+            }
+        }
+    }
+
+    /**
+     * Signals orderly tunnel close (`endConnection`). The server closes the router loop without
+     * returning a response frame.
+     */
+    suspend fun endConnection(writeTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS) {
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.END_CONNECTION,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+        )
+        runCancellableIo(writeTimeoutMs) {
+            WireFrameCodec.writeRequestFrame(connection.output, request)
+        }
+    }
+
+    override fun close() {
+        connection.close()
+    }
+
+    private suspend fun exchange(
+        request: RouteRequestHead,
+        body: ByteArray,
+        readTimeoutMs: Int,
+        maxResponseBodyBytes: Int,
+    ): WireResponseFrame {
+        return runCancellableIo(readTimeoutMs) {
+            WireFrameCodec.writeRequestFrame(connection.output, request, body)
+            WireFrameCodec.readResponseFrame(connection.input, maxResponseBodyBytes)
+        }
+    }
+
+    private suspend fun <T> runCancellableIo(timeoutMs: Int, block: () -> T): T {
+        return runCancellableBlockingIo(
+            connection = connection,
+            timeoutMs = timeoutMs,
+            ioDispatcher = ioDispatcher,
+            block = block,
+        )
+    }
+
+    private fun ensureOk(head: RouteResponseHead) {
+        if (head.isUnauthorized) {
+            throw ProtocolException.Unauthorized(head.msg.ifBlank { "Unauthorized (401)" })
+        }
+        if (!head.isSuccess) {
+            throw ProtocolException.RequestRejected(
+                statusCode = head.code,
+                message = head.msg.ifBlank { "Server rejected request with code ${head.code}" },
+            )
+        }
+    }
+
+    companion object {
+        private const val EXPECTED_PONG: String = "pong"
+        private val EMPTY_BYTES = ByteArray(0)
+    }
+}
+
+internal suspend fun <T> runCancellableBlockingIo(
+    connection: TransportConnection,
+    timeoutMs: Int,
+    ioDispatcher: CoroutineDispatcher,
+    block: () -> T,
+): T {
+    val completed = AtomicBoolean(false)
+    return coroutineScope {
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (completed.compareAndSet(false, true)) {
+                    runCatching { connection.close() }
+                }
+            }
+        }
+        try {
+            withContext(ioDispatcher) {
+                connection.setReadTimeoutMillis(timeoutMs)
+                val result = block()
+                completed.set(true)
+                result
+            }
+        } catch (err: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (err is CancellationException || err is ProtocolException) throw err
+            throw mapSessionIoError(err)
+        } finally {
+            cancelWatcher.cancel()
+        }
+    }
+}
+
+internal fun mapSessionIoError(err: Throwable): ProtocolException {
+    return when (err) {
+        is SocketTimeoutException -> ProtocolException.Timeout(
+            "Timed out waiting for WindSend response",
+            err,
+        )
+
+        is SSLException -> ProtocolException.TlsHandshake(
+            "TLS error during session I/O: ${err.message ?: err::class.java.simpleName}",
+            err,
+        )
+
+        is IOException -> ProtocolException.NetworkUnreachable(
+            "Connection lost during WindSend RPC: ${err.message ?: err::class.java.simpleName}",
+            err,
+        )
+
+        else -> ProtocolException.NetworkUnreachable("Unexpected I/O failure", err)
+    }
+}
