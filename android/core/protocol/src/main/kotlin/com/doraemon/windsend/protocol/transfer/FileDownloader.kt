@@ -3,9 +3,11 @@ package com.doraemon.windsend.protocol.transfer
 import com.doraemon.windsend.diagnostics.DiagnosticClock
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.io.PositionedByteSink
@@ -69,6 +71,7 @@ class FileDownloader(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.TRANSFER,
             event = "transfer.download.start",
+            opId = currentDiagnosticOpId(),
             deviceId = deviceId,
             fields = mapOf(
                 "fileCount" to plan.totalFiles.toString(),
@@ -131,219 +134,229 @@ class FileDownloader(
             }
         }
 
-        return try {
-            for (dirPath in plan.directories) {
-                createDirectoryChecked(destinationFactory, dirPath)
-            }
+        return withContext(DiagnosticOperationContext(trace.opId)) {
+            var createdDirCount = 0
+            var skippedEmptyDirCount = 0
+            try {
+                for (dirPath in plan.directories) {
+                    if (createDirectoryChecked(destinationFactory, dirPath)) {
+                        createdDirCount++
+                    } else {
+                        skippedEmptyDirCount++
+                    }
+                }
 
-            if (plan.files.isEmpty()) {
-                emitProgress(currentFileName = plan.directories.firstOrNull().orEmpty(), force = true)
-            } else {
-                val (nonEmptyFiles, emptyFiles) = plan.files.partition { it.sizeBytes > 0L }
-                val workerPermits = Semaphore(effectiveConcurrency)
-                emitProgress(currentFileName = plan.files.first().fileName, force = true)
+                if (plan.files.isEmpty()) {
+                    emitProgress(currentFileName = plan.directories.firstOrNull().orEmpty(), force = true)
+                } else {
+                    val (nonEmptyFiles, emptyFiles) = plan.files.partition { it.sizeBytes > 0L }
+                    val workerPermits = Semaphore(effectiveConcurrency)
+                    emitProgress(currentFileName = plan.files.first().fileName, force = true)
 
-                coroutineScope {
-                    // Process network-backed files before local 0-byte files so a stale-IP connect
-                    // failure (triggering LAN rediscovery) never creates duplicate empty files first.
-                    for (entry in nonEmptyFiles) {
-                        ensureActive()
-                        val maySplit = effectiveConcurrency > 1 && entry.sizeBytes >= minPartBytes * 2L
-                        if (!maySplit) {
-                            workerPermits.acquire()
-                            launch {
-                                try {
-                                    val saved = downloadSingleChunkFile(
-                                        entry = entry,
-                                        destinationFactory = destinationFactory,
-                                        pool = pool,
-                                        preference = connectionPreference,
-                                        bufferPool = bufferPool,
-                                        readTimeoutMs = timeouts.transferReadMs,
-                                        openSinks = openSinks,
-                                        activeDownloads = activeDownloads,
-                                        onSessionAccepted = ::markFirstResponseAccepted,
-                                        onBytesDelta = { delta ->
-                                            transferredBytes.addAndGet(delta.toLong())
-                                            emitProgress(entry.fileName)
-                                        },
-                                    )
-                                    recordSaved(saved)
-                                    completedFiles.incrementAndGet()
-                                    emitProgress(entry.fileName, force = true)
-                                } finally {
-                                    workerPermits.release()
-                                }
-                            }
-                        } else {
-                            // Hold the first permit before opening the target so FD count stays
-                            // strictly bounded by effectiveConcurrency even for large file lists.
-                            workerPermits.acquire()
-                            val target = try {
-                                openSinkChecked(destinationFactory, entry)
-                            } catch (err: Throwable) {
-                                workerPermits.release()
-                                throw err
-                            }
-                            openSinks.add(target.sink)
-
-                            val chunks = ChunkPlanner.plan(
-                                fileSize = entry.sizeBytes,
-                                supportsRandomAccess = target.sink.supportsRandomAccess,
-                                maxConcurrency = effectiveConcurrency,
-                                minPartBytes = minPartBytes,
-                            )
-                            val remainingChunks = AtomicInteger(chunks.size)
-                            val sinkCommitted = AtomicBoolean(false)
-
-                            fun commitSinkOnce() {
-                                if (sinkCommitted.compareAndSet(false, true)) {
-                                    openSinks.remove(target.sink)
+                    coroutineScope {
+                        // Process network-backed files before local 0-byte files so a stale-IP connect
+                        // failure (triggering LAN rediscovery) never creates duplicate empty files first.
+                        for (entry in nonEmptyFiles) {
+                            ensureActive()
+                            val maySplit = effectiveConcurrency > 1 && entry.sizeBytes >= minPartBytes * 2L
+                            if (!maySplit) {
+                                workerPermits.acquire()
+                                launch {
                                     try {
-                                        target.sink.commit()
-                                    } catch (err: IOException) {
-                                        target.sink.abort()
-                                        throw ProtocolException.IoSource(
-                                            "Failed finalizing '${entry.fileName}': ${err.message ?: err::class.java.simpleName}",
-                                            err,
+                                        val saved = downloadSingleChunkFile(
+                                            entry = entry,
+                                            destinationFactory = destinationFactory,
+                                            pool = pool,
+                                            preference = connectionPreference,
+                                            bufferPool = bufferPool,
+                                            readTimeoutMs = timeouts.transferReadMs,
+                                            openSinks = openSinks,
+                                            activeDownloads = activeDownloads,
+                                            onSessionAccepted = ::markFirstResponseAccepted,
+                                            onBytesDelta = { delta ->
+                                                transferredBytes.addAndGet(delta.toLong())
+                                                emitProgress(entry.fileName)
+                                            },
                                         )
+                                        recordSaved(saved)
+                                        completedFiles.incrementAndGet()
+                                        emitProgress(entry.fileName, force = true)
                                     } finally {
-                                        runCatching { target.sink.close() }
+                                        workerPermits.release()
                                     }
                                 }
-                            }
+                            } else {
+                                // Hold the first permit before opening the target so FD count stays
+                                // strictly bounded by effectiveConcurrency even for large file lists.
+                                workerPermits.acquire()
+                                val target = try {
+                                    openSinkChecked(destinationFactory, entry)
+                                } catch (err: Throwable) {
+                                    workerPermits.release()
+                                    throw err
+                                }
+                                openSinks.add(target.sink)
 
-                            var firstPermitConsumed = false
-                            try {
-                                chunks.forEachIndexed { index, chunk ->
-                                    if (index > 0) {
-                                        workerPermits.acquire()
-                                    } else {
-                                        firstPermitConsumed = true
-                                    }
-                                    launch {
+                                val chunks = ChunkPlanner.plan(
+                                    fileSize = entry.sizeBytes,
+                                    supportsRandomAccess = target.sink.supportsRandomAccess,
+                                    maxConcurrency = effectiveConcurrency,
+                                    minPartBytes = minPartBytes,
+                                )
+                                val remainingChunks = AtomicInteger(chunks.size)
+                                val sinkCommitted = AtomicBoolean(false)
+
+                                fun commitSinkOnce() {
+                                    if (sinkCommitted.compareAndSet(false, true)) {
+                                        openSinks.remove(target.sink)
                                         try {
-                                            downloadRangeWithPool(
-                                                entry = entry,
-                                                chunk = chunk,
-                                                sink = target.sink,
-                                                pool = pool,
-                                                preference = connectionPreference,
-                                                bufferPool = bufferPool,
-                                                readTimeoutMs = timeouts.transferReadMs,
-                                                activeDownloads = activeDownloads,
-                                                onSessionAccepted = ::markFirstResponseAccepted,
-                                                onBytesDelta = { delta ->
-                                                    transferredBytes.addAndGet(delta.toLong())
-                                                    emitProgress(entry.fileName)
-                                                },
+                                            target.sink.commit()
+                                        } catch (err: IOException) {
+                                            target.sink.abort()
+                                            throw ProtocolException.IoSource(
+                                                "Failed finalizing '${entry.fileName}': ${err.message ?: err::class.java.simpleName}",
+                                                err,
                                             )
-                                            if (remainingChunks.decrementAndGet() == 0) {
-                                                commitSinkOnce()
-                                                recordSaved(target.descriptor)
-                                                completedFiles.incrementAndGet()
-                                                emitProgress(entry.fileName, force = true)
-                                            }
                                         } finally {
-                                            workerPermits.release()
+                                            runCatching { target.sink.close() }
                                         }
                                     }
                                 }
-                            } catch (err: Throwable) {
-                                if (!firstPermitConsumed) {
-                                    workerPermits.release()
-                                }
-                                // Leave uncommitted target.sink in openSinks so the outer NonCancellable
-                                // finally aborts it after coroutineScope joins all sibling workers.
-                                throw err
-                            }
-                        }
-                    }
-                }
 
-                if (emptyFiles.isNotEmpty()) {
-                    coroutineScope {
-                        for (entry in emptyFiles) {
-                            ensureActive()
-                            workerPermits.acquire()
-                            launch {
+                                var firstPermitConsumed = false
                                 try {
-                                    createEmptyFile(entry, destinationFactory, openSinks) { saved ->
-                                        recordSaved(saved)
+                                    chunks.forEachIndexed { index, chunk ->
+                                        if (index > 0) {
+                                            workerPermits.acquire()
+                                        } else {
+                                            firstPermitConsumed = true
+                                        }
+                                        launch {
+                                            try {
+                                                downloadRangeWithPool(
+                                                    entry = entry,
+                                                    chunk = chunk,
+                                                    sink = target.sink,
+                                                    pool = pool,
+                                                    preference = connectionPreference,
+                                                    bufferPool = bufferPool,
+                                                    readTimeoutMs = timeouts.transferReadMs,
+                                                    activeDownloads = activeDownloads,
+                                                    onSessionAccepted = ::markFirstResponseAccepted,
+                                                    onBytesDelta = { delta ->
+                                                        transferredBytes.addAndGet(delta.toLong())
+                                                        emitProgress(entry.fileName)
+                                                    },
+                                                )
+                                                if (remainingChunks.decrementAndGet() == 0) {
+                                                    commitSinkOnce()
+                                                    recordSaved(target.descriptor)
+                                                    completedFiles.incrementAndGet()
+                                                    emitProgress(entry.fileName, force = true)
+                                                }
+                                            } finally {
+                                                workerPermits.release()
+                                            }
+                                        }
                                     }
-                                    completedFiles.incrementAndGet()
-                                    emitProgress(entry.fileName, force = true)
-                                } finally {
-                                    workerPermits.release()
+                                } catch (err: Throwable) {
+                                    if (!firstPermitConsumed) {
+                                        workerPermits.release()
+                                    }
+                                    // Leave uncommitted target.sink in openSinks so the outer NonCancellable
+                                    // finally aborts it after coroutineScope joins all sibling workers.
+                                    throw err
+                                }
+                            }
+                        }
+                    }
+
+                    if (emptyFiles.isNotEmpty()) {
+                        coroutineScope {
+                            for (entry in emptyFiles) {
+                                ensureActive()
+                                workerPermits.acquire()
+                                launch {
+                                    try {
+                                        createEmptyFile(entry, destinationFactory, openSinks) { saved ->
+                                            recordSaved(saved)
+                                        }
+                                        completedFiles.incrementAndGet()
+                                        emitProgress(entry.fileName, force = true)
+                                    } finally {
+                                        workerPermits.release()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            val poolStats = pool.stats()
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
-                (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
-            )
-            val avgBytesPerSec = computeAverageBytesPerSecond(plan.totalBytes, elapsedMs)
-            val finalMode = poolStats.mode ?: ConnectionMode.DIRECT
-            val result = DownloadResult(
-                fileCount = plan.totalFiles,
-                directoryCount = plan.directories.size,
-                totalBytes = plan.totalBytes,
-                elapsedMs = elapsedMs,
-                averageBytesPerSecond = avgBytesPerSec,
-                peakConnections = poolStats.peakConnections,
-                reusedSessions = poolStats.reusedCount,
-                connectionMode = finalMode,
-                savedItems = synchronized(savedItems) { savedItems.toList() },
-            )
+                val poolStats = pool.stats()
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
+                    (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
+                )
+                val avgBytesPerSec = computeAverageBytesPerSecond(plan.totalBytes, elapsedMs)
+                val finalMode = poolStats.mode ?: ConnectionMode.DIRECT
+                val result = DownloadResult(
+                    fileCount = plan.totalFiles,
+                    createdDirectoryCount = createdDirCount,
+                    skippedEmptyDirectoryCount = skippedEmptyDirCount,
+                    totalBytes = plan.totalBytes,
+                    elapsedMs = elapsedMs,
+                    averageBytesPerSecond = avgBytesPerSec,
+                    peakConnections = poolStats.peakConnections,
+                    reusedSessions = poolStats.reusedCount,
+                    connectionMode = finalMode,
+                    savedItems = synchronized(savedItems) { savedItems.toList() },
+                )
 
-            trace.complete(
-                event = "transfer.download.complete",
-                fields = mapOf(
-                    "fileCount" to result.fileCount.toString(),
-                    "directoryCount" to result.directoryCount.toString(),
-                    "totalBytes" to result.totalBytes.toString(),
-                    "peakConnections" to result.peakConnections.toString(),
-                    "reusedSessions" to result.reusedSessions.toString(),
-                    "connectionMode" to result.connectionMode.wireTag,
-                    "throughputMbps" to formatMbps(avgBytesPerSec),
-                ),
-            )
-            result
-        } catch (err: CancellationException) {
-            trace.fail(
-                errorKind = DiagnosticErrorKind.CANCELLED,
-                event = "transfer.download.cancelled",
-                fields = mapOf(
-                    "transferredBytes" to transferredBytes.get().toString(),
-                    "totalBytes" to plan.totalBytes.toString(),
-                ),
-            )
-            throw err
-        } catch (err: Throwable) {
-            val errorKind = (err as? ProtocolException)?.errorKind ?: DiagnosticErrorKind.UNKNOWN
-            trace.fail(
-                errorKind = errorKind,
-                event = "transfer.download.failed",
-                throwable = err,
-                fields = mapOf(
-                    "transferredBytes" to transferredBytes.get().toString(),
-                    "totalBytes" to plan.totalBytes.toString(),
-                ),
-            )
-            throw err
-        } finally {
-            withContext(NonCancellable) {
-                val leakedSinks = synchronized(openSinks) {
-                    openSinks.toList().also { openSinks.clear() }
+                trace.complete(
+                    event = "transfer.download.complete",
+                    fields = mapOf(
+                        "fileCount" to result.fileCount.toString(),
+                        "createdDirectoryCount" to result.createdDirectoryCount.toString(),
+                        "skippedEmptyDirectoryCount" to result.skippedEmptyDirectoryCount.toString(),
+                        "totalBytes" to result.totalBytes.toString(),
+                        "peakConnections" to result.peakConnections.toString(),
+                        "reusedSessions" to result.reusedSessions.toString(),
+                        "connectionMode" to result.connectionMode.wireTag,
+                        "throughputMbps" to formatMbps(avgBytesPerSec),
+                    ),
+                )
+                result
+            } catch (err: CancellationException) {
+                trace.fail(
+                    errorKind = DiagnosticErrorKind.CANCELLED,
+                    event = "transfer.download.cancelled",
+                    fields = mapOf(
+                        "transferredBytes" to transferredBytes.get().toString(),
+                        "totalBytes" to plan.totalBytes.toString(),
+                    ),
+                )
+                throw err
+            } catch (err: Throwable) {
+                val errorKind = (err as? ProtocolException)?.errorKind ?: DiagnosticErrorKind.UNKNOWN
+                trace.fail(
+                    errorKind = errorKind,
+                    event = "transfer.download.failed",
+                    throwable = err,
+                    fields = mapOf(
+                        "transferredBytes" to transferredBytes.get().toString(),
+                        "totalBytes" to plan.totalBytes.toString(),
+                    ),
+                )
+                throw err
+            } finally {
+                withContext(NonCancellable) {
+                    val leakedSinks = synchronized(openSinks) {
+                        openSinks.toList().also { openSinks.clear() }
+                    }
+                    for (sink in leakedSinks) {
+                        runCatching { sink.abort() }
+                    }
+                    pool.close()
                 }
-                for (sink in leakedSinks) {
-                    runCatching { sink.abort() }
-                }
-                pool.close()
             }
         }
     }
@@ -469,8 +482,8 @@ class FileDownloader(
     private suspend fun createDirectoryChecked(
         destinationFactory: DownloadDestinationFactory,
         relativePath: String,
-    ) {
-        try {
+    ): Boolean {
+        return try {
             destinationFactory.createDirectory(relativePath)
         } catch (err: ProtocolException) {
             throw err
@@ -480,7 +493,7 @@ class FileDownloader(
                 err,
             )
         } catch (err: SecurityException) {
-            throw ProtocolException.IoSource("Write permission denied for directory '$relativePath'", err)
+            throw ProtocolException.StoragePermission("Write permission denied for directory '$relativePath'", err)
         }
     }
 
@@ -498,7 +511,7 @@ class FileDownloader(
                 err,
             )
         } catch (err: SecurityException) {
-            throw ProtocolException.IoSource("Write permission denied for '${entry.fileName}'", err)
+            throw ProtocolException.StoragePermission("Write permission denied for '${entry.fileName}'", err)
         }
     }
 

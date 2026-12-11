@@ -21,6 +21,7 @@ import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
 import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ProcessForegroundTracker
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -33,6 +34,7 @@ import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.transfer.TransferCompletionRouter
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
@@ -195,6 +197,19 @@ class AppGraph(
             }
         },
         executionObserver = transferForegroundController,
+        diagnostics = diagnostics,
+    )
+    val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(
+        isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
+        postBackgroundNotification = { outcome ->
+            val current = settings.value
+            TransferNotificationManager.postCompletionNotification(
+                context = applicationContext,
+                outcome = outcome,
+                fileSaveTreeUri = current.fileSaveTreeUri,
+                imageSaveTreeUri = current.imageSaveTreeUri,
+            )
+        },
     )
     val deviceOperations: DeviceOperations = DeviceOperations(
         backgroundScope = backgroundScope,
@@ -243,6 +258,8 @@ class AppGraph(
 
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = transferCoordinator.activeTransfers
     val transferCompletions: SharedFlow<TransferCompletionEvent> = transferCoordinator.completionEvents
+    val pendingForegroundTransferCompletions: StateFlow<List<TransferCompletionEvent>> =
+        transferCompletionRouter.pendingForegroundEvents
 
     init {
         // Hydrate devices.json concurrently on its own coroutine so Home cards and cold
@@ -265,17 +282,7 @@ class AppGraph(
         }
         backgroundScope.launch {
             transferCompletions.collect { event ->
-                // Post completion/failure notifications only when MainActivity is not resumed so
-                // foreground sessions rely purely on ActionFeedbackBar without duplicate alerts.
-                if (!foregroundTracker.isMainActivityResumed) {
-                    val current = settings.value
-                    TransferNotificationManager.postCompletionNotification(
-                        context = applicationContext,
-                        outcome = event.outcome,
-                        fileSaveTreeUri = current.fileSaveTreeUri,
-                        imageSaveTreeUri = current.imageSaveTreeUri,
-                    )
-                }
+                transferCompletionRouter.route(event)
             }
         }
     }
@@ -311,16 +318,22 @@ class AppGraph(
         }
     }
 
+    fun acknowledgeForegroundTransferCompletion(transferId: String) {
+        transferCompletionRouter.acknowledge(transferId)
+    }
+
     fun startFileUpload(
         deviceId: String,
         uris: List<Uri>,
         emitGlobalCompletionEvent: Boolean = true,
+        opId: String? = null,
     ): TransferHandle {
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris) },
             startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+            opId = opId,
         )
     }
 
@@ -328,12 +341,14 @@ class AppGraph(
         deviceId: String,
         treeUri: Uri,
         emitGlobalCompletionEvent: Boolean = true,
+        opId: String? = null,
     ): TransferHandle {
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
             startKind = TransferStartKind.FOLDER_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+            opId = opId,
         )
     }
 
@@ -365,6 +380,7 @@ class AppGraph(
                         level = DiagnosticLevel.INFO,
                         stage = DiagnosticStage.SHARE,
                         event = "share.background_handoff.complete",
+                        opId = outcome.diagnosticOpId,
                         deviceId = deviceId,
                         fields = mapOf(
                             "notified" to notified.toString(),
@@ -390,21 +406,28 @@ class AppGraph(
                         fileSaveTreeUri = current.fileSaveTreeUri,
                         imageSaveTreeUri = current.imageSaveTreeUri,
                     )
+                    val localizedError = UserErrorMessageMapper.formatTransferFailure(
+                        resources = applicationContext.resources,
+                        outcome = outcome,
+                    )
                     diagnostics.record(
                         level = DiagnosticLevel.WARN,
                         stage = DiagnosticStage.SHARE,
                         event = "share.background_handoff.failed",
+                        opId = outcome.diagnosticOpId,
                         deviceId = deviceId,
+                        errorKind = outcome.errorKind,
                         fields = mapOf(
                             "notified" to notified.toString(),
-                            "error" to outcome.errorMessage,
+                            "failureKind" to outcome.failureKind.name,
+                            "detail" to (outcome.detailMessage ?: "none"),
                         ),
                     )
                     if (!notified) {
                         withContext(Dispatchers.Main.immediate) {
                             Toast.makeText(
                                 applicationContext,
-                                applicationContext.getString(R.string.share_failed_toast, deviceName, outcome.errorMessage),
+                                applicationContext.getString(R.string.share_failed_toast, deviceName, localizedError),
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
@@ -416,6 +439,7 @@ class AppGraph(
                         level = DiagnosticLevel.INFO,
                         stage = DiagnosticStage.SHARE,
                         event = "share.background_handoff.cancelled",
+                        opId = outcome.diagnosticOpId,
                         deviceId = deviceId,
                     )
                 }

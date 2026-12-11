@@ -126,14 +126,22 @@ data class OpenedDownloadTarget(
 )
 
 interface DownloadDestinationFactory {
-    suspend fun createDirectory(relativePath: String)
+    /**
+     * Ensures [relativePath] exists in the destination storage backend.
+     *
+     * Returns `true` when the directory was actually created or verified on storage, or `false`
+     * when the storage backend (e.g. Android 10+ MediaStore) cannot materialize standalone empty
+     * directories and skipped the request.
+     */
+    suspend fun createDirectory(relativePath: String): Boolean
 
     suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget
 }
 
 data class DownloadResult(
     val fileCount: Int,
-    val directoryCount: Int,
+    val createdDirectoryCount: Int,
+    val skippedEmptyDirectoryCount: Int = 0,
     val totalBytes: Long,
     val elapsedMs: Long,
     val averageBytesPerSecond: Long,
@@ -141,4 +149,7 @@ data class DownloadResult(
     val reusedSessions: Int,
     val connectionMode: ConnectionMode,
     val savedItems: List<SavedDownloadItem>,
-)
+) {
+    val totalRequestedDirectoryCount: Int
+        get() = createdDirectoryCount + skippedEmptyDirectoryCount
+}

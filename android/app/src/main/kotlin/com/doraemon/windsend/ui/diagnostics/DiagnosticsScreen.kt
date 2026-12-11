@@ -4,17 +4,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -47,8 +51,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -60,6 +66,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.DiagnosticStats
 import com.doraemon.windsend.diagnostics.PersistedEventHistory
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.runtime.StartupMetrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,7 +86,9 @@ private enum class DiagnosticLogSource {
 fun DiagnosticsScreen(
     recorder: DiagnosticRecorder,
     startupMetrics: StartupMetrics,
+    initialQuery: String = "",
     onBack: () -> Unit,
+    onCopyEvent: (String) -> Unit,
     onExportBundle: suspend () -> Result<Unit>,
 ) {
     val resources = LocalResources.current
@@ -88,10 +97,19 @@ fun DiagnosticsScreen(
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var sourceMode by remember { mutableStateOf(DiagnosticLogSource.CURRENT_SESSION) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf(initialQuery) }
     var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
     var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            searchQuery = initialQuery
+            minLevelFilter = DiagnosticLevel.TRACE
+            stageFilter = null
+            refreshTick++
+        }
+    }
 
     var stats by remember {
         mutableStateOf(
@@ -193,7 +211,7 @@ fun DiagnosticsScreen(
                                     snackbarHostState.showSnackbar(
                                         resources.getString(
                                             R.string.diagnostics_export_failed,
-                                            err.message ?: err::class.java.simpleName,
+                                            UserErrorMessageMapper.formatThrowable(resources, err),
                                         ),
                                     )
                                 }
@@ -253,6 +271,18 @@ fun DiagnosticsScreen(
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.diagnostics_search_placeholder)) },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.diagnostics_search_clear),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
             )
 
             Row(
@@ -299,6 +329,20 @@ fun DiagnosticsScreen(
                         event = event,
                         keySeed = index,
                         includeDate = sourceMode == DiagnosticLogSource.DISK_HISTORY,
+                        activeSearchQuery = searchQuery,
+                        onFilterByOpId = { opId ->
+                            searchQuery = opId
+                            minLevelFilter = DiagnosticLevel.TRACE
+                            stageFilter = null
+                        },
+                        onCopy = {
+                            onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    resources.getString(R.string.diagnostics_event_copied),
+                                )
+                            }
+                        },
                     )
                 }
                 item { Spacer(modifier = Modifier.height(16.dp)) }
@@ -404,6 +448,9 @@ private fun DiagnosticEventCard(
     event: DiagnosticEvent,
     keySeed: Int,
     includeDate: Boolean,
+    activeSearchQuery: String,
+    onFilterByOpId: (String) -> Unit,
+    onCopy: () -> Unit,
 ) {
     var expanded by remember(event.tsEpochMs, event.event, keySeed) { mutableStateOf(false) }
     val levelColor = when (event.level) {
@@ -457,14 +504,51 @@ private fun DiagnosticEventCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (expanded && event.fields.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                event.fields.forEach { (k, v) ->
-                    Text(
-                        text = "$k = $v",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
+            if (expanded) {
+                if (event.fields.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    event.fields.forEach { (k, v) ->
+                        Text(
+                            text = "$k = $v",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val eventOpId = event.opId
+                    if (!eventOpId.isNullOrBlank() &&
+                        !activeSearchQuery.trim().equals(eventOpId, ignoreCase = true)
+                    ) {
+                        TextButton(
+                            onClick = { onFilterByOpId(eventOpId) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.diagnostics_filter_op_id))
+                        }
+                    }
+                    TextButton(
+                        onClick = onCopy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_content_copy),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.diagnostics_copy_event))
+                    }
                 }
             }
         }

@@ -3,6 +3,7 @@ package com.doraemon.windsend.protocol.relay
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.HexEncoding
@@ -82,6 +83,7 @@ class RelayConnector(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.HANDSHAKE,
             event = "relay.ping.start",
+            opId = currentDiagnosticOpId(),
             fields = mapOf(
                 "relayEndpoint" to relayEndpoint.authority,
                 "hasPassword" to (relaySecretKey != null).toString(),
@@ -147,6 +149,7 @@ class RelayConnector(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.CONNECTION,
             event = "relay.tunnel.start",
+            opId = currentDiagnosticOpId(),
             deviceId = profile.id,
             fields = mapOf(
                 "relayEndpoint" to relayEndpoint.authority,

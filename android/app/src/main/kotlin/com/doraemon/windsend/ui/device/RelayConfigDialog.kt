@@ -37,7 +37,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
@@ -228,11 +228,7 @@ fun RelayConfigDialog(
                                 testMessage = resources.getString(R.string.device_settings_relay_test_ok)
                             }.onFailure { err ->
                                 testStatus = RelayTestStatus.ERROR
-                                testMessage = if (err is ProtocolException.RelayAuthFailed) {
-                                    resources.getString(R.string.device_settings_relay_err_auth)
-                                } else {
-                                    err.message ?: err::class.java.simpleName
-                                }
+                                testMessage = UserErrorMessageMapper.formatThrowable(resources, err)
                             }
                         }
                     },

@@ -34,9 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +50,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -61,9 +61,8 @@ import com.doraemon.windsend.runtime.CopyActionResult
 import com.doraemon.windsend.runtime.PushActionResult
 import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.ActiveTransferState
-import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.ui.theme.AppColorSeed
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -80,7 +79,10 @@ fun HomeScreen(
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
     activeTransfers: Map<String, ActiveTransferState>,
-    transferCompletions: SharedFlow<TransferCompletionEvent>,
+    feedbackHost: @Composable () -> Unit,
+    onPostFeedback: (ActionFeedback) -> Unit,
+    nextDiagnosticOpId: () -> String,
+    onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onOpenSettings: () -> Unit,
@@ -109,14 +111,6 @@ fun HomeScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-
-    var feedbackSeq by remember { mutableLongStateOf(0L) }
-    var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
-
-    fun postFeedback(feedback: ActionFeedback) {
-        feedbackSeq += 1L
-        activeFeedback = feedback.copy(id = feedbackSeq)
-    }
 
     var showColorMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -148,31 +142,27 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(transferCompletions, settings.fileSaveTreeUri, settings.imageSaveTreeUri) {
-        transferCompletions.collect { event ->
-            postFeedback(
-                HomeFeedbackMapper.fromTransferOutcome(
-                    resources = resources,
-                    outcome = event.outcome,
-                    fileSaveTreeUri = settings.fileSaveTreeUri,
-                    imageSaveTreeUri = settings.imageSaveTreeUri,
-                ),
-            )
-        }
-    }
-
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
     fun runDeviceTask(device: DeviceProfile, task: suspend () -> ActionFeedback?) {
         if (device.id in busyDeviceIds) return
         busyDeviceIds = busyDeviceIds + device.id
-        scope.launch {
-            val feedback = runCatching { task() }.getOrElse { err ->
-                HomeFeedbackMapper.fromError(resources, err)
+        val opId = nextDiagnosticOpId()
+        scope.launch(DiagnosticOperationContext(opId)) {
+            val feedback = try {
+                task()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                if (err !is ProtocolException) {
+                    onRecordActionFailure(device.id, opId, err)
+                }
+                HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId)
+            } finally {
+                busyDeviceIds = busyDeviceIds - device.id
             }
-            busyDeviceIds = busyDeviceIds - device.id
             if (feedback != null) {
-                postFeedback(feedback)
+                onPostFeedback(feedback)
             }
         }
     }
@@ -181,65 +171,31 @@ fun HomeScreen(
         if (device.id in busyDeviceIds) return
         busyDeviceIds = busyDeviceIds + device.id
         if (fromPullRefresh) isRefreshing = true
-        scope.launch {
-            val feedback = runCatching {
+        val opId = nextDiagnosticOpId()
+        scope.launch(DiagnosticOperationContext(opId)) {
+            val feedback = try {
                 HomeFeedbackMapper.fromSyncResult(
                     resources = resources,
                     device = device,
                     result = onSyncClipboardWithDevice(device.id),
                 )
-            }.getOrElse { err ->
-                HomeFeedbackMapper.fromError(resources, err)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                if (err !is ProtocolException) {
+                    onRecordActionFailure(device.id, opId, err)
+                }
+                HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId)
+            } finally {
+                busyDeviceIds = busyDeviceIds - device.id
+                isRefreshing = false
             }
-            busyDeviceIds = busyDeviceIds - device.id
-            isRefreshing = false
-            postFeedback(feedback)
+            onPostFeedback(feedback)
         }
     }
 
     Scaffold(
-        snackbarHost = {
-            ActionFeedbackBar(
-                feedback = activeFeedback,
-                onOpen = { target ->
-                    val opened = when (target) {
-                        is FeedbackOpenTarget.SingleFile -> {
-                            FileActionLauncher.openFile(context, target.uri, target.mimeType)
-                        }
-
-                        is FeedbackOpenTarget.SavedDirectory -> {
-                            FileActionLauncher.openSavedDirectory(
-                                context = context,
-                                customTreeUriString = target.customTreeUri,
-                                isImagesBucket = target.isImagesBucket,
-                            )
-                        }
-                    }
-                    if (!opened) {
-                        postFeedback(
-                            ActionFeedback(
-                                id = 0L,
-                                message = resources.getString(R.string.feedback_open_failed),
-                                isError = true,
-                            ),
-                        )
-                    }
-                },
-                onShare = { target ->
-                    val chooserTitle = resources.getString(R.string.feedback_share_chooser)
-                    when (target) {
-                        is FeedbackShareTarget.Text -> {
-                            FileActionLauncher.shareText(context, target.text, chooserTitle)
-                        }
-
-                        is FeedbackShareTarget.Files -> {
-                            FileActionLauncher.shareFiles(context, target.uris, target.mimeType, chooserTitle)
-                        }
-                    }
-                },
-                onDismiss = { activeFeedback = null },
-            )
-        },
+        snackbarHost = feedbackHost,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
@@ -458,7 +414,7 @@ fun HomeScreen(
         AboutDialog(
             onOpenUrl = { url ->
                 if (!FileActionLauncher.openUrl(context, url)) {
-                    postFeedback(
+                    onPostFeedback(
                         ActionFeedback(
                             id = 0L,
                             message = resources.getString(R.string.about_open_url_failed),

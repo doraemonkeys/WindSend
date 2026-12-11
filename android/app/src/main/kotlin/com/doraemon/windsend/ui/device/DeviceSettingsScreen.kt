@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -325,7 +326,7 @@ fun DeviceSettingsScreen(
                                         }
                                         .onFailure { err ->
                                             pushStatus = PushRelayStatus.FAILED
-                                            pushMessage = err.message ?: err::class.java.simpleName
+                                            pushMessage = UserErrorMessageMapper.formatThrowable(resources, err)
                                         }
                                 }
                             },

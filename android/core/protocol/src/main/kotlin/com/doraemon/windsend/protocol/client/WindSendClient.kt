@@ -1,9 +1,11 @@
 package com.doraemon.windsend.protocol.client
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.OperationTrace
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.MatchResponseBody
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
@@ -76,6 +78,7 @@ class WindSendClient(
             diagnostics.startOperation(
                 stage = DiagnosticStage.HANDSHAKE,
                 event = "rpc.match.start",
+                opId = currentDiagnosticOpId(),
                 fields = mapOf("endpoint" to endpoint.authority),
             )
         } else {
@@ -385,6 +388,7 @@ class WindSendClient(
             diagnostics.startOperation(
                 stage = DiagnosticStage.PROTOCOL,
                 event = "rpc.$actionName.start",
+                opId = currentDiagnosticOpId(),
                 deviceId = profile.id,
                 fields = startFields,
             )
@@ -392,48 +396,55 @@ class WindSendClient(
             null
         }
 
-        return try {
-            val opened: OpenedSession = router.openSession(
-                profile = profile,
-                localDeviceName = localDeviceName,
-                preference = preference,
-                timeouts = timeouts,
-                onKdfCacheUpdated = onRelayKdfCacheUpdated,
-                onDirectFallbackToRelay = onDirectFallbackToRelay,
-            )
-            trace?.milestone(
-                event = "rpc.$actionName.connected",
-                fields = mapOf(
-                    "mode" to opened.mode.wireTag,
-                    "sni" to (opened.session.sniHost ?: "none"),
-                ),
-            )
+        val runBlock: suspend () -> T = {
             try {
-                val result = block(opened.session, trace)
-                if (opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
-                    runCatching { opened.session.endConnection(writeTimeoutMs = timeouts.probeMs) }
-                }
-                trace?.complete(
-                    event = "rpc.$actionName.complete",
-                    fields = mapOf("mode" to opened.mode.wireTag),
+                val opened: OpenedSession = router.openSession(
+                    profile = profile,
+                    localDeviceName = localDeviceName,
+                    preference = preference,
+                    timeouts = timeouts,
+                    onKdfCacheUpdated = onRelayKdfCacheUpdated,
+                    onDirectFallbackToRelay = onDirectFallbackToRelay,
                 )
-                result
-            } finally {
-                withContext(NonCancellable + ioDispatcher) {
-                    runCatching { opened.session.close() }
+                trace?.milestone(
+                    event = "rpc.$actionName.connected",
+                    fields = mapOf(
+                        "mode" to opened.mode.wireTag,
+                        "sni" to (opened.session.sniHost ?: "none"),
+                    ),
+                )
+                try {
+                    val result = block(opened.session, trace)
+                    if (opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
+                        runCatching { opened.session.endConnection(writeTimeoutMs = timeouts.probeMs) }
+                    }
+                    trace?.complete(
+                        event = "rpc.$actionName.complete",
+                        fields = mapOf("mode" to opened.mode.wireTag),
+                    )
+                    result
+                } finally {
+                    withContext(NonCancellable + ioDispatcher) {
+                        runCatching { opened.session.close() }
+                    }
                 }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
+                trace?.fail(
+                    errorKind = protocolErr.errorKind,
+                    event = "rpc.$actionName.failed",
+                    throwable = protocolErr,
+                    fields = mapOf("endpoint" to profile.displayAuthority),
+                )
+                throw protocolErr
             }
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: Throwable) {
-            val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
-            trace?.fail(
-                errorKind = protocolErr.errorKind,
-                event = "rpc.$actionName.failed",
-                throwable = protocolErr,
-                fields = mapOf("endpoint" to profile.displayAuthority),
-            )
-            throw protocolErr
+        }
+        return if (trace != null) {
+            withContext(DiagnosticOperationContext(trace.opId)) { runBlock() }
+        } else {
+            runBlock()
         }
     }
 

@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -214,8 +215,14 @@ object TransferNotificationManager {
                     val savedItems = res.savedItems
                     val allImages = savedItems.isNotEmpty() &&
                         savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
+                    val onlySkippedEmptyDirs = res.fileCount == 0 &&
+                        res.createdDirectoryCount == 0 &&
+                        res.skippedEmptyDirectoryCount > 0
                     val text = when {
-                        res.fileCount == 0 && res.directoryCount > 0 ->
+                        onlySkippedEmptyDirs ->
+                            context.getString(R.string.transfer_received_empty_dirs_skipped, outcome.deviceName)
+
+                        res.fileCount == 0 && res.createdDirectoryCount > 0 ->
                             context.getString(R.string.transfer_received_dirs, outcome.deviceName)
 
                         completed.copiedSingleImageToClipboard && savedItems.size == 1 ->
@@ -234,16 +241,20 @@ object TransferNotificationManager {
                             TransferFormatting.formatSpeed(res.averageBytesPerSecond),
                         )
                     }
-                    val targetPendingIntent = if (res.fileCount == 1 && savedItems.size == 1) {
-                        val item = savedItems.first()
-                        createOpenFilePendingIntent(
-                            context = context,
-                            requestCode = requestCode,
-                            uriString = item.locationUri,
-                            mimeType = item.mimeType,
-                        )
-                    } else {
-                        createOpenDirectoryPendingIntent(
+                    val targetPendingIntent = when {
+                        onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
+
+                        res.fileCount == 1 && savedItems.size == 1 -> {
+                            val item = savedItems.first()
+                            createOpenFilePendingIntent(
+                                context = context,
+                                requestCode = requestCode,
+                                uriString = item.locationUri,
+                                mimeType = item.mimeType,
+                            )
+                        }
+
+                        else -> createOpenDirectoryPendingIntent(
                             context = context,
                             requestCode = requestCode,
                             customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
@@ -266,7 +277,7 @@ object TransferNotificationManager {
                 }
                 Triple(
                     context.getString(titleRes, outcome.deviceName),
-                    outcome.errorMessage,
+                    UserErrorMessageMapper.formatTransferFailure(context.resources, outcome),
                     createOpenMainAppPendingIntent(context, requestCode),
                 )
             }

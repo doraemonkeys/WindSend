@@ -1,6 +1,7 @@
 package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.ProtocolException
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
@@ -93,6 +95,7 @@ class LanPrewarmCoordinator(
         networkGeneration: Long,
         reason: String,
     ) {
+        val opId = diagnostics.nextOperationId()
         val startNanos = System.nanoTime()
         try {
             directPing(profile, directEndpoint, pingTimeoutMs)
@@ -102,6 +105,7 @@ class LanPrewarmCoordinator(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.DISCOVERY,
                 event = "lan_prewarm.direct_ok",
+                opId = opId,
                 deviceId = profile.id,
                 durationMs = elapsedMs,
                 fields = mapOf(
@@ -118,6 +122,7 @@ class LanPrewarmCoordinator(
                     level = DiagnosticLevel.DEBUG,
                     stage = DiagnosticStage.DISCOVERY,
                     event = "lan_prewarm.skipped_non_rediscovery",
+                    opId = opId,
                     deviceId = profile.id,
                     durationMs = elapsedMs,
                     errorKind = err.errorKind,
@@ -130,12 +135,17 @@ class LanPrewarmCoordinator(
                 return
             }
 
-            val discoveredIp = runCatching { backgroundRediscover(profile) }.getOrNull()
+            val discoveredIp = runCatching {
+                withContext(DiagnosticOperationContext(opId)) {
+                    backgroundRediscover(profile)
+                }
+            }.getOrNull()
             val totalMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
             diagnostics.record(
                 level = if (discoveredIp != null) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.DISCOVERY,
                 event = if (discoveredIp != null) "lan_prewarm.healed_ip" else "lan_prewarm.unreachable",
+                opId = opId,
                 deviceId = profile.id,
                 durationMs = totalMs,
                 fields = mapOf(

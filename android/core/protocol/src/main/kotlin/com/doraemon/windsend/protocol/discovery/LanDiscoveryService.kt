@@ -3,6 +3,7 @@ package com.doraemon.windsend.protocol.discovery
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.MatchOutcome
@@ -158,6 +159,7 @@ class LanDiscoveryService(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.discover.start",
+            opId = currentDiagnosticOpId(),
             fields = mapOf(
                 "subnets" to localIps.size.toString(),
                 "port" to port.toString(),
@@ -225,6 +227,7 @@ class LanDiscoveryService(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.DISCOVERY,
             event = "discovery.find_server.start",
+            opId = currentDiagnosticOpId(),
             deviceId = profile.id,
             fields = mapOf(
                 "subnets" to localIps.size.toString(),

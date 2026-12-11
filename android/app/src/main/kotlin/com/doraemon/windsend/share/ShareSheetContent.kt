@@ -36,16 +36,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferFormatting
+import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.TransferPhase
+
+sealed interface ShareFailure {
+    data class Transfer(val outcome: TransferOutcome.Failed) : ShareFailure
+    data class Error(val throwable: Throwable) : ShareFailure
+}
 
 sealed interface ShareSheetState {
     data object LoadingDevices : ShareSheetState
@@ -58,7 +66,7 @@ sealed interface ShareSheetState {
 
     data class Failed(
         val device: DeviceProfile,
-        val errorMessage: String,
+        val failure: ShareFailure,
         val allDevices: List<DeviceProfile>,
     ) : ShareSheetState
 }
@@ -157,14 +165,28 @@ fun ShareSheetContent(
                         onCancel = onCancelTransfer,
                     )
 
-                    is ShareSheetState.Failed -> FailedSection(
-                        device = state.device,
-                        errorMessage = state.errorMessage,
-                        canSwitchDevice = state.allDevices.size > 1,
-                        onRetry = { onRetry(state.device) },
-                        onSwitchDevice = { onSwitchDevice(state.allDevices) },
-                        onDismiss = onDismiss,
-                    )
+                    is ShareSheetState.Failed -> {
+                        val resources = LocalResources.current
+                        val localizedMessage = when (val failure = state.failure) {
+                            is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(
+                                resources = resources,
+                                outcome = failure.outcome,
+                            )
+
+                            is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(
+                                resources = resources,
+                                err = failure.throwable,
+                            )
+                        }
+                        FailedSection(
+                            device = state.device,
+                            errorMessage = localizedMessage,
+                            canSwitchDevice = state.allDevices.size > 1,
+                            onRetry = { onRetry(state.device) },
+                            onSwitchDevice = { onSwitchDevice(state.allDevices) },
+                            onDismiss = onDismiss,
+                        )
+                    }
                 }
             }
         }

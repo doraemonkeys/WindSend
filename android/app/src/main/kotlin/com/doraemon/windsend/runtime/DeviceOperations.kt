@@ -3,6 +3,7 @@ package com.doraemon.windsend.runtime
 import androidx.core.net.toUri
 import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SavedMediaHandle
@@ -286,6 +287,7 @@ class DeviceOperations(
                     deviceId = deviceId,
                     items = payload.items,
                     emitGlobalCompletionEvent = true,
+                    opId = currentDiagnosticOpId(),
                 )
                 CopyActionResult.DownloadStarted(
                     fileCount = plan.totalFiles,
@@ -341,6 +343,7 @@ class DeviceOperations(
                     },
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
                     emitGlobalCompletionEvent = true,
+                    opId = currentDiagnosticOpId(),
                 )
                 PushActionResult.TransferStarted(isImage = true, itemCount = 1)
             }
@@ -351,6 +354,7 @@ class DeviceOperations(
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
                     startKind = TransferStartKind.FILE_UPLOAD,
                     emitGlobalCompletionEvent = true,
+                    opId = currentDiagnosticOpId(),
                 )
                 PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
             }

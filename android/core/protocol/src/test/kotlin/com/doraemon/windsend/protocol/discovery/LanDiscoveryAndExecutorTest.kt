@@ -2,6 +2,7 @@ package com.doraemon.windsend.protocol.discovery
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.MatchResponseBody
 import com.doraemon.windsend.protocol.ProtocolException
@@ -24,6 +25,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -377,6 +379,123 @@ class LanDiscoveryAndExecutorTest {
             ).findServer(profile, "Pixel"),
         )
     }
+
+    @Test
+    fun `propagates single correlated opId across executor, client RPC, LAN rediscovery, and retry`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "trace-chain.internal")
+            val cipher = AesGcmCipher.fromHex(MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX)
+            val fakeFactory = object : TlsConnectionFactory {
+                override suspend fun connect(
+                    endpoint: DeviceEndpoint,
+                    trustPolicy: TlsTrustPolicy,
+                    connectTimeoutMs: Int,
+                ): TransportConnection {
+                    if (endpoint.host != "10.0.0.42") {
+                        throw ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}")
+                    }
+                    val clientToServerOut = PipedOutputStream()
+                    val clientToServerIn = PipedInputStream(clientToServerOut)
+                    val serverToClientOut = PipedOutputStream()
+                    val serverToClientIn = PipedInputStream(serverToClientOut)
+                    Thread {
+                        runCatching {
+                            val req = WireFrameCodec.readRequestHead(clientToServerIn)
+                            when (req.action) {
+                                RouteAction.PING -> {
+                                    val encryptedPong = cipher.encrypt(
+                                        "pong".toByteArray(StandardCharsets.UTF_8),
+                                        req.aad.toByteArray(StandardCharsets.UTF_8),
+                                    )
+                                    WireFrameCodec.writeResponseFrame(
+                                        serverToClientOut,
+                                        RouteResponseHead(
+                                            code = RouteResponseHead.HTTP_OK,
+                                            dataType = RouteDataType.TEXT,
+                                            dataLen = encryptedPong.size.toLong(),
+                                        ),
+                                        encryptedPong,
+                                    )
+                                }
+
+                                RouteAction.COPY -> {
+                                    val body = "correlated-text".toByteArray(StandardCharsets.UTF_8)
+                                    WireFrameCodec.writeResponseFrame(
+                                        serverToClientOut,
+                                        RouteResponseHead(
+                                            code = RouteResponseHead.HTTP_OK,
+                                            dataType = RouteDataType.TEXT,
+                                            dataLen = body.size.toLong(),
+                                        ),
+                                        body,
+                                    )
+                                }
+
+                                else -> Unit
+                            }
+                        }
+                    }.start()
+                    return object : TransportConnection {
+                        override val input: InputStream = serverToClientIn
+                        override val output: OutputStream = clientToServerOut
+                        override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
+                        override val sniHost: String = "trace-chain.internal"
+                        override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
+                        override fun close() {
+                            runCatching { clientToServerOut.close() }
+                            runCatching { serverToClientIn.close() }
+                        }
+                    }
+                }
+            }
+
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val client = WindSendClient(fakeFactory, diagnostics)
+            val discovery = LanDiscoveryService(
+                client = client,
+                networkProvider = object : LocalNetworkProvider {
+                    override fun localPrivateIpv4Addresses(): List<String> = listOf("10.0.0.40")
+                },
+                diagnostics = diagnostics,
+            )
+            val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics)
+            val profileRef = AtomicReference(
+                DeviceProfile(
+                    id = "dev-chain",
+                    name = "Desktop",
+                    ip = "10.0.0.99",
+                    secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX,
+                    trustedCertificatePem = certPair.caPem,
+                    autoSelect = true,
+                ),
+            )
+
+            val payload = withContext(DiagnosticOperationContext("trace-op-99")) {
+                executor.execute(
+                    deviceId = "dev-chain",
+                    actionName = "copy",
+                    localDeviceName = "Pixel",
+                    resolveProfile = { profileRef.get() },
+                    onIpDiscovered = { old, ip -> old.withUpdatedIp(ip).also(profileRef::set) },
+                ) { current ->
+                    client.copy(profile = current, localDeviceName = "Pixel")
+                }
+            }
+
+            assertEquals(com.doraemon.windsend.protocol.client.CopyPayload.Text("correlated-text"), payload)
+            val correlated = diagnostics.recentEvents(query = "trace-op-99")
+            val eventNames = correlated.map { it.event }
+            assertTrue("device_action.copy.start" in eventNames)
+            assertTrue("rpc.copy.failed" in eventNames)
+            assertTrue("discovery.find_server.start" in eventNames)
+            assertTrue("discovery.find_server.found" in eventNames)
+            assertTrue("rpc.copy.complete" in eventNames)
+            assertTrue("device_action.copy.complete" in eventNames)
+            assertTrue(
+                diagnostics.recentEvents().all { it.opId == "trace-op-99" },
+                "All events in the action chain must share the exact same opId, got: ${diagnostics.recentEvents().map { it.event to it.opId }}",
+            )
+        }
 
     private fun scriptedMatchConnection(
         certPair: TestCertificateAuthority.IssuedCertPair,

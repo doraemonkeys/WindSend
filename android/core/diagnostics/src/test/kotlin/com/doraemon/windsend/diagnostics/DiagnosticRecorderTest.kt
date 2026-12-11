@@ -116,4 +116,43 @@ class DiagnosticRecorderTest {
             assertEquals(listOf("boot.event.2", "boot.event.3", "boot.event.4"), bounded.events.map { it.event })
         }
     }
+
+    @Test
+    fun `reuses explicit correlation opId and formats structured clipboard output`() {
+        val clock = FakeClock()
+        val idGen = object : DiagnosticIdGenerator {
+            private var seq = 0
+            override fun nextOperationId(): String = "gen-${++seq}"
+        }
+        val recorder = DiagnosticRecorder(clock = clock, idGenerator = idGen)
+
+        val inherited = recorder.startOperation(
+            stage = DiagnosticStage.PROTOCOL,
+            event = "rpc.copy.start",
+            opId = "corr-abc123",
+            deviceId = "dev-1",
+            fields = mapOf("endpoint" to "192.168.1.9:6779"),
+        )
+        assertEquals("corr-abc123", inherited.opId)
+        inherited.fail(
+            errorKind = DiagnosticErrorKind.TIMEOUT,
+            event = "rpc.copy.failed",
+        )
+
+        val generated = recorder.startOperation(
+            stage = DiagnosticStage.PROTOCOL,
+            event = "rpc.ping.start",
+            opId = "   ",
+        )
+        assertEquals("gen-1", generated.opId)
+        assertEquals("gen-2", recorder.nextOperationId())
+
+        val failedEvent = recorder.recentEvents().first { it.event == "rpc.copy.failed" }
+        assertEquals("corr-abc123", failedEvent.opId)
+        val formatted = DiagnosticRecorder.formatEventForClipboard(failedEvent)
+        assertTrue(formatted.contains("[ERROR/PROTOCOL] rpc.copy.failed"))
+        assertTrue(formatted.contains("op=corr-abc123"))
+        assertTrue(formatted.contains("device=dev-1"))
+        assertTrue(formatted.contains("errorKind=TIMEOUT"))
+    }
 }

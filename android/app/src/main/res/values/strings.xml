@@ -55,9 +55,9 @@
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
     <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
     <string name="device_sync_image_saved">Swapped with %1$s · saved image %2$s</string>
-    <string name="device_action_failed">Action failed: %1$s</string>
     <string name="feedback_action_open">Open</string>
     <string name="feedback_action_share">Share</string>
+    <string name="feedback_action_diagnostics">Diagnostics</string>
     <string name="feedback_share_chooser">Share received content</string>
     <string name="feedback_open_failed">No app available to open this item</string>
     <string name="transfer_preparing">Preparing files…</string>
@@ -69,6 +69,7 @@
         <item quantity="other">Sent %1$d files to %2$s (%3$s · %4$s)</item>
     </plurals>
     <string name="transfer_received_dirs">Created folders from %1$s</string>
+    <string name="transfer_received_empty_dirs_skipped">Skipped empty folders from %1$s (default Downloads does not support empty folders; choose a custom save folder in Settings)</string>
     <plurals name="transfer_received_files_summary">
         <item quantity="one">Saved %1$d file from %2$s (%3$s · %4$s)</item>
         <item quantity="other">Saved %1$d files from %2$s (%3$s · %4$s)</item>
@@ -143,7 +144,6 @@
     <string name="device_settings_relay_test">Test connection</string>
     <string name="device_settings_relay_testing">Testing relay handshake…</string>
     <string name="device_settings_relay_test_ok">Relay reachable and handshake verified</string>
-    <string name="device_settings_relay_err_auth">Invalid relay secret key</string>
     <string name="device_settings_upload_threads">Upload threads: %1$d</string>
     <string name="device_settings_download_threads">Download threads: %1$d</string>
     <string name="device_settings_missing">Device no longer exists</string>
@@ -254,6 +254,10 @@
     <string name="diagnostics_export_chooser">Export WindSend Diagnostics</string>
     <string name="diagnostics_export_failed">Export failed: %1$s</string>
     <string name="diagnostics_search_placeholder">Filter by event, opId, device, or error</string>
+    <string name="diagnostics_search_clear">Clear filter</string>
+    <string name="diagnostics_filter_op_id">Trace opId</string>
+    <string name="diagnostics_copy_event">Copy</string>
+    <string name="diagnostics_event_copied">Diagnostic event copied</string>
     <string name="diagnostics_all_stages">ALL STAGES</string>
     <string name="diagnostics_source_current">Current run</string>
     <string name="diagnostics_source_disk">Disk history</string>
@@ -269,6 +273,30 @@
         <item quantity="one">Disk JSONL: %1$d file · %2$s</item>
         <item quantity="other">Disk JSONL: %1$d files · %2$s</item>
     </plurals>
+
+    <!-- Localized Operational Errors -->
+    <string name="err_device_not_found">Device no longer exists</string>
+    <string name="err_device_transfer_busy">Another transfer is already running for %1$s</string>
+    <string name="err_no_files_to_upload">No files or folders available to upload</string>
+    <string name="err_no_files_to_download">Desktop returned no downloadable files</string>
+    <string name="err_clipboard_image_too_large">Clipboard image exceeds the %1$d MiB limit</string>
+    <string name="err_network_unreachable">Unable to connect to device. Check network and make sure desktop WindSend is running.</string>
+    <string name="err_timeout">Connection timed out. Check network and try again.</string>
+    <string name="err_tls_handshake">TLS certificate verification failed. Re-pair or check the trusted CA certificate.</string>
+    <string name="err_auth_unauthorized">Authentication failed. Check the secret key and device clock.</string>
+    <string name="err_pairing_rejected">Pairing rejected. Enable \"Allow to be searched\" on desktop.</string>
+    <string name="err_relay_device_busy">Relay channel is busy. Try again in a moment.</string>
+    <string name="err_relay_device_offline">Device is offline on the relay server.</string>
+    <string name="err_relay_auth_failed">Invalid relay secret key.</string>
+    <string name="err_relay_salt_mismatch">Relay handshake failed. Please retry.</string>
+    <string name="err_protocol_framing">Unexpected protocol response. Check desktop WindSend version.</string>
+    <string name="err_crypto_failure">Encryption or decryption failed. Check the secret key.</string>
+    <string name="err_storage_permission">Save folder or file permission is unavailable. Re-select the folder or reset to default in Settings.</string>
+    <string name="err_io_source">Failed to read or write local file.</string>
+    <string name="err_cancelled">Operation cancelled.</string>
+    <string name="err_server_rejected_with_reason">Peer rejected request: %1$s</string>
+    <string name="err_server_rejected_code">Peer rejected request (HTTP %1$d)</string>
+    <string name="err_unknown">Unexpected error occurred. Open Diagnostics for details.</string>
 
     <!-- Color Seeds -->
     <string name="color_seed_baseline">Baseline</string>

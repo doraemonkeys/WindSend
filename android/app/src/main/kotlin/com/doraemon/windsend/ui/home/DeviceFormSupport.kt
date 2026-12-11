@@ -16,10 +16,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.discovery.DiscoveryException
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import java.util.UUID
 
@@ -64,24 +64,7 @@ internal fun StatusBanner(
 }
 
 internal fun mapDiscoveryFailureMessage(resources: Resources, err: Throwable): String {
-    return when (err) {
-        is DiscoveryException.NoLocalNetwork -> resources.getString(R.string.pairing_err_no_network)
-        is DiscoveryException.NoPairableDevice -> if (err.sawPairingRejectedPeer) {
-            resources.getString(R.string.pairing_err_found_but_disabled)
-        } else {
-            resources.getString(R.string.pairing_err_no_device)
-        }
-        is DiscoveryException.PairingRejected -> resources.getString(R.string.pairing_err_rejected)
-        is DiscoveryException.ConnectionFailed -> resources.getString(
-            R.string.pairing_err_connection,
-            err.endpoint.authority,
-        )
-        is DiscoveryException.ProtocolFailed -> resources.getString(
-            R.string.pairing_err_protocol,
-            err.endpoint.authority,
-        )
-        else -> err.message ?: err::class.java.simpleName
-    }
+    return UserErrorMessageMapper.formatThrowable(resources, err)
 }
 
 internal fun validateManualDevice(

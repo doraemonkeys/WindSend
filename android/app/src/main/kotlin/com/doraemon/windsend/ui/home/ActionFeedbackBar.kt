@@ -60,9 +60,12 @@ data class ActionFeedback(
     val isError: Boolean = false,
     val openTarget: FeedbackOpenTarget? = null,
     val shareTarget: FeedbackShareTarget? = null,
+    val diagnosticOpId: String? = null,
 ) {
-    val hasActions: Boolean
-        get() = !isError && (openTarget != null || shareTarget != null)
+    fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean {
+        return (!isError && (openTarget != null || shareTarget != null)) ||
+            (isError && diagnosticOpId != null && canOpenDiagnostics)
+    }
 }
 
 /**
@@ -82,10 +85,14 @@ fun ActionFeedbackBar(
     onShare: (FeedbackShareTarget) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDiagnostics: ((String) -> Unit)? = null,
 ) {
-    LaunchedEffect(feedback?.id) {
+    val canOpenDiagnostics = onOpenDiagnostics != null
+    val hasActionRow = feedback?.hasVisibleActions(canOpenDiagnostics) == true
+
+    LaunchedEffect(feedback?.id, hasActionRow) {
         if (feedback == null) return@LaunchedEffect
-        val durationMs = if (feedback.hasActions) {
+        val durationMs = if (hasActionRow) {
             ACTIONABLE_DURATION_MS
         } else {
             SIMPLE_DURATION_MS
@@ -134,7 +141,7 @@ fun ActionFeedbackBar(
                         start = 16.dp,
                         end = 8.dp,
                         top = 10.dp,
-                        bottom = if (current.hasActions) 6.dp else 10.dp,
+                        bottom = if (current.hasVisibleActions(canOpenDiagnostics)) 6.dp else 10.dp,
                     ),
             ) {
                 Row(
@@ -169,7 +176,7 @@ fun ActionFeedbackBar(
                     }
                 }
 
-                if (current.hasActions) {
+                if (current.hasVisibleActions(canOpenDiagnostics)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -177,40 +184,62 @@ fun ActionFeedbackBar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        current.openTarget?.let { target ->
-                            TextButton(
-                                onClick = {
-                                    onOpen(target)
-                                    onDismiss()
-                                },
-                                colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_open_in_new),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.feedback_action_open))
+                        if (current.isError) {
+                            val opId = current.diagnosticOpId
+                            if (opId != null && onOpenDiagnostics != null) {
+                                TextButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenDiagnostics(opId)
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_bug_report),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.feedback_action_diagnostics))
+                                }
                             }
-                        }
-                        current.shareTarget?.let { target ->
-                            TextButton(
-                                onClick = {
-                                    onShare(target)
-                                    onDismiss()
-                                },
-                                colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.feedback_action_share))
+                        } else {
+                            current.openTarget?.let { target ->
+                                TextButton(
+                                    onClick = {
+                                        onOpen(target)
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_open_in_new),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.feedback_action_open))
+                                }
+                            }
+                            current.shareTarget?.let { target ->
+                                TextButton(
+                                    onClick = {
+                                        onShare(target)
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = actionColor),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.feedback_action_share))
+                                }
                             }
                         }
                     }

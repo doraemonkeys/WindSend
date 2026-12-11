@@ -37,6 +37,11 @@ sealed interface LocalClipboardContent {
     ) : LocalClipboardContent
 }
 
+class ClipboardImageTooLargeException(
+    val actualBytes: Long,
+    val maxBytes: Int,
+) : IOException("Clipboard image exceeds ${maxBytes / (1024 * 1024)} MiB protocol limit ($actualBytes bytes)")
+
 data class EncodedClipboardImage(
     val bytes: ByteArray,
     val mimeType: String,
@@ -163,7 +168,10 @@ class AndroidClipboardBridge(
             // to PNG so windSend-rs's `image::load_from_memory` always decodes them cleanly.
             val pngBytes = transcodeUriToPng(uri)
             if (pngBytes.size > WireFrameCodec.DEFAULT_MAX_BODY_BYTES) {
-                throw IOException("Clipboard image exceeds 64 MiB protocol limit (${pngBytes.size} bytes)")
+                throw ClipboardImageTooLargeException(
+                    actualBytes = pngBytes.size.toLong(),
+                    maxBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
+                )
             }
             EncodedClipboardImage(
                 bytes = pngBytes,
@@ -286,7 +294,10 @@ class AndroidClipboardBridge(
                 if (read == 0) continue
                 total += read
                 if (total > maxBytes) {
-                    throw IOException("Clipboard image exceeds ${maxBytes / (1024 * 1024)} MiB limit")
+                    throw ClipboardImageTooLargeException(
+                        actualBytes = total.toLong(),
+                        maxBytes = maxBytes,
+                    )
                 }
                 out.write(buf, 0, read)
             }

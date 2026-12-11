@@ -16,6 +16,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
@@ -44,6 +46,7 @@ import kotlinx.coroutines.launch
  */
 class ShareReceiverActivity : ComponentActivity() {
     private lateinit var graph: AppGraph
+    private var shareOpId: String = ""
     private var payload: SharedPayload = SharedPayload.Empty
     private val sheetState = mutableStateOf<ShareSheetState>(ShareSheetState.LoadingDevices)
     private var allDevices: List<DeviceProfile> = emptyList()
@@ -58,6 +61,7 @@ class ShareReceiverActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         graph = (application as WindSendApplication).appGraph
+        shareOpId = graph.diagnostics.nextOperationId()
         payload = ShareIntentParser.parse(intent)
 
         if (payload == SharedPayload.Empty) {
@@ -65,6 +69,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.SHARE,
                 event = "share.intent.empty",
+                opId = shareOpId,
                 fields = mapOf("action" to (intent?.action ?: "null")),
             )
             Toast.makeText(this, getString(R.string.share_empty_payload), Toast.LENGTH_SHORT).show()
@@ -80,6 +85,7 @@ class ShareReceiverActivity : ComponentActivity() {
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.SHARE,
             event = "share.intent.received",
+            opId = shareOpId,
             fields = mapOf(
                 "fileCount" to fileCount.toString(),
                 "hasText" to hasText.toString(),
@@ -104,6 +110,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     level = DiagnosticLevel.WARN,
                     stage = DiagnosticStage.SHARE,
                     event = "share.direct_target.missing",
+                    opId = shareOpId,
                     deviceId = directTargetDeviceId,
                 )
             }
@@ -201,7 +208,9 @@ class ShareReceiverActivity : ComponentActivity() {
                     SharedPayload.Empty -> finish()
 
                     is SharedPayload.TextOnly -> {
-                        graph.deviceOperations.sendTextToDevice(deviceId = device.id, text = content.text)
+                        withContext(DiagnosticOperationContext(shareOpId)) {
+                            graph.deviceOperations.sendTextToDevice(deviceId = device.id, text = content.text)
+                        }
                         completeAndFinish(device)
                     }
 
@@ -210,6 +219,7 @@ class ShareReceiverActivity : ComponentActivity() {
                             deviceId = device.id,
                             uris = content.uris,
                             emitGlobalCompletionEvent = false,
+                            opId = shareOpId,
                         )
                         activeTransferHandle.value = handle
                         when (val outcome = handle.awaitOutcome()) {
@@ -217,10 +227,12 @@ class ShareReceiverActivity : ComponentActivity() {
                                 val caption = content.companionText
                                 if (!caption.isNullOrBlank()) {
                                     runCatching {
-                                        graph.deviceOperations.sendTextToDevice(
-                                            deviceId = device.id,
-                                            text = caption,
-                                        )
+                                        withContext(DiagnosticOperationContext(shareOpId)) {
+                                            graph.deviceOperations.sendTextToDevice(
+                                                deviceId = device.id,
+                                                text = caption,
+                                            )
+                                        }
                                     }
                                 }
                                 completeAndFinish(device)
@@ -231,7 +243,7 @@ class ShareReceiverActivity : ComponentActivity() {
                             is TransferOutcome.Failed -> {
                                 sheetState.value = ShareSheetState.Failed(
                                     device = device,
-                                    errorMessage = outcome.errorMessage,
+                                    failure = ShareFailure.Transfer(outcome),
                                     allDevices = allDevices,
                                 )
                             }
@@ -244,7 +256,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 if (!handedOffToBackground) {
                     sheetState.value = ShareSheetState.Failed(
                         device = device,
-                        errorMessage = err.message ?: err::class.java.simpleName,
+                        failure = ShareFailure.Error(err),
                         allDevices = allDevices,
                     )
                 }

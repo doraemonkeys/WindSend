@@ -40,6 +40,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.home.StatusBanner
 import kotlinx.coroutines.launch
@@ -138,7 +139,7 @@ fun TextComposerScreen(
                                     }
                                     .onFailure { err ->
                                         sendState = ComposerSendState.FAILED
-                                        statusMessage = err.message ?: err::class.java.simpleName
+                                        statusMessage = UserErrorMessageMapper.formatThrowable(resources, err)
                                     }
                             }
                         },

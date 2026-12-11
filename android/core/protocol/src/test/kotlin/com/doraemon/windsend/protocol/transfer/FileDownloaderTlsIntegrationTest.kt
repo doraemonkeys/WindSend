@@ -221,7 +221,8 @@ class FileDownloaderTlsIntegrationTest {
             )
 
             assertEquals(3, result.fileCount)
-            assertEquals(2, result.directoryCount)
+            assertEquals(2, result.createdDirectoryCount)
+            assertEquals(0, result.skippedEmptyDirectoryCount)
             assertEquals(1, server.totalConnectionsAccepted.get(), "Sequential small files must reuse 1 warm TLS session")
             assertEquals(2, server.downloadRequests.size, "0-byte file should not waste a network round-trip")
             assertTrue(Files.isDirectory(tempDir.resolve("files/Proj/empty_folder")))
@@ -295,11 +296,71 @@ class FileDownloaderTlsIntegrationTest {
         }
     }
 
+    @Test
+    fun `tracks skipped empty directories separately and maps storage SecurityException to StoragePermission`() =
+        runBlocking {
+            val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "peer-download.internal")
+            MockWindSendTlsServer(certPair).use { server ->
+                val diagnostics = DiagnosticRecorder()
+                val client = WindSendClient(JvmTlsSocketConnector(), diagnostics)
+                val downloader = FileDownloader(diagnostics = diagnostics)
+                val profile = createProfile(certPair.caPem, server.port)
+
+                val emptyDirsPlan = DownloadPlan.fromServerItems(
+                    listOf(
+                        RouteTransferInfo(remotePath = """C:\EmptyA""", size = 0L, type = PathType.DIR, savePath = ""),
+                        RouteTransferInfo(
+                            remotePath = """C:\EmptyA\Nested""",
+                            size = 0L,
+                            type = PathType.DIR,
+                            savePath = """EmptyA\Nested""",
+                        ),
+                    ),
+                )
+                val mediaStoreSkippingFactory = object : DownloadDestinationFactory {
+                    override suspend fun createDirectory(relativePath: String): Boolean = false
+                    override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget = error("unused")
+                }
+
+                val skippedResult = downloader.download(
+                    plan = emptyDirsPlan,
+                    deviceId = profile.id,
+                    connector = client.sessionConnector(profile, "Pixel-9"),
+                    destinationFactory = mediaStoreSkippingFactory,
+                    maxConcurrency = 1,
+                )
+                assertEquals(0, skippedResult.fileCount)
+                assertEquals(0, skippedResult.createdDirectoryCount)
+                assertEquals(2, skippedResult.skippedEmptyDirectoryCount)
+
+                val deniedFactory = object : DownloadDestinationFactory {
+                    override suspend fun createDirectory(relativePath: String): Boolean {
+                        throw SecurityException("SAF grant revoked")
+                    }
+
+                    override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget = error("unused")
+                }
+                val permFailure = runCatching {
+                    downloader.download(
+                        plan = emptyDirsPlan,
+                        deviceId = profile.id,
+                        connector = client.sessionConnector(profile, "Pixel-9"),
+                        destinationFactory = deniedFactory,
+                        maxConcurrency = 1,
+                    )
+                }.exceptionOrNull()
+
+                val storageErr = assertInstanceOf(ProtocolException.StoragePermission::class.java, permFailure)
+                assertEquals(DiagnosticErrorKind.STORAGE_PERMISSION, storageErr.errorKind)
+            }
+        }
+
     private fun tempDirDestinationFactory(root: Path, seekable: Boolean): DownloadDestinationFactory {
         val counter = AtomicInteger(0)
         return object : DownloadDestinationFactory {
-            override suspend fun createDirectory(relativePath: String) {
+            override suspend fun createDirectory(relativePath: String): Boolean {
                 Files.createDirectories(root.resolve("files").resolve(relativePath))
+                return true
             }
 
             override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget {

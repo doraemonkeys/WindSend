@@ -15,10 +15,13 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.io.FileChannelByteSink
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
@@ -26,6 +29,7 @@ import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -78,37 +82,63 @@ class DownloadStorageStore(
         rawFileName: String,
         pngBytes: ByteArray,
     ): SavedMediaHandle = withContext(ioDispatcher) {
+        val opId = currentDiagnosticOpId()
         val fileName = normalizeImageFileName(rawFileName)
         val mimeType = FileActionLauncher.mimeTypeForFileName(fileName)
         val config = configProvider()
         val customImageTree = config.imageTreeUri?.takeIf { it.isNotBlank() }
 
-        val savedUri = if (customImageTree != null) {
-            writeBytesToSafTree(
-                treeUri = customImageTree.toUri(),
-                fileName = fileName,
-                mimeType = mimeType,
-                bytes = pngBytes,
+        val savedUri = try {
+            if (customImageTree != null) {
+                writeBytesToSafTree(
+                    treeUri = customImageTree.toUri(),
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = pngBytes,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                writeBytesToMediaStoreImages(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = pngBytes,
+                )
+            } else {
+                writeBytesToLegacyDirectory(
+                    bucket = DownloadTargetBucket.IMAGES,
+                    relativeParentDir = "",
+                    fileName = fileName,
+                    bytes = pngBytes,
+                )
+            }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            val errorKind = when (err) {
+                is ProtocolException -> err.errorKind
+                is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
+                else -> DiagnosticErrorKind.IO_SOURCE
+            }
+            diagnostics.record(
+                level = DiagnosticLevel.ERROR,
+                stage = DiagnosticStage.STORAGE,
+                event = "storage.clipboard_image.failed",
+                opId = opId,
+                errorKind = errorKind,
+                fields = mapOf(
+                    "fileName" to fileName,
+                    "customSaf" to (customImageTree != null).toString(),
+                    "errorType" to err::class.java.simpleName,
+                    "errorMessage" to (err.message ?: "no message"),
+                ),
             )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            writeBytesToMediaStoreImages(
-                fileName = fileName,
-                mimeType = mimeType,
-                bytes = pngBytes,
-            )
-        } else {
-            writeBytesToLegacyDirectory(
-                bucket = DownloadTargetBucket.IMAGES,
-                relativeParentDir = "",
-                fileName = fileName,
-                bytes = pngBytes,
-            )
+            throw err
         }
 
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.STORAGE,
             event = "storage.clipboard_image.saved",
+            opId = opId,
             fields = mapOf(
                 "fileName" to fileName,
                 "sizeBytes" to pngBytes.size.toString(),
@@ -135,26 +165,33 @@ class DownloadStorageStore(
         private val safDirMutex = Mutex()
         private val safDirCache = HashMap<String, String>()
 
-        override suspend fun createDirectory(relativePath: String) = withContext(ioDispatcher) {
+        override suspend fun createDirectory(relativePath: String): Boolean = withContext(ioDispatcher) {
             val clean = TransferPathSanitizer.joinRelativePath(relativePath)
-            if (clean.isEmpty()) return@withContext
+            if (clean.isEmpty()) return@withContext true
 
             val customFileTree = config.fileTreeUri?.takeIf { it.isNotBlank() }
             if (customFileTree != null) {
-                ensureSafSubdirectory(customFileTree.toUri(), clean)
-                return@withContext
+                try {
+                    ensureSafSubdirectory(customFileTree.toUri(), clean)
+                } catch (err: SecurityException) {
+                    throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
+                } catch (err: IllegalArgumentException) {
+                    throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
+                }
+                return@withContext true
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // MediaStore represents folder structure via each file's RELATIVE_PATH rather than
-                // standalone empty directory rows; record for diagnostics without failing the batch.
+                // standalone empty directory rows; return false so completion UI reflects the skip.
                 diagnostics.record(
                     level = DiagnosticLevel.DEBUG,
                     stage = DiagnosticStage.STORAGE,
                     event = "storage.mediastore.empty_dir_skipped",
+                    opId = currentDiagnosticOpId(),
                     fields = mapOf("relativePath" to clean),
                 )
-                return@withContext
+                return@withContext false
             }
 
             val root = resolveLegacyRootDir(DownloadTargetBucket.FILES)
@@ -162,6 +199,7 @@ class DownloadStorageStore(
             if (!targetDir.exists() && !targetDir.mkdirs()) {
                 throw IOException("Failed to create directory: ${targetDir.name}")
             }
+            true
         }
 
         override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget =
@@ -200,11 +238,11 @@ class DownloadStorageStore(
                     parentDocUri,
                     mimeType,
                     entry.fileName,
-                ) ?: throw IOException(SAF_INACCESSIBLE_MSG)
+                ) ?: throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL)
             } catch (err: SecurityException) {
-                throw IOException(SAF_INACCESSIBLE_MSG, err)
+                throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
             } catch (err: IllegalArgumentException) {
-                throw IOException(SAF_INACCESSIBLE_MSG, err)
+                throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
             }
 
             val sink = try {
@@ -442,11 +480,11 @@ class DownloadStorageStore(
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
             DocumentsContract.createDocument(contentResolver, rootDocUri, mimeType, fileName)
-                ?: throw IOException(SAF_INACCESSIBLE_MSG)
+                ?: throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL)
         } catch (err: SecurityException) {
-            throw IOException(SAF_INACCESSIBLE_MSG, err)
+            throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
         } catch (err: IllegalArgumentException) {
-            throw IOException(SAF_INACCESSIBLE_MSG, err)
+            throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL, err)
         }
         try {
             val out = contentResolver.openOutputStream(docUri, "w")
@@ -569,7 +607,6 @@ class DownloadStorageStore(
         }
 
         private const val MAX_UNIQUE_NAME_ATTEMPTS: Int = 999
-        private const val SAF_INACCESSIBLE_MSG: String =
-            "Custom save folder is unavailable; choose a folder again or reset to default in Settings"
+        private const val SAF_INACCESSIBLE_DETAIL: String = "SAF custom save directory is inaccessible"
     }
 }

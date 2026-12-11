@@ -3,6 +3,7 @@ package com.doraemon.windsend.ui.home
 import android.content.res.Resources
 import androidx.core.net.toUri
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.CopyActionResult
@@ -50,14 +51,20 @@ internal object HomeFeedbackMapper {
                     val savedItems = res.savedItems
                     val allImages = savedItems.isNotEmpty() &&
                         savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
-                    val openTarget = if (res.fileCount == 1 && savedItems.size == 1) {
-                        val item = savedItems.first()
-                        FeedbackOpenTarget.SingleFile(
-                            uri = item.locationUri.toUri(),
-                            mimeType = item.mimeType,
-                        )
-                    } else {
-                        FeedbackOpenTarget.SavedDirectory(
+                    val onlySkippedEmptyDirs = res.fileCount == 0 &&
+                        res.createdDirectoryCount == 0 &&
+                        res.skippedEmptyDirectoryCount > 0
+                    val openTarget = when {
+                        onlySkippedEmptyDirs -> null
+                        res.fileCount == 1 && savedItems.size == 1 -> {
+                            val item = savedItems.first()
+                            FeedbackOpenTarget.SingleFile(
+                                uri = item.locationUri.toUri(),
+                                mimeType = item.mimeType,
+                            )
+                        }
+
+                        else -> FeedbackOpenTarget.SavedDirectory(
                             customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
                             isImagesBucket = allImages,
                         )
@@ -76,7 +83,11 @@ internal object HomeFeedbackMapper {
                         null
                     }
                     val message = when {
-                        res.fileCount == 0 && res.directoryCount > 0 -> {
+                        onlySkippedEmptyDirs -> {
+                            resources.getString(R.string.transfer_received_empty_dirs_skipped, outcome.deviceName)
+                        }
+
+                        res.fileCount == 0 && res.createdDirectoryCount > 0 -> {
                             resources.getString(R.string.transfer_received_dirs, outcome.deviceName)
                         }
 
@@ -117,8 +128,9 @@ internal object HomeFeedbackMapper {
 
             is TransferOutcome.Failed -> ActionFeedback(
                 id = 0L,
-                message = resources.getString(R.string.device_action_failed, outcome.errorMessage),
+                message = UserErrorMessageMapper.formatTransferFailure(resources, outcome),
                 isError = true,
+                diagnosticOpId = outcome.diagnosticOpId,
             )
         }
     }
@@ -230,14 +242,16 @@ internal object HomeFeedbackMapper {
         }
     }
 
-    fun fromError(resources: Resources, err: Throwable): ActionFeedback {
+    fun fromError(
+        resources: Resources,
+        err: Throwable,
+        diagnosticOpId: String? = null,
+    ): ActionFeedback {
         return ActionFeedback(
             id = 0L,
-            message = resources.getString(
-                R.string.device_action_failed,
-                err.message ?: err::class.java.simpleName,
-            ),
+            message = UserErrorMessageMapper.formatThrowable(resources, err),
             isError = true,
+            diagnosticOpId = diagnosticOpId,
         )
     }
 

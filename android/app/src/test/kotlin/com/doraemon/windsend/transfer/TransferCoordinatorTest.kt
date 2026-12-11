@@ -1,8 +1,11 @@
 package com.doraemon.windsend.transfer
 
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.protocol.PathType
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteResponseHead
@@ -128,6 +131,8 @@ class TransferCoordinatorTest {
                 resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
             ).awaitOutcome()
             assertTrue(busyUpload is TransferOutcome.Failed)
+            assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (busyUpload as TransferOutcome.Failed).failureKind)
+            assertTrue(!busyUpload.diagnosticOpId.isNullOrBlank())
 
             val busyDownload = coordinator.startDownload(
                 deviceId = "dev-1",
@@ -135,6 +140,7 @@ class TransferCoordinatorTest {
             ).awaitOutcome()
             assertTrue(busyDownload is TransferOutcome.Failed)
             assertEquals(TransferDirection.DOWNLOAD, busyDownload.direction)
+            assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (busyDownload as TransferOutcome.Failed).failureKind)
             delay(20L)
             val failedEventCount = synchronized(emittedEvents) {
                 emittedEvents.count { it.outcome is TransferOutcome.Failed }
@@ -284,6 +290,61 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun preservesTypedErrorKindsAndCorrelatedOpIdAcrossPrepareAndTransferFailures() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+        val dev = sampleProfile("dev-err", "Desktop-Err")
+
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    throw ProtocolException.RelayDeviceOffline("peer offline")
+                },
+                diagnostics = diagnostics,
+            )
+
+            // 1. Pre-executor storage permission error during resolveBatch
+            val permOutcome = coordinator.startUpload(
+                deviceId = dev.id,
+                opId = "op-perm-1",
+                resolveBatch = { throw SecurityException("SAF grant revoked") },
+            ).awaitOutcome() as TransferOutcome.Failed
+            assertEquals(TransferFailureKind.PROTOCOL_OR_IO, permOutcome.failureKind)
+            assertEquals(DiagnosticErrorKind.STORAGE_PERMISSION, permOutcome.errorKind)
+            assertEquals("op-perm-1", permOutcome.diagnosticOpId)
+            val permEvents = diagnostics.recentEvents(query = "op-perm-1")
+            assertTrue(permEvents.any { it.event == "transfer.upload.prepare_failed" && it.errorKind == DiagnosticErrorKind.STORAGE_PERMISSION })
+
+            // 2. Protocol failure during transfer keeps RelayDeviceOffline and single opId across layers
+            val payload = ByteArray(1024) { 9 }
+            val relayOutcome = coordinator.startUpload(
+                deviceId = dev.id,
+                opId = "op-relay-2",
+                resolveBatch = { ResolvedUploadBatch(singleFilePlan("a.bin", payload)) },
+            ).awaitOutcome() as TransferOutcome.Failed
+            assertEquals(TransferFailureKind.PROTOCOL_OR_IO, relayOutcome.failureKind)
+            assertEquals(DiagnosticErrorKind.RELAY_DEVICE_OFFLINE, relayOutcome.errorKind)
+            assertEquals("op-relay-2", relayOutcome.diagnosticOpId)
+            val relayEvents = diagnostics.recentEvents(query = "op-relay-2").map { it.event }
+            assertTrue("device_action.pasteFile.start" in relayEvents)
+            assertTrue("transfer.upload.start" in relayEvents)
+            assertTrue("transfer.upload.failed" in relayEvents)
+            assertTrue("device_action.pasteFile.failed" in relayEvents)
+
+            // 3. Missing device returns typed DEVICE_NOT_FOUND
+            val missing = coordinator.startUpload(
+                deviceId = "does-not-exist",
+                resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
+            ).awaitOutcome() as TransferOutcome.Failed
+            assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, missing.failureKind)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,
@@ -291,8 +352,8 @@ class TransferCoordinatorTest {
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
         onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
         executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
+        diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
     ): TransferCoordinator {
-        val diagnostics = DiagnosticRecorder()
         val discovery = object : DeviceDiscoveryService {
             override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) =
                 error("unused")
@@ -319,13 +380,15 @@ class TransferCoordinatorTest {
             connectorFactory = { _, _, _ -> connector },
             onSingleImageDownloaded = onSingleImageDownloaded,
             executionObserver = executionObserver,
+            diagnostics = diagnostics,
         )
     }
 
     private fun tempDestinationFactory(root: File): DownloadDestinationFactory {
         return object : DownloadDestinationFactory {
-            override suspend fun createDirectory(relativePath: String) {
+            override suspend fun createDirectory(relativePath: String): Boolean {
                 File(root, "files/$relativePath").mkdirs()
+                return true
             }
 
             override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget {

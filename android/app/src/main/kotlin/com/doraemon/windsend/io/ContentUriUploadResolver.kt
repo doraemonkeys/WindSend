@@ -9,7 +9,9 @@ import android.webkit.MimeTypeMap
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.platform.AndroidClipboardBridge
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSource
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
@@ -75,6 +77,7 @@ class ContentUriUploadResolver(
     private val contentResolver: ContentResolver = context.contentResolver
 
     override suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val opId = currentDiagnosticOpId()
         val startNanos = System.nanoTime()
         val entries = ArrayList<UploadSourceEntry>(uris.size)
         val tempFiles = mutableListOf<File>()
@@ -92,9 +95,13 @@ class ContentUriUploadResolver(
                     isVirtualDocument = false,
                     probeSeekable = true,
                     tempFiles = tempFiles,
+                    opId = opId,
                 )
                 entries.add(entry)
             }
+        } catch (err: SecurityException) {
+            tempFiles.forEach { runCatching { it.delete() } }
+            throw ProtocolException.StoragePermission("Read permission denied while resolving upload files", err)
         } catch (err: Throwable) {
             tempFiles.forEach { runCatching { it.delete() } }
             throw err
@@ -105,6 +112,7 @@ class ContentUriUploadResolver(
             sourceType = "files",
             plan = plan,
             startNanos = startNanos,
+            opId = opId,
         )
         ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
     }
@@ -114,6 +122,7 @@ class ContentUriUploadResolver(
         mimeType: String,
         transcodeFallback: suspend () -> ByteArray,
     ): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val opId = currentDiagnosticOpId()
         val startNanos = System.nanoTime()
         val tempFiles = mutableListOf<File>()
         val normalizedMime = mimeType.lowercase().substringBefore(';').trim()
@@ -135,7 +144,11 @@ class ContentUriUploadResolver(
                     isVirtualDocument = false,
                     probeSeekable = true,
                     tempFiles = tempFiles,
+                    opId = opId,
                 )
+            } catch (err: SecurityException) {
+                tempFiles.forEach { runCatching { it.delete() } }
+                throw ProtocolException.StoragePermission("Read permission denied for clipboard image", err)
             } catch (err: Throwable) {
                 tempFiles.forEach { runCatching { it.delete() } }
                 throw err
@@ -162,6 +175,7 @@ class ContentUriUploadResolver(
             sourceType = "clipboard_image",
             plan = plan,
             startNanos = startNanos,
+            opId = opId,
         )
         ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
     }
@@ -177,6 +191,7 @@ class ContentUriUploadResolver(
     }
 
     override suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch = withContext(ioDispatcher) {
+        val opId = currentDiagnosticOpId()
         val startNanos = System.nanoTime()
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = queryRootTreeName(treeUri, rootDocId)
@@ -248,6 +263,7 @@ class ContentUriUploadResolver(
                                 isVirtualDocument = isVirtual,
                                 probeSeekable = needsProbe,
                                 tempFiles = tempFiles,
+                                opId = opId,
                             )
                             entries.add(entry)
                         }
@@ -257,6 +273,9 @@ class ContentUriUploadResolver(
                     emptyDirs.add(current.relativeDirPath)
                 }
             }
+        } catch (err: SecurityException) {
+            tempFiles.forEach { runCatching { it.delete() } }
+            throw ProtocolException.StoragePermission("Read permission denied while scanning folder", err)
         } catch (err: Throwable) {
             tempFiles.forEach { runCatching { it.delete() } }
             throw err
@@ -267,6 +286,7 @@ class ContentUriUploadResolver(
             sourceType = "folder",
             plan = plan,
             startNanos = startNanos,
+            opId = opId,
         )
         ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
     }
@@ -280,6 +300,7 @@ class ContentUriUploadResolver(
         isVirtualDocument: Boolean,
         probeSeekable: Boolean,
         tempFiles: MutableList<File>,
+        opId: String?,
     ): UploadSourceEntry {
         if (!probeSeekable && !isVirtualDocument && cursorSize != null && cursorSize >= 0L) {
             return UploadSourceEntry(
@@ -320,6 +341,7 @@ class ContentUriUploadResolver(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.STORAGE,
             event = "transfer.uri.spool_fallback",
+            opId = opId,
             fields = mapOf(
                 "fileName" to displayName,
                 "sizeBytes" to spooled.sizeBytes.toString(),
@@ -460,12 +482,14 @@ class ContentUriUploadResolver(
         sourceType: String,
         plan: UploadPlan,
         startNanos: Long,
+        opId: String?,
     ) {
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.STORAGE,
             event = "transfer.resolve.complete",
+            opId = opId,
             durationMs = elapsedMs,
             fields = mapOf(
                 "sourceType" to sourceType,

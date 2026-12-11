@@ -1,0 +1,142 @@
+package com.doraemon.windsend.platform
+
+import android.content.res.Resources
+import com.doraemon.windsend.R
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.discovery.DiscoveryException
+import com.doraemon.windsend.transfer.TransferFailureKind
+import com.doraemon.windsend.transfer.TransferOutcome
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
+
+/**
+ * Single source of truth for classifying failures into [DiagnosticErrorKind] and formatting
+ * actionable, localized user-facing error messages across Home, Share, Notifications, Text
+ * Composer, and Device Settings without leaking raw English exception strings into localized UIs.
+ */
+object UserErrorMessageMapper {
+    private const val GENERIC_SERVER_REJECTED_PREFIX = "Server rejected request with code "
+    private const val BYTES_PER_MIB = 1024 * 1024
+
+    fun classifyErrorKind(err: Throwable): DiagnosticErrorKind {
+        return when (err) {
+            is CancellationException -> DiagnosticErrorKind.CANCELLED
+            is ProtocolException -> err.errorKind
+            is DiscoveryException -> err.errorKind
+            is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
+            is SocketTimeoutException -> DiagnosticErrorKind.TIMEOUT
+            is SSLException -> DiagnosticErrorKind.TLS_HANDSHAKE
+            is ClipboardImageTooLargeException -> DiagnosticErrorKind.IO_SOURCE
+            is IOException -> DiagnosticErrorKind.IO_SOURCE
+            else -> DiagnosticErrorKind.UNKNOWN
+        }
+    }
+
+    fun formatTransferFailure(
+        resources: Resources,
+        outcome: TransferOutcome.Failed,
+    ): String {
+        return when (outcome.failureKind) {
+            TransferFailureKind.DEVICE_NOT_FOUND -> resources.getString(R.string.err_device_not_found)
+            TransferFailureKind.DEVICE_BUSY_LOCAL -> resources.getString(
+                R.string.err_device_transfer_busy,
+                outcome.deviceName,
+            )
+
+            TransferFailureKind.NO_FILES_TO_UPLOAD -> resources.getString(R.string.err_no_files_to_upload)
+            TransferFailureKind.NO_FILES_TO_DOWNLOAD -> resources.getString(R.string.err_no_files_to_download)
+            TransferFailureKind.SERVER_REJECTED -> formatServerRejected(
+                resources = resources,
+                statusCode = outcome.serverStatusCode,
+                rawMessage = outcome.detailMessage,
+            )
+
+            TransferFailureKind.PROTOCOL_OR_IO -> formatErrorKind(
+                resources = resources,
+                errorKind = outcome.errorKind,
+            )
+        }
+    }
+
+    fun formatThrowable(resources: Resources, err: Throwable): String {
+        return when (err) {
+            is ClipboardImageTooLargeException -> {
+                val maxMiB = (err.maxBytes / BYTES_PER_MIB).coerceAtLeast(1)
+                resources.getString(R.string.err_clipboard_image_too_large, maxMiB)
+            }
+
+            is DiscoveryException.NoLocalNetwork -> resources.getString(R.string.pairing_err_no_network)
+            is DiscoveryException.NoPairableDevice -> if (err.sawPairingRejectedPeer) {
+                resources.getString(R.string.pairing_err_found_but_disabled)
+            } else {
+                resources.getString(R.string.pairing_err_no_device)
+            }
+
+            is DiscoveryException.PairingRejected -> resources.getString(R.string.pairing_err_rejected)
+            is DiscoveryException.ConnectionFailed -> resources.getString(
+                R.string.pairing_err_connection,
+                err.endpoint.authority,
+            )
+
+            is DiscoveryException.ProtocolFailed -> resources.getString(
+                R.string.pairing_err_protocol,
+                err.endpoint.authority,
+            )
+
+            is ProtocolException.RequestRejected -> {
+                if (err.errorKind == DiagnosticErrorKind.AUTH_UNAUTHORIZED) {
+                    formatErrorKind(resources, DiagnosticErrorKind.AUTH_UNAUTHORIZED)
+                } else {
+                    formatServerRejected(
+                        resources = resources,
+                        statusCode = err.statusCode,
+                        rawMessage = err.message,
+                    )
+                }
+            }
+
+            else -> formatErrorKind(resources, classifyErrorKind(err))
+        }
+    }
+
+    fun formatErrorKind(resources: Resources, errorKind: DiagnosticErrorKind): String {
+        val stringRes = when (errorKind) {
+            DiagnosticErrorKind.NETWORK_UNREACHABLE -> R.string.err_network_unreachable
+            DiagnosticErrorKind.TIMEOUT -> R.string.err_timeout
+            DiagnosticErrorKind.TLS_HANDSHAKE -> R.string.err_tls_handshake
+            DiagnosticErrorKind.AUTH_UNAUTHORIZED -> R.string.err_auth_unauthorized
+            DiagnosticErrorKind.PAIRING_REJECTED -> R.string.err_pairing_rejected
+            DiagnosticErrorKind.RELAY_DEVICE_BUSY -> R.string.err_relay_device_busy
+            DiagnosticErrorKind.RELAY_DEVICE_OFFLINE -> R.string.err_relay_device_offline
+            DiagnosticErrorKind.RELAY_AUTH_FAILED -> R.string.err_relay_auth_failed
+            DiagnosticErrorKind.RELAY_SALT_MISMATCH -> R.string.err_relay_salt_mismatch
+            DiagnosticErrorKind.PROTOCOL_FRAMING -> R.string.err_protocol_framing
+            DiagnosticErrorKind.CRYPTO_FAILURE -> R.string.err_crypto_failure
+            DiagnosticErrorKind.STORAGE_PERMISSION -> R.string.err_storage_permission
+            DiagnosticErrorKind.IO_SOURCE -> R.string.err_io_source
+            DiagnosticErrorKind.CANCELLED -> R.string.err_cancelled
+            DiagnosticErrorKind.UNCAUGHT_CRASH,
+            DiagnosticErrorKind.UNKNOWN,
+            -> R.string.err_unknown
+        }
+        return resources.getString(stringRes)
+    }
+
+    private fun formatServerRejected(
+        resources: Resources,
+        statusCode: Int?,
+        rawMessage: String?,
+    ): String {
+        val cleaned = rawMessage?.trim()?.takeIf {
+            it.isNotEmpty() && !it.startsWith(GENERIC_SERVER_REJECTED_PREFIX)
+        }
+        return when {
+            cleaned != null -> resources.getString(R.string.err_server_rejected_with_reason, cleaned)
+            statusCode != null -> resources.getString(R.string.err_server_rejected_code, statusCode)
+            else -> resources.getString(R.string.err_unknown)
+        }
+    }
+}

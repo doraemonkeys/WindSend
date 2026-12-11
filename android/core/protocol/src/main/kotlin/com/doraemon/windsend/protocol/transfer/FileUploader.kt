@@ -3,9 +3,11 @@ package com.doraemon.windsend.protocol.transfer
 import com.doraemon.windsend.diagnostics.DiagnosticClock
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.io.PositionedByteSource
@@ -70,6 +72,7 @@ class FileUploader(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.TRANSFER,
             event = "transfer.upload.start",
+            opId = currentDiagnosticOpId(),
             deviceId = deviceId,
             fields = mapOf(
                 "protocolOpId" to opId.toString(),
@@ -115,187 +118,189 @@ class FileUploader(
             }
         }
 
-        return try {
-            val opInfo = plan.toOperationInfo()
-            val probeMode = sendOperationInfoWithPool(
-                pool = pool,
-                preference = connectionPreference,
-                opId = opId,
-                opInfo = opInfo,
-                readTimeoutMs = timeouts.readMs,
-            )
-            onOperationAccepted()
-            trace.milestone(
-                event = "transfer.upload.info_accepted",
-                level = DiagnosticLevel.DEBUG,
-                fields = mapOf("connectionMode" to probeMode.wireTag),
-            )
+        return withContext(DiagnosticOperationContext(trace.opId)) {
+            try {
+                val opInfo = plan.toOperationInfo()
+                val probeMode = sendOperationInfoWithPool(
+                    pool = pool,
+                    preference = connectionPreference,
+                    opId = opId,
+                    opInfo = opInfo,
+                    readTimeoutMs = timeouts.readMs,
+                )
+                onOperationAccepted()
+                trace.milestone(
+                    event = "transfer.upload.info_accepted",
+                    level = DiagnosticLevel.DEBUG,
+                    fields = mapOf("connectionMode" to probeMode.wireTag),
+                )
 
-            if (plan.files.isEmpty()) {
-                emitProgress(currentFileName = plan.emptyDirs.firstOrNull().orEmpty(), force = true)
-            } else {
-                val workerPermits = Semaphore(effectiveConcurrency)
-                val usedFileIds = HashSet<Long>(plan.files.size * 2)
-                emitProgress(currentFileName = plan.files.first().displayName, force = true)
+                if (plan.files.isEmpty()) {
+                    emitProgress(currentFileName = plan.emptyDirs.firstOrNull().orEmpty(), force = true)
+                } else {
+                    val workerPermits = Semaphore(effectiveConcurrency)
+                    val usedFileIds = HashSet<Long>(plan.files.size * 2)
+                    emitProgress(currentFileName = plan.files.first().displayName, force = true)
 
-                coroutineScope {
-                    for (entry in plan.files) {
-                        ensureActive()
-                        val fileId = nextUniqueId(usedFileIds)
-                        val maySplit = effectiveConcurrency > 1 &&
-                            entry.readMode != UploadReadMode.SEQUENTIAL_STREAM &&
-                            entry.sizeBytes >= minPartBytes * 2L
+                    coroutineScope {
+                        for (entry in plan.files) {
+                            ensureActive()
+                            val fileId = nextUniqueId(usedFileIds)
+                            val maySplit = effectiveConcurrency > 1 &&
+                                entry.readMode != UploadReadMode.SEQUENTIAL_STREAM &&
+                                entry.sizeBytes >= minPartBytes * 2L
 
-                        if (!maySplit) {
-                            workerPermits.acquire()
-                            launch {
-                                try {
-                                    uploadSingleChunkFile(
-                                        entry = entry,
-                                        opId = opId,
-                                        fileId = fileId,
-                                        pool = pool,
-                                        preference = connectionPreference,
-                                        bufferPool = bufferPool,
-                                        readTimeoutMs = timeouts.transferReadMs,
-                                        openSources = openSources,
-                                        activeUploads = activeUploads,
-                                        onBytesDelta = { delta ->
-                                            transferredBytes.addAndGet(delta.toLong())
-                                            emitProgress(entry.displayName)
-                                        },
-                                    )
-                                    completedFiles.incrementAndGet()
-                                    emitProgress(entry.displayName, force = true)
-                                } finally {
-                                    workerPermits.release()
-                                }
-                            }
-                        } else {
-                            val source = openAndValidateSource(entry)
-                            openSources.add(source)
-                            val chunks = ChunkPlanner.plan(
-                                fileSize = entry.sizeBytes,
-                                supportsRandomAccess = source.supportsRandomAccess,
-                                maxConcurrency = effectiveConcurrency,
-                                minPartBytes = minPartBytes,
-                            )
-                            val remainingChunks = AtomicInteger(chunks.size)
-                            val sourceClosed = AtomicBoolean(false)
-
-                            fun closeSharedSourceOnce() {
-                                if (sourceClosed.compareAndSet(false, true)) {
-                                    openSources.remove(source)
-                                    runCatching { source.close() }
-                                }
-                            }
-
-                            try {
-                                for (chunk in chunks) {
-                                    workerPermits.acquire()
-                                    launch {
-                                        try {
-                                            uploadRangeWithPool(
-                                                entry = entry,
-                                                opId = opId,
-                                                fileId = fileId,
-                                                chunk = chunk,
-                                                source = source,
-                                                pool = pool,
-                                                preference = connectionPreference,
-                                                bufferPool = bufferPool,
-                                                readTimeoutMs = timeouts.transferReadMs,
-                                                activeUploads = activeUploads,
-                                                onBytesDelta = { delta ->
-                                                    transferredBytes.addAndGet(delta.toLong())
-                                                    emitProgress(entry.displayName)
-                                                },
-                                            )
-                                            if (remainingChunks.decrementAndGet() == 0) {
-                                                closeSharedSourceOnce()
-                                                completedFiles.incrementAndGet()
-                                                emitProgress(entry.displayName, force = true)
-                                            }
-                                        } finally {
-                                            workerPermits.release()
-                                        }
+                            if (!maySplit) {
+                                workerPermits.acquire()
+                                launch {
+                                    try {
+                                        uploadSingleChunkFile(
+                                            entry = entry,
+                                            opId = opId,
+                                            fileId = fileId,
+                                            pool = pool,
+                                            preference = connectionPreference,
+                                            bufferPool = bufferPool,
+                                            readTimeoutMs = timeouts.transferReadMs,
+                                            openSources = openSources,
+                                            activeUploads = activeUploads,
+                                            onBytesDelta = { delta ->
+                                                transferredBytes.addAndGet(delta.toLong())
+                                                emitProgress(entry.displayName)
+                                            },
+                                        )
+                                        completedFiles.incrementAndGet()
+                                        emitProgress(entry.displayName, force = true)
+                                    } finally {
+                                        workerPermits.release()
                                     }
                                 }
-                            } catch (err: Throwable) {
-                                closeSharedSourceOnce()
-                                throw err
+                            } else {
+                                val source = openAndValidateSource(entry)
+                                openSources.add(source)
+                                val chunks = ChunkPlanner.plan(
+                                    fileSize = entry.sizeBytes,
+                                    supportsRandomAccess = source.supportsRandomAccess,
+                                    maxConcurrency = effectiveConcurrency,
+                                    minPartBytes = minPartBytes,
+                                )
+                                val remainingChunks = AtomicInteger(chunks.size)
+                                val sourceClosed = AtomicBoolean(false)
+
+                                fun closeSharedSourceOnce() {
+                                    if (sourceClosed.compareAndSet(false, true)) {
+                                        openSources.remove(source)
+                                        runCatching { source.close() }
+                                    }
+                                }
+
+                                try {
+                                    for (chunk in chunks) {
+                                        workerPermits.acquire()
+                                        launch {
+                                            try {
+                                                uploadRangeWithPool(
+                                                    entry = entry,
+                                                    opId = opId,
+                                                    fileId = fileId,
+                                                    chunk = chunk,
+                                                    source = source,
+                                                    pool = pool,
+                                                    preference = connectionPreference,
+                                                    bufferPool = bufferPool,
+                                                    readTimeoutMs = timeouts.transferReadMs,
+                                                    activeUploads = activeUploads,
+                                                    onBytesDelta = { delta ->
+                                                        transferredBytes.addAndGet(delta.toLong())
+                                                        emitProgress(entry.displayName)
+                                                    },
+                                                )
+                                                if (remainingChunks.decrementAndGet() == 0) {
+                                                    closeSharedSourceOnce()
+                                                    completedFiles.incrementAndGet()
+                                                    emitProgress(entry.displayName, force = true)
+                                                }
+                                            } finally {
+                                                workerPermits.release()
+                                            }
+                                        }
+                                    }
+                                } catch (err: Throwable) {
+                                    closeSharedSourceOnce()
+                                    throw err
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            val poolStats = pool.stats()
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
-                (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
-            )
-            val avgBytesPerSec = computeAverageBytesPerSecond(plan.totalBytes, elapsedMs)
-            val result = UploadResult(
-                opId = opId,
-                fileCount = plan.totalFiles,
-                emptyDirCount = plan.emptyDirs.size,
-                totalBytes = plan.totalBytes,
-                elapsedMs = elapsedMs,
-                averageBytesPerSecond = avgBytesPerSec,
-                peakConnections = poolStats.peakConnections,
-                reusedSessions = poolStats.reusedCount,
-                connectionMode = poolStats.mode ?: probeMode,
-                allZeroCopy = plan.spoolFallbackFileCount == 0,
-            )
+                val poolStats = pool.stats()
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
+                    (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
+                )
+                val avgBytesPerSec = computeAverageBytesPerSecond(plan.totalBytes, elapsedMs)
+                val result = UploadResult(
+                    opId = opId,
+                    fileCount = plan.totalFiles,
+                    emptyDirCount = plan.emptyDirs.size,
+                    totalBytes = plan.totalBytes,
+                    elapsedMs = elapsedMs,
+                    averageBytesPerSecond = avgBytesPerSec,
+                    peakConnections = poolStats.peakConnections,
+                    reusedSessions = poolStats.reusedCount,
+                    connectionMode = poolStats.mode ?: probeMode,
+                    allZeroCopy = plan.spoolFallbackFileCount == 0,
+                )
 
-            trace.complete(
-                event = "transfer.upload.complete",
-                fields = mapOf(
-                    "protocolOpId" to opId.toString(),
-                    "fileCount" to result.fileCount.toString(),
-                    "emptyDirCount" to result.emptyDirCount.toString(),
-                    "totalBytes" to result.totalBytes.toString(),
-                    "zeroCopy" to result.allZeroCopy.toString(),
-                    "peakConnections" to result.peakConnections.toString(),
-                    "reusedSessions" to result.reusedSessions.toString(),
-                    "connectionMode" to result.connectionMode.wireTag,
-                    "throughputMbps" to formatMbps(avgBytesPerSec),
-                ),
-            )
-            result
-        } catch (err: CancellationException) {
-            trace.fail(
-                errorKind = DiagnosticErrorKind.CANCELLED,
-                event = "transfer.upload.cancelled",
-                fields = mapOf(
-                    "protocolOpId" to opId.toString(),
-                    "transferredBytes" to transferredBytes.get().toString(),
-                    "totalBytes" to plan.totalBytes.toString(),
-                ),
-            )
-            throw err
-        } catch (err: Throwable) {
-            val errorKind = (err as? ProtocolException)?.errorKind ?: DiagnosticErrorKind.UNKNOWN
-            trace.fail(
-                errorKind = errorKind,
-                event = "transfer.upload.failed",
-                throwable = err,
-                fields = mapOf(
-                    "protocolOpId" to opId.toString(),
-                    "transferredBytes" to transferredBytes.get().toString(),
-                    "totalBytes" to plan.totalBytes.toString(),
-                ),
-            )
-            throw err
-        } finally {
-            withContext(NonCancellable) {
-                val leakedSources = synchronized(openSources) {
-                    openSources.toList().also { openSources.clear() }
+                trace.complete(
+                    event = "transfer.upload.complete",
+                    fields = mapOf(
+                        "protocolOpId" to opId.toString(),
+                        "fileCount" to result.fileCount.toString(),
+                        "emptyDirCount" to result.emptyDirCount.toString(),
+                        "totalBytes" to result.totalBytes.toString(),
+                        "zeroCopy" to result.allZeroCopy.toString(),
+                        "peakConnections" to result.peakConnections.toString(),
+                        "reusedSessions" to result.reusedSessions.toString(),
+                        "connectionMode" to result.connectionMode.wireTag,
+                        "throughputMbps" to formatMbps(avgBytesPerSec),
+                    ),
+                )
+                result
+            } catch (err: CancellationException) {
+                trace.fail(
+                    errorKind = DiagnosticErrorKind.CANCELLED,
+                    event = "transfer.upload.cancelled",
+                    fields = mapOf(
+                        "protocolOpId" to opId.toString(),
+                        "transferredBytes" to transferredBytes.get().toString(),
+                        "totalBytes" to plan.totalBytes.toString(),
+                    ),
+                )
+                throw err
+            } catch (err: Throwable) {
+                val errorKind = (err as? ProtocolException)?.errorKind ?: DiagnosticErrorKind.UNKNOWN
+                trace.fail(
+                    errorKind = errorKind,
+                    event = "transfer.upload.failed",
+                    throwable = err,
+                    fields = mapOf(
+                        "protocolOpId" to opId.toString(),
+                        "transferredBytes" to transferredBytes.get().toString(),
+                        "totalBytes" to plan.totalBytes.toString(),
+                    ),
+                )
+                throw err
+            } finally {
+                withContext(NonCancellable) {
+                    val leakedSources = synchronized(openSources) {
+                        openSources.toList().also { openSources.clear() }
+                    }
+                    for (source in leakedSources) {
+                        runCatching { source.close() }
+                    }
+                    pool.close()
                 }
-                for (source in leakedSources) {
-                    runCatching { source.close() }
-                }
-                pool.close()
             }
         }
     }
@@ -413,7 +418,7 @@ class FileUploader(
                 err,
             )
         } catch (err: SecurityException) {
-            throw ProtocolException.IoSource(
+            throw ProtocolException.StoragePermission(
                 "Read permission denied for '${entry.displayName}'",
                 err,
             )

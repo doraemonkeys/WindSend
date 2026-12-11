@@ -1,0 +1,131 @@
+package com.doraemon.windsend.transfer
+
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.platform.ClipboardImageTooLargeException
+import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.RouteResponseHead
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.discovery.DiscoveryException
+import kotlinx.coroutines.CancellationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
+
+class TransferCompletionRouterAndErrorClassificationTest {
+    @Test
+    fun routesForegroundCompletionsWithoutNotificationAndBackgroundWithoutForegroundQueue() {
+        var isMainResumed = true
+        val postedBackground = mutableListOf<TransferOutcome>()
+        val router = TransferCompletionRouter(
+            isMainActivityResumed = { isMainResumed },
+            postBackgroundNotification = { outcome ->
+                postedBackground.add(outcome)
+                true
+            },
+            maxPendingEvents = 3,
+        )
+
+        val fg1 = sampleFailureEvent("t-1")
+        val fg2 = sampleFailureEvent("t-2")
+        router.route(fg1)
+        router.route(fg2)
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+        assertTrue("Resumed MainActivity must not fire duplicate notifications", postedBackground.isEmpty())
+
+        // Background transfer posts notification ONLY and never leaks into foreground pending queue.
+        isMainResumed = false
+        val bg = sampleFailureEvent("t-bg")
+        router.route(bg)
+        assertEquals(1, postedBackground.size)
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+
+        // Acknowledge consumes only the matching event.
+        router.acknowledge("t-1")
+        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+
+        // Bounded queue drops oldest entries cleanly when exceeding capacity.
+        isMainResumed = true
+        router.route(sampleFailureEvent("t-3"))
+        router.route(sampleFailureEvent("t-4"))
+        router.route(sampleFailureEvent("t-5"))
+        assertEquals(listOf("t-3", "t-4", "t-5"), router.pendingForegroundEvents.value.map { it.transferId })
+    }
+
+    @Test
+    fun classifiesProtocolStorageAndPlatformThrowablesIntoDiagnosticErrorKinds() {
+        assertEquals(
+            DiagnosticErrorKind.STORAGE_PERMISSION,
+            UserErrorMessageMapper.classifyErrorKind(ProtocolException.StoragePermission("SAF revoked")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.STORAGE_PERMISSION,
+            UserErrorMessageMapper.classifyErrorKind(SecurityException("denied")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.RELAY_AUTH_FAILED,
+            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayAuthFailed("bad key")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.RELAY_DEVICE_OFFLINE,
+            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayDeviceOffline("offline")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.RELAY_DEVICE_BUSY,
+            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayDeviceBusy("busy")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.AUTH_UNAUTHORIZED,
+            UserErrorMessageMapper.classifyErrorKind(
+                ProtocolException.RequestRejected(RouteResponseHead.HTTP_UNAUTHORIZED, "401"),
+            ),
+        )
+        assertEquals(
+            DiagnosticErrorKind.TIMEOUT,
+            UserErrorMessageMapper.classifyErrorKind(SocketTimeoutException("read timed out")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.TLS_HANDSHAKE,
+            UserErrorMessageMapper.classifyErrorKind(SSLHandshakeException("cert mismatch")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.IO_SOURCE,
+            UserErrorMessageMapper.classifyErrorKind(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
+        )
+        assertEquals(
+            DiagnosticErrorKind.IO_SOURCE,
+            UserErrorMessageMapper.classifyErrorKind(IOException("disk full")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.PAIRING_REJECTED,
+            UserErrorMessageMapper.classifyErrorKind(
+                DiscoveryException.PairingRejected(DeviceEndpoint("192.168.1.2", 6779), 401, "disabled"),
+            ),
+        )
+        assertEquals(
+            DiagnosticErrorKind.CANCELLED,
+            UserErrorMessageMapper.classifyErrorKind(CancellationException("cancelled")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.UNKNOWN,
+            UserErrorMessageMapper.classifyErrorKind(IllegalStateException("boom")),
+        )
+    }
+
+    private fun sampleFailureEvent(transferId: String): TransferCompletionEvent {
+        return TransferCompletionEvent(
+            transferId = transferId,
+            outcome = TransferOutcome.Failed(
+                deviceId = "dev-1",
+                deviceName = "Desktop",
+                direction = TransferDirection.UPLOAD,
+                failureKind = TransferFailureKind.PROTOCOL_OR_IO,
+                errorKind = DiagnosticErrorKind.TIMEOUT,
+                diagnosticOpId = "op-$transferId",
+            ),
+        )
+    }
+}

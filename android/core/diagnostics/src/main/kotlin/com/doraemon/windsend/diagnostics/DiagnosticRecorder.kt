@@ -69,20 +69,23 @@ class DiagnosticRecorder(
         fileSink?.enqueue(sanitized)
     }
 
+    fun nextOperationId(): String = idGenerator.nextOperationId()
+
     fun startOperation(
         stage: DiagnosticStage,
         event: String = "op.start",
+        opId: String? = null,
         sessionId: String? = null,
         deviceId: String? = null,
         fields: Map<String, String> = emptyMap(),
     ): OperationTrace {
-        val opId = idGenerator.nextOperationId()
+        val resolvedOpId = opId?.takeIf { it.isNotBlank() } ?: idGenerator.nextOperationId()
         val startNanos = clock.monotonicNanos()
         record(
             level = DiagnosticLevel.INFO,
             stage = stage,
             event = event,
-            opId = opId,
+            opId = resolvedOpId,
             sessionId = sessionId,
             deviceId = deviceId,
             fields = fields,
@@ -91,7 +94,7 @@ class DiagnosticRecorder(
             recorder = this,
             clock = clock,
             stage = stage,
-            opId = opId,
+            opId = resolvedOpId,
             sessionId = sessionId,
             deviceId = deviceId,
             startNanos = startNanos,
@@ -224,6 +227,24 @@ class DiagnosticRecorder(
                     event.fields.any { (k, v) ->
                         k.lowercase().contains(trimmedQuery) || v.lowercase().contains(trimmedQuery)
                     }
+            }
+        }
+
+        fun formatEventForClipboard(event: DiagnosticEvent): String {
+            return buildString {
+                append("${java.time.Instant.ofEpochMilli(event.tsEpochMs)} ")
+                append("[${event.level.name}/${event.stage.name}] ${event.event}")
+                event.opId?.let { append(" op=$it") }
+                event.sessionId?.let { append(" session=$it") }
+                event.deviceId?.let { append(" device=$it") }
+                event.durationMs?.let { append(" durationMs=$it") }
+                event.errorKind?.let { append(" errorKind=${it.name}") }
+                if (event.fields.isNotEmpty()) {
+                    for ((k, v) in event.fields) {
+                        append('\n')
+                        append("  $k=$v")
+                    }
+                }
             }
         }
     }

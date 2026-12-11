@@ -1,11 +1,15 @@
 package com.doraemon.windsend.protocol.device
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 
 /**
  * Unified high-frequency action execution engine mirroring WindSend's single-retry LAN rediscovery
@@ -41,6 +45,7 @@ class DeviceActionExecutor(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.CONNECTION,
             event = "device_action.$actionName.start",
+            opId = currentDiagnosticOpId(),
             deviceId = profile.id,
             fields = mapOf(
                 "autoSelect" to profile.autoSelect.toString(),
@@ -49,74 +54,78 @@ class DeviceActionExecutor(
             ),
         )
 
-        var attempt = 0
-        while (true) {
-            try {
-                val result = block(profile)
-                trace.complete(
-                    event = "device_action.$actionName.complete",
-                    fields = mapOf(
-                        "attempts" to (attempt + 1).toString(),
-                        "endpoint" to profile.displayAuthority,
-                    ),
-                )
-                return result
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: ProtocolException) {
-                val canRediscover = attempt == 0 &&
-                    profile.autoSelect &&
-                    !profile.isRelayOnly &&
-                    networkEnvironment.snapshot().hasLanTransport &&
-                    shouldRediscover(err)
-
-                if (!canRediscover) {
-                    trace.fail(
-                        errorKind = err.errorKind,
-                        event = "device_action.$actionName.failed",
-                        throwable = err,
+        return withContext(DiagnosticOperationContext(trace.opId)) {
+            var attempt = 0
+            while (true) {
+                try {
+                    val result = block(profile)
+                    trace.complete(
+                        event = "device_action.$actionName.complete",
                         fields = mapOf(
                             "attempts" to (attempt + 1).toString(),
-                            "rediscovered" to (attempt > 0).toString(),
+                            "endpoint" to profile.displayAuthority,
                         ),
                     )
+                    return@withContext result
+                } catch (err: CancellationException) {
                     throw err
-                }
+                } catch (err: ProtocolException) {
+                    val canRediscover = attempt == 0 &&
+                        profile.autoSelect &&
+                        !profile.isRelayOnly &&
+                        networkEnvironment.snapshot().hasLanTransport &&
+                        shouldRediscover(err)
 
-                trace.milestone(
-                    event = "device_action.$actionName.rediscover.start",
-                    fields = mapOf("triggerError" to err.errorKind.name),
-                )
-                val newIp = runtimeState.runSingleFlightRediscovery {
-                    discoveryService.findServer(
-                        profile = profile,
-                        localDeviceName = localDeviceName,
+                    if (!canRediscover) {
+                        trace.fail(
+                            errorKind = err.errorKind,
+                            event = "device_action.$actionName.failed",
+                            throwable = err,
+                            fields = mapOf(
+                                "attempts" to (attempt + 1).toString(),
+                                "rediscovered" to (attempt > 0).toString(),
+                            ),
+                        )
+                        throw err
+                    }
+
+                    trace.milestone(
+                        event = "device_action.$actionName.rediscover.start",
+                        fields = mapOf("triggerError" to err.errorKind.name),
                     )
-                }
-                if (newIp.isNullOrBlank()) {
+                    val newIp = runtimeState.runSingleFlightRediscovery {
+                        discoveryService.findServer(
+                            profile = profile,
+                            localDeviceName = localDeviceName,
+                        )
+                    }
+                    if (newIp.isNullOrBlank()) {
+                        trace.fail(
+                            errorKind = err.errorKind,
+                            event = "device_action.$actionName.rediscover.miss",
+                            throwable = err,
+                        )
+                        throw err
+                    }
+
+                    profile = onIpDiscovered(profile, newIp)
+                    runtimeState.resetDirectStatus()
+                    trace.milestone(
+                        event = "device_action.$actionName.rediscover.hit",
+                        fields = mapOf("newEndpoint" to profile.displayAuthority),
+                    )
+                    attempt++
+                } catch (err: Throwable) {
                     trace.fail(
-                        errorKind = err.errorKind,
-                        event = "device_action.$actionName.rediscover.miss",
+                        errorKind = DiagnosticErrorKind.UNKNOWN,
+                        event = "device_action.$actionName.failed",
                         throwable = err,
                     )
                     throw err
                 }
-
-                profile = onIpDiscovered(profile, newIp)
-                runtimeState.resetDirectStatus()
-                trace.milestone(
-                    event = "device_action.$actionName.rediscover.hit",
-                    fields = mapOf("newEndpoint" to profile.displayAuthority),
-                )
-                attempt++
-            } catch (err: Throwable) {
-                trace.fail(
-                    errorKind = DiagnosticErrorKind.UNKNOWN,
-                    event = "device_action.$actionName.failed",
-                    throwable = err,
-                )
-                throw err
             }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
         }
     }
 
@@ -133,22 +142,26 @@ class DeviceActionExecutor(
             return null
         }
         val runtimeState = runtimeRegistry.stateFor(profile.id)
-        val discovered = runCatching {
-            runtimeState.runSingleFlightRediscovery {
-                discoveryService.findServer(profile = profile, localDeviceName = localDeviceName)
+        val opId = currentDiagnosticOpId() ?: diagnostics.nextOperationId()
+        return withContext(DiagnosticOperationContext(opId)) {
+            val discovered = runCatching {
+                runtimeState.runSingleFlightRediscovery {
+                    discoveryService.findServer(profile = profile, localDeviceName = localDeviceName)
+                }
+            }.getOrNull()
+            if (!discovered.isNullOrBlank()) {
+                onIpDiscovered(profile, discovered)
+                runtimeState.resetDirectStatus()
+                diagnostics.record(
+                    level = DiagnosticLevel.INFO,
+                    stage = DiagnosticStage.DISCOVERY,
+                    event = "device_action.background_rediscover.hit",
+                    opId = opId,
+                    deviceId = profile.id,
+                    fields = mapOf("newIp" to discovered),
+                )
             }
-        }.getOrNull()
-        if (!discovered.isNullOrBlank()) {
-            onIpDiscovered(profile, discovered)
-            runtimeState.resetDirectStatus()
-            diagnostics.record(
-                level = com.doraemon.windsend.diagnostics.DiagnosticLevel.INFO,
-                stage = DiagnosticStage.DISCOVERY,
-                event = "device_action.background_rediscover.hit",
-                deviceId = profile.id,
-                fields = mapOf("newIp" to discovered),
-            )
+            discovered
         }
-        return discovered
     }
 }

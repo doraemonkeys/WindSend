@@ -44,6 +44,9 @@ sealed class ProtocolException(
     class Crypto(message: String, cause: Throwable? = null) :
         ProtocolException(DiagnosticErrorKind.CRYPTO_FAILURE, message, cause)
 
+    class StoragePermission(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.STORAGE_PERMISSION, message, cause)
+
     class IoSource(message: String, cause: Throwable? = null) :
         ProtocolException(DiagnosticErrorKind.IO_SOURCE, message, cause)
 

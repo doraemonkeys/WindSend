@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.SystemDiagnosticClock
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
@@ -146,12 +147,15 @@ class TransportRouter(
         val network = networkEnvironment.snapshot()
         val runtimeState = runtimeRegistry.stateFor(profile.id)
 
+        val opId = currentDiagnosticOpId()
+
         // Cellular-only optimization: skip guaranteed-to-fail 2s direct TCP timeout to RFC 1918 LAN IPs.
         if (!network.hasLanTransport && LanAddressClassifier.isPrivateLanHost(profile.ip)) {
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.CONNECTION,
                 event = "router.cellular_skip_lan",
+                opId = opId,
                 deviceId = profile.id,
                 fields = mapOf("targetHost" to profile.ip),
             )
@@ -176,6 +180,7 @@ class TransportRouter(
                     level = DiagnosticLevel.DEBUG,
                     stage = DiagnosticStage.CONNECTION,
                     event = "router.relay_first_fallback_direct",
+                    opId = opId,
                     deviceId = profile.id,
                     errorKind = relayErr.errorKind,
                 )
@@ -203,6 +208,7 @@ class TransportRouter(
                 level = DiagnosticLevel.INFO,
                 stage = DiagnosticStage.CONNECTION,
                 event = "router.direct_fallback_relay",
+                opId = opId,
                 deviceId = profile.id,
                 fields = mapOf("directErrorKind" to directErr.errorKind.name),
             )
