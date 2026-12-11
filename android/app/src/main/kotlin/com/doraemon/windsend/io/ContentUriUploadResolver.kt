@@ -26,7 +26,9 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -37,10 +39,12 @@ import kotlin.coroutines.coroutineContext
 class ResolvedUploadBatch(
     val plan: UploadPlan,
     private val tempSpoolFiles: List<File> = emptyList(),
+    private val onReleaseTempFile: (File) -> Unit = {},
 ) : Closeable {
     override fun close() {
         for (file in tempSpoolFiles) {
             runCatching { file.delete() }
+            onReleaseTempFile(file)
         }
     }
 }
@@ -75,6 +79,25 @@ class ContentUriUploadResolver(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : UploadBatchResolver {
     private val contentResolver: ContentResolver = context.contentResolver
+    private val liveSpoolFiles: MutableSet<File> =
+        Collections.newSetFromMap(ConcurrentHashMap<File, Boolean>())
+
+    /**
+     * Removes orphaned `spool-*.tmp` files left behind by a previous killed/crashed process without
+     * touching any spool file currently owned by an active upload.
+     */
+    suspend fun cleanupOrphanedSpoolFiles(): Int = withContext(ioDispatcher) {
+        val removed = cleanupOrphanedSpoolFiles(spoolRootDir, liveSpoolFiles)
+        if (removed > 0) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STORAGE,
+                event = "transfer.spool.orphans_cleaned",
+                fields = mapOf("count" to removed.toString()),
+            )
+        }
+        removed
+    }
 
     override suspend fun resolveFiles(uris: List<Uri>): ResolvedUploadBatch = withContext(ioDispatcher) {
         val opId = currentDiagnosticOpId()
@@ -100,10 +123,10 @@ class ContentUriUploadResolver(
                 entries.add(entry)
             }
         } catch (err: SecurityException) {
-            tempFiles.forEach { runCatching { it.delete() } }
+            releaseTempFiles(tempFiles)
             throw ProtocolException.StoragePermission("Read permission denied while resolving upload files", err)
         } catch (err: Throwable) {
-            tempFiles.forEach { runCatching { it.delete() } }
+            releaseTempFiles(tempFiles)
             throw err
         }
 
@@ -114,7 +137,11 @@ class ContentUriUploadResolver(
             startNanos = startNanos,
             opId = opId,
         )
-        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+        ResolvedUploadBatch(
+            plan = plan,
+            tempSpoolFiles = tempFiles,
+            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+        )
     }
 
     override suspend fun resolveClipboardImage(
@@ -125,32 +152,38 @@ class ContentUriUploadResolver(
         val opId = currentDiagnosticOpId()
         val startNanos = System.nanoTime()
         val tempFiles = mutableListOf<File>()
-        val normalizedMime = mimeType.lowercase().substringBefore(';').trim()
+        val normalizedMime = AndroidClipboardBridge.normalizeMime(mimeType)
+        val effectiveMime = if (AndroidClipboardBridge.isServerSupportedImageMime(normalizedMime)) {
+            normalizedMime
+        } else {
+            sniffUriImageMime(uri)?.takeIf(AndroidClipboardBridge::isServerSupportedImageMime)
+                ?: normalizedMime
+        }
         val meta = queryFileMetadata(uri, fallbackIndex = 1)
-        val ext = AndroidClipboardBridge.extensionForImageMime(normalizedMime)
+        val ext = AndroidClipboardBridge.extensionForImageMime(effectiveMime)
         val ensuredName = ensureServerImageExtension(
             candidate = meta.displayName,
             fallbackExtension = ext,
         )
 
-        val entry = if (AndroidClipboardBridge.isServerSupportedImageMime(normalizedMime)) {
+        val entry = if (AndroidClipboardBridge.isServerSupportedImageMime(effectiveMime)) {
             try {
                 buildEntryForUri(
                     uri = uri,
                     relativePath = ensuredName,
                     displayName = ensuredName,
                     cursorSize = meta.sizeBytes,
-                    mimeType = normalizedMime,
+                    mimeType = effectiveMime,
                     isVirtualDocument = false,
                     probeSeekable = true,
                     tempFiles = tempFiles,
                     opId = opId,
                 )
             } catch (err: SecurityException) {
-                tempFiles.forEach { runCatching { it.delete() } }
+                releaseTempFiles(tempFiles)
                 throw ProtocolException.StoragePermission("Read permission denied for clipboard image", err)
             } catch (err: Throwable) {
-                tempFiles.forEach { runCatching { it.delete() } }
+                releaseTempFiles(tempFiles)
                 throw err
             }
         } else {
@@ -177,7 +210,11 @@ class ContentUriUploadResolver(
             startNanos = startNanos,
             opId = opId,
         )
-        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+        ResolvedUploadBatch(
+            plan = plan,
+            tempSpoolFiles = tempFiles,
+            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+        )
     }
 
     private fun ensureServerImageExtension(candidate: String, fallbackExtension: String): String {
@@ -274,10 +311,10 @@ class ContentUriUploadResolver(
                 }
             }
         } catch (err: SecurityException) {
-            tempFiles.forEach { runCatching { it.delete() } }
+            releaseTempFiles(tempFiles)
             throw ProtocolException.StoragePermission("Read permission denied while scanning folder", err)
         } catch (err: Throwable) {
-            tempFiles.forEach { runCatching { it.delete() } }
+            releaseTempFiles(tempFiles)
             throw err
         }
 
@@ -288,10 +325,14 @@ class ContentUriUploadResolver(
             startNanos = startNanos,
             opId = opId,
         )
-        ResolvedUploadBatch(plan = plan, tempSpoolFiles = tempFiles)
+        ResolvedUploadBatch(
+            plan = plan,
+            tempSpoolFiles = tempFiles,
+            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+        )
     }
 
-    private fun buildEntryForUri(
+    private suspend fun buildEntryForUri(
         uri: Uri,
         relativePath: String,
         displayName: String,
@@ -357,7 +398,7 @@ class ContentUriUploadResolver(
         )
     }
 
-    private fun spoolToTempFile(
+    private suspend fun spoolToTempFile(
         uri: Uri,
         mimeType: String?,
         isVirtualDocument: Boolean,
@@ -365,7 +406,8 @@ class ContentUriUploadResolver(
         if (!spoolRootDir.exists()) {
             spoolRootDir.mkdirs()
         }
-        val tempFile = File(spoolRootDir, "spool-${UUID.randomUUID()}.tmp")
+        val tempFile = File(spoolRootDir, "$SPOOL_FILE_PREFIX${UUID.randomUUID()}.tmp")
+        liveSpoolFiles.add(tempFile)
         var total = 0L
         try {
             val stream = if (isVirtualDocument) {
@@ -378,6 +420,7 @@ class ContentUriUploadResolver(
                 FileOutputStream(tempFile).use { output ->
                     val buf = ByteArray(SPOOL_BUFFER_BYTES)
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buf)
                         if (read < 0) break
                         if (read > 0) {
@@ -391,8 +434,31 @@ class ContentUriUploadResolver(
             return SpooledFile(file = tempFile, sizeBytes = total)
         } catch (err: Throwable) {
             runCatching { tempFile.delete() }
+            liveSpoolFiles.remove(tempFile)
             throw err
         }
+    }
+
+    private fun releaseTempFiles(files: List<File>) {
+        for (file in files) {
+            runCatching { file.delete() }
+            liveSpoolFiles.remove(file)
+        }
+    }
+
+    private fun sniffUriImageMime(uri: Uri): String? {
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val header = ByteArray(IMAGE_MAGIC_HEADER_BYTES)
+                var readTotal = 0
+                while (readTotal < header.size) {
+                    val n = stream.read(header, readTotal, header.size - readTotal)
+                    if (n < 0) break
+                    readTotal += n
+                }
+                AndroidClipboardBridge.sniffImageMimeType(header, readTotal)
+            }
+        }.getOrNull()
     }
 
     private fun openVirtualInputStream(uri: Uri, fallbackMimeType: String?): java.io.InputStream? {
@@ -508,6 +574,24 @@ class ContentUriUploadResolver(
 
     companion object {
         private const val SPOOL_BUFFER_BYTES: Int = 64 * 1024
+        private const val SPOOL_FILE_PREFIX: String = "spool-"
+        private const val IMAGE_MAGIC_HEADER_BYTES: Int = 16
+
+        internal fun cleanupOrphanedSpoolFiles(
+            spoolRootDir: File,
+            liveSpoolFiles: Set<File>,
+        ): Int {
+            val candidates = spoolRootDir.listFiles() ?: return 0
+            var removed = 0
+            for (file in candidates) {
+                if (!file.isFile || !file.name.startsWith(SPOOL_FILE_PREFIX)) continue
+                if (file in liveSpoolFiles) continue
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+            return removed
+        }
 
         // Mirrors `windSend-rs/src/utils/util.rs::has_img_ext` so pushed <4 MiB clipboard images
         // trigger automatic desktop clipboard insertion on the server.

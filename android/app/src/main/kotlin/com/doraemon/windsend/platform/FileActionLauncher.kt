@@ -155,8 +155,9 @@ object FileActionLauncher {
     }
 
     fun mimeTypeForFileName(fileName: String): String {
-        val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
-        if (ext.isEmpty()) return DEFAULT_MIME_TYPE
+        val dotIdx = fileName.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == fileName.lastIndex) return DEFAULT_MIME_TYPE
+        val ext = fileName.substring(dotIdx + 1).lowercase()
         return when (ext) {
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
@@ -164,8 +165,11 @@ object FileActionLauncher {
             "gif" -> "image/gif"
             "bmp" -> "image/bmp"
             "svg" -> "image/svg+xml"
+            "ico" -> "image/x-icon"
+            "tif", "tiff" -> "image/tiff"
             "heic" -> "image/heic"
             "heif" -> "image/heif"
+            "avif" -> "image/avif"
             "pdf" -> "application/pdf"
             "txt", "log", "md" -> "text/plain"
             "json" -> "application/json"

@@ -122,7 +122,9 @@ object TransferPathSanitizer {
         val candidate = raw
             ?.trim()
             ?.replace(FORBIDDEN_CHARS, "_")
-            ?.trim('.')
+            // Only strip trailing dots/spaces (illegal on Windows) so Unix dotfiles like
+            // `.gitignore` and `.env` keep their leading dot while `.` / `..` / `...` still fall back.
+            ?.trimEnd('.', ' ')
             ?.trim()
             .orEmpty()
         if (candidate.isEmpty() || candidate == "." || candidate == "..") {
@@ -154,13 +156,15 @@ object TransferPathSanitizer {
     }
 
     fun isImageFileName(name: String): Boolean {
-        val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
-        return ext in IMAGE_EXTENSIONS
+        val dotIdx = name.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == name.lastIndex) return false
+        return name.substring(dotIdx + 1).lowercase() in IMAGE_EXTENSIONS
     }
 
     fun isVideoFileName(name: String): Boolean {
-        val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
-        return ext in VIDEO_EXTENSIONS
+        val dotIdx = name.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == name.lastIndex) return false
+        return name.substring(dotIdx + 1).lowercase() in VIDEO_EXTENSIONS
     }
 
     const val DEFAULT_FILE_NAME: String = "untitled"

@@ -1,0 +1,114 @@
+package com.doraemon.windsend.transfer
+
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadResult
+import com.doraemon.windsend.protocol.transfer.UploadResult
+import kotlinx.coroutines.Deferred
+
+enum class TransferDirection {
+    UPLOAD,
+    DOWNLOAD,
+}
+
+enum class TransferPhase {
+    PREPARING,
+    TRANSFERRING,
+}
+
+data class ActiveTransferState(
+    val transferId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val direction: TransferDirection,
+    val phase: TransferPhase,
+    val startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
+    val transferredBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val completedFiles: Int = 0,
+    val totalFiles: Int = 0,
+    val currentFileName: String = "",
+    val bytesPerSecond: Long = 0L,
+    val connectionMode: ConnectionMode? = null,
+) {
+    val progressFraction: Float?
+        get() = when {
+            phase == TransferPhase.PREPARING -> null
+            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
+            else -> 1f
+        }
+}
+
+sealed interface CompletedTransfer {
+    data class Uploaded(val result: UploadResult) : CompletedTransfer
+
+    data class Downloaded(
+        val result: DownloadResult,
+        val copiedSingleImageToClipboard: Boolean = false,
+    ) : CompletedTransfer
+}
+
+enum class TransferFailureKind {
+    DEVICE_NOT_FOUND,
+    DEVICE_BUSY_LOCAL,
+    NO_FILES_TO_UPLOAD,
+    NO_FILES_TO_DOWNLOAD,
+    SERVER_REJECTED,
+    PROTOCOL_OR_IO,
+}
+
+sealed interface TransferOutcome {
+    val deviceId: String
+    val deviceName: String
+    val direction: TransferDirection
+
+    data class Success(
+        override val deviceId: String,
+        override val deviceName: String,
+        override val direction: TransferDirection,
+        val completed: CompletedTransfer,
+        val diagnosticOpId: String? = null,
+    ) : TransferOutcome
+
+    data class Cancelled(
+        override val deviceId: String,
+        override val deviceName: String,
+        override val direction: TransferDirection,
+        val diagnosticOpId: String? = null,
+    ) : TransferOutcome
+
+    data class Failed(
+        override val deviceId: String,
+        override val deviceName: String,
+        override val direction: TransferDirection,
+        val failureKind: TransferFailureKind = TransferFailureKind.PROTOCOL_OR_IO,
+        val errorKind: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,
+        val diagnosticOpId: String? = null,
+        val detailMessage: String? = null,
+        val serverStatusCode: Int? = null,
+    ) : TransferOutcome
+}
+
+data class TransferCompletionEvent(
+    val transferId: String,
+    val outcome: TransferOutcome,
+)
+
+class TransferHandle(
+    val transferId: String,
+    private val cancelAction: () -> Unit,
+    private val outcomeDeferred: Deferred<TransferOutcome>,
+) {
+    fun cancel() = cancelAction()
+
+    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
+}
+
+fun interface TransferExecutionObserver {
+    fun onActiveTransfersChanged(activeTransfers: Map<String, ActiveTransferState>)
+
+    companion object {
+        val NoOp: TransferExecutionObserver = TransferExecutionObserver {}
+    }
+}

@@ -2,6 +2,9 @@ package com.doraemon.windsend.data
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,5 +109,38 @@ class DeviceRepositoryTest {
         repo.hydrate()
         assertTrue(repo.state.value is DeviceStoreState.Ready)
         assertTrue(repo.currentDevices().isEmpty())
+    }
+
+    @Test
+    fun completesAtomicDiskWriteEvenWhenCallerCoroutineCancelsImmediately() = runBlocking {
+        val storage = File(tempFolder.root, "non-cancellable-save.json")
+        val diagnostics = DiagnosticRecorder()
+        val repo = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
+        repo.hydrate()
+
+        val initial = DeviceProfile(
+            id = "dev-save",
+            name = "Desk",
+            ip = "192.168.1.50",
+            secretKeyHex = "ab".repeat(32),
+            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nSAVE\n-----END CERTIFICATE-----",
+        )
+        val entered = CompletableDeferred<Unit>()
+        val job = launch(Dispatchers.Default) {
+            repo.upsert(initial)
+            entered.complete(Unit)
+            repo.updateById("dev-save") { it.copy(enableRelay = true, uploadThreads = 8) }
+        }
+        entered.await()
+        // Immediately cancel the caller as soon as the second mutation begins.
+        job.cancel()
+        job.join()
+
+        val reloaded = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
+        reloaded.hydrate()
+        val persisted = reloaded.findById("dev-save")
+        assertTrue("Persisted device must exist on disk", persisted != null)
+        // If updateById ran past memory commit, disk state must match memory state (never truncated/diverged).
+        assertEquals(repo.findById("dev-save"), persisted)
     }
 }

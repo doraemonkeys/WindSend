@@ -61,6 +61,7 @@ internal class MockWindSendTlsServer(
     val endConnectionCount = AtomicInteger(0)
     val lastSetRelayServerRequest = AtomicReference<SetRelayServerRequest?>(null)
     val filePartDelayMs = AtomicLong(0L)
+    val pingDelayMs = AtomicLong(0L)
     val dropConnectionOnFilePart = AtomicBoolean(false)
     val dropConnectionOnDownload = AtomicBoolean(false)
     val truncateDownloadBytes = AtomicLong(0L)
@@ -146,6 +147,10 @@ internal class MockWindSendTlsServer(
 
                     when (head.action) {
                         RouteAction.PING -> {
+                            val delayMs = pingDelayMs.get()
+                            if (delayMs > 0L) {
+                                Thread.sleep(delayMs)
+                            }
                             val encryptedPong = cipher.encrypt(
                                 plaintext = "pong".toByteArray(StandardCharsets.UTF_8),
                                 aad = head.aad.toByteArray(StandardCharsets.UTF_8),

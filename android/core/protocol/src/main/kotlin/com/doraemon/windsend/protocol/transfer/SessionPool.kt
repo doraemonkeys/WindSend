@@ -1,5 +1,6 @@
 package com.doraemon.windsend.protocol.transfer
 
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.WindSendSession
 import kotlinx.coroutines.CancellationException
@@ -77,6 +78,7 @@ class SessionPool(
 
     private var closed: Boolean = false
     private var resolvedMode: ConnectionMode? = null
+    private var effectiveMaxRelayConnections: Int = maxRelayConnections
     private var probeDeferred: CompletableDeferred<ConnectionMode>? = null
     private var relayCreateDeferred: CompletableDeferred<Unit>? = null
 
@@ -110,7 +112,8 @@ class SessionPool(
                 }
 
                 is AcquireAction.LeadRelayCreate -> {
-                    return executeRelayOpen(action.deferred)
+                    val opened = executeRelayOpen(action.deferred)
+                    if (opened != null) return opened
                 }
 
                 is AcquireAction.WaitCapacity -> {
@@ -142,7 +145,7 @@ class SessionPool(
             }
         }
         if (shouldClose) {
-            closeSessionSafely(opened)
+            closeSessionSafely(opened, gracefulEnd = true)
         }
     }
 
@@ -152,7 +155,9 @@ class SessionPool(
                 liveConnections = (liveConnections - 1).coerceAtLeast(0)
                 wakeOneWaiterLocked()
             }
-            closeSessionSafely(opened)
+            // Broken/desynchronized sessions must close immediately without writing endConnection
+            // into a potentially corrupted or wedged relay stream.
+            closeSessionSafely(opened, gracefulEnd = false)
         }
     }
 
@@ -183,7 +188,7 @@ class SessionPool(
                 }
             }
             for (opened in toClose) {
-                closeSessionSafely(opened)
+                closeSessionSafely(opened, gracefulEnd = true)
             }
         }
     }
@@ -232,7 +237,7 @@ class SessionPool(
                     val existingRelayCreate = relayCreateDeferred
                     if (existingRelayCreate != null) {
                         AcquireAction.WaitRelayCreate(existingRelayCreate)
-                    } else if (liveConnections < maxRelayConnections) {
+                    } else if (liveConnections < effectiveMaxRelayConnections) {
                         val created = CompletableDeferred<Unit>()
                         relayCreateDeferred = created
                         liveConnections++
@@ -273,7 +278,7 @@ class SessionPool(
                 }
             }
             if (!accepted) {
-                closeSessionSafely(opened)
+                closeSessionSafely(opened, gracefulEnd = true)
                 throw CancellationException("SessionPool closed during probe")
             }
             opened
@@ -310,7 +315,7 @@ class SessionPool(
                 }
             }
             if (!accepted) {
-                closeSessionSafely(opened)
+                closeSessionSafely(opened, gracefulEnd = true)
                 throw CancellationException("SessionPool closed during direct connect")
             }
             opened
@@ -325,7 +330,7 @@ class SessionPool(
         }
     }
 
-    private suspend fun executeRelayOpen(deferred: CompletableDeferred<Unit>): OpenedSession {
+    private suspend fun executeRelayOpen(deferred: CompletableDeferred<Unit>): OpenedSession? {
         return try {
             val opened = connector.open(ConnectionPreference.ONLY_RELAY)
             val accepted = withContext(NonCancellable) {
@@ -346,22 +351,39 @@ class SessionPool(
                 }
             }
             if (!accepted) {
-                closeSessionSafely(opened)
+                closeSessionSafely(opened, gracefulEnd = true)
                 throw CancellationException("SessionPool closed during relay connect")
             }
             opened
         } catch (err: Throwable) {
+            var degradedToExisting = false
             withContext(NonCancellable) {
                 mutex.withLock {
                     liveConnections = (liveConnections - 1).coerceAtLeast(0)
                     if (relayCreateDeferred === deferred) {
                         relayCreateDeferred = null
                     }
-                    if (!deferred.isCompleted) {
-                        deferred.completeExceptionally(err)
+                    if (!closed && err is ProtocolException.RelayDeviceBusy && liveConnections > 0) {
+                        // Scaling out an extra relay channel hit DEVICE_BUSY while at least one
+                        // live relay session is healthy: cap scale-out to the live count and let
+                        // this worker and all waiting workers reuse the active session(s).
+                        effectiveMaxRelayConnections = minOf(effectiveMaxRelayConnections, liveConnections)
+                        degradedToExisting = true
+                        if (!deferred.isCompleted) {
+                            deferred.complete(Unit)
+                        }
+                    } else if (!deferred.isCompleted) {
+                        if (err is CancellationException) {
+                            deferred.complete(Unit)
+                        } else {
+                            deferred.completeExceptionally(err)
+                        }
                     }
                     wakeOneWaiterLocked()
                 }
+            }
+            if (degradedToExisting) {
+                return null
             }
             throw err
         }
@@ -376,8 +398,8 @@ class SessionPool(
         }
     }
 
-    private suspend fun closeSessionSafely(opened: OpenedSession) {
-        if (opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
+    private suspend fun closeSessionSafely(opened: OpenedSession, gracefulEnd: Boolean) {
+        if (gracefulEnd && opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
             runCatching {
                 opened.session.endConnection(writeTimeoutMs = relayEndTimeoutMs)
             }

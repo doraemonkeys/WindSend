@@ -219,7 +219,11 @@ class DownloadStorageStore(
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    return@withContext openMediaStoreSink(entry = entry, mimeType = mimeType)
+                    return@withContext openMediaStoreSink(
+                        entry = entry,
+                        mimeType = mimeType,
+                        opId = currentDiagnosticOpId(),
+                    )
                 }
 
                 openLegacyFileSink(entry = entry, mimeType = mimeType)
@@ -275,45 +279,74 @@ class DownloadStorageStore(
         private fun openMediaStoreSink(
             entry: DownloadFileEntry,
             mimeType: String,
+            opId: String?,
         ): OpenedDownloadTarget {
-            val (collectionUri, relativeDir) = when (entry.bucket) {
-                DownloadTargetBucket.IMAGES -> {
-                    val dir = if (entry.relativeParentDir.isEmpty()) {
-                        DEFAULT_IMAGES_RELATIVE_DIR
-                    } else {
-                        "$DEFAULT_IMAGES_RELATIVE_DIR/${entry.relativeParentDir}"
-                    }
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI to dir
-                }
-
-                DownloadTargetBucket.FILES -> {
-                    val dir = if (entry.relativeParentDir.isEmpty()) {
-                        DEFAULT_FILES_RELATIVE_DIR
-                    } else {
-                        "$DEFAULT_FILES_RELATIVE_DIR/${entry.relativeParentDir}"
-                    }
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI to dir
-                }
+            val downloadsDir = if (entry.relativeParentDir.isEmpty()) {
+                DEFAULT_FILES_RELATIVE_DIR
+            } else {
+                "$DEFAULT_FILES_RELATIVE_DIR/${entry.relativeParentDir}"
             }
 
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            var actualBucket = entry.bucket
+            var itemUri: Uri? = null
+            if (entry.bucket == DownloadTargetBucket.IMAGES && mimeType.startsWith("image/", ignoreCase = true)) {
+                val imagesDir = if (entry.relativeParentDir.isEmpty()) {
+                    DEFAULT_IMAGES_RELATIVE_DIR
+                } else {
+                    "$DEFAULT_IMAGES_RELATIVE_DIR/${entry.relativeParentDir}"
+                }
+                val imageValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, imagesDir)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                itemUri = try {
+                    contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues)
+                } catch (err: IllegalArgumentException) {
+                    // Android MediaProvider rejects uncommon image MIME types (e.g. SVG/ICO/AVIF on
+                    // older API levels) inside MediaStore.Images; degrade cleanly to Downloads.
+                    diagnostics.record(
+                        level = DiagnosticLevel.DEBUG,
+                        stage = DiagnosticStage.STORAGE,
+                        event = "storage.mediastore.image_fallback_downloads",
+                        opId = opId,
+                        fields = mapOf(
+                            "fileName" to entry.fileName,
+                            "mimeType" to mimeType,
+                            "reason" to (err.message ?: err::class.java.simpleName),
+                        ),
+                    )
+                    null
+                }
+                if (itemUri == null) {
+                    actualBucket = DownloadTargetBucket.FILES
+                }
+            } else if (entry.bucket == DownloadTargetBucket.IMAGES) {
+                actualBucket = DownloadTargetBucket.FILES
             }
-            val itemUri = contentResolver.insert(collectionUri, values)
-                ?: throw IOException("MediaStore refused to allocate '${entry.fileName}' in '$relativeDir'")
 
+            if (itemUri == null) {
+                val downloadValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, downloadsDir)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                itemUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+                    ?: throw IOException("MediaStore refused to allocate '${entry.fileName}' in '$downloadsDir'")
+            }
+
+            val resolvedUri = itemUri
             val sink = try {
                 ContentUriByteSink.open(
                     contentResolver = contentResolver,
-                    uri = itemUri,
-                    onCommit = { markMediaStoreReady(itemUri) },
-                    onAbort = { runCatching { contentResolver.delete(itemUri, null, null) } },
+                    uri = resolvedUri,
+                    onCommit = { markMediaStoreReady(resolvedUri) },
+                    onAbort = { runCatching { contentResolver.delete(resolvedUri, null, null) } },
                 )
             } catch (err: Throwable) {
-                runCatching { contentResolver.delete(itemUri, null, null) }
+                runCatching { contentResolver.delete(resolvedUri, null, null) }
                 throw err
             }
 
@@ -323,8 +356,8 @@ class DownloadStorageStore(
                     displayName = entry.fileName,
                     relativePath = entry.relativePath,
                     sizeBytes = entry.sizeBytes,
-                    bucket = entry.bucket,
-                    locationUri = itemUri.toString(),
+                    bucket = actualBucket,
+                    locationUri = resolvedUri.toString(),
                     mimeType = mimeType,
                 ),
             )

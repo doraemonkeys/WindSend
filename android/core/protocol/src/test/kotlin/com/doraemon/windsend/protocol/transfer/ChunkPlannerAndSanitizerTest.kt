@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.transfer
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -77,6 +78,25 @@ class ChunkPlannerAndSanitizerTest {
             "report.pdf",
             TransferPathSanitizer.joinRelativePath("", "/report.pdf"),
         )
+    }
+
+    @Test
+    fun `path sanitizer preserves Unix dotfiles while trimming Windows trailing dots`() {
+        assertEquals(".gitignore", TransferPathSanitizer.sanitizeFileName(".gitignore"))
+        assertEquals(".env", TransferPathSanitizer.sanitizeFileName(".env"))
+        assertEquals(".env.local", TransferPathSanitizer.sanitizeFileName(".env.local"))
+        assertEquals("report", TransferPathSanitizer.sanitizeFileName("report..."))
+        assertEquals("report", TransferPathSanitizer.sanitizeFileName("report. "))
+        assertEquals("fallback", TransferPathSanitizer.sanitizeFileName(".", fallback = "fallback"))
+        assertEquals("fallback", TransferPathSanitizer.sanitizeFileName("..", fallback = "fallback"))
+        assertEquals(
+            ".github/workflows/.env",
+            TransferPathSanitizer.joinRelativePath(".github", "workflows", ".env"),
+        )
+        assertFalse(TransferPathSanitizer.isImageFileName(".png"))
+        assertFalse(TransferPathSanitizer.isVideoFileName(".ts"))
+        assertTrue(TransferPathSanitizer.isImageFileName("shot.avif"))
+        assertTrue(TransferPathSanitizer.isImageFileName("icon.ico"))
     }
 
     @Test

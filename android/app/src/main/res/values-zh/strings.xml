@@ -63,6 +63,7 @@
     <string name="feedback_share_failed">未找到可分享此内容的应用</string>
     <string name="transfer_preparing">正在准备文件…</string>
     <string name="transfer_preparing_download">正在准备下载…</string>
+    <string name="transfer_mode_relay">中转</string>
     <string name="transfer_cancel">取消传输</string>
     <string name="transfer_sent_dirs">已在 %1$s 创建目录</string>
     <plurals name="transfer_sent_files_summary">
@@ -104,6 +105,7 @@
     <string name="share_failed_toast">发送到 %1$s 失败：%2$s</string>
     <string name="share_continue_background">后台继续</string>
     <string name="share_continuing_in_background">已转入后台继续上传到 %1$s</string>
+    <string name="share_background_handoff_failed">当前无法切到后台，已保持页面开启直至上传完成</string>
     <string name="share_retry">重试</string>
     <string name="share_switch_device">切换设备</string>
     <string name="share_empty_payload">未收到可分享的内容</string>

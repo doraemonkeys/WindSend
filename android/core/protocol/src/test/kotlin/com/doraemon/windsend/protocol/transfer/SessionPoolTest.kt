@@ -178,6 +178,71 @@ class SessionPoolTest {
         pool.close()
     }
 
+    @Test
+    fun `discarding a broken relay session closes socket immediately without sending endConnection`() = runBlocking {
+        val transport = FakeTransportConnection()
+        val pool = SessionPool(
+            connector = SessionConnector {
+                OpenedSession(buildSession(transport), ConnectionMode.RELAY)
+            },
+            maxDirectConnections = 2,
+            maxRelayConnections = 2,
+        )
+
+        val opened = pool.acquire()
+        pool.discard(opened)
+
+        assertTrue(transport.closed.get(), "Discarded relay session must close underlying socket")
+        assertTrue(
+            transport.writtenBytes().isEmpty(),
+            "Discarding a broken relay session must skip endConnection frame writes",
+        )
+        pool.close()
+    }
+
+    @Test
+    fun `relay scale-out DEVICE_BUSY degrades cleanly to reusing existing healthy session`() = runBlocking {
+        val dialAttempts = AtomicInteger(0)
+        val createdTransports = CopyOnWriteArrayList<FakeTransportConnection>()
+        val pool = SessionPool(
+            connector = SessionConnector {
+                val attempt = dialAttempts.incrementAndGet()
+                if (attempt == 1) {
+                    val transport = FakeTransportConnection()
+                    createdTransports.add(transport)
+                    OpenedSession(buildSession(transport), ConnectionMode.RELAY)
+                } else {
+                    delay(25)
+                    throw ProtocolException.RelayDeviceBusy("Only one desktop bridge ready")
+                }
+            },
+            maxDirectConnections = 4,
+            maxRelayConnections = 2,
+        )
+
+        // Worker 1 establishes relay session #1 and holds it while workers 2..4 contend.
+        val first = pool.acquire()
+        val followers = (1..3).map {
+            async(Dispatchers.Default) {
+                val acquired = pool.acquire()
+                delay(15)
+                pool.release(acquired)
+            }
+        }
+        delay(60)
+        pool.release(first)
+        followers.awaitAll()
+
+        val stats = pool.stats()
+        assertEquals(ConnectionMode.RELAY, stats.mode)
+        assertEquals(1, stats.totalCreated, "Only the initial healthy relay session should be created")
+        assertEquals(3, stats.reusedCount, "All contending workers must reuse session #1 after busy scale-out")
+        assertEquals(2, dialAttempts.get(), "Pool must cap relay scale-out after DEVICE_BUSY instead of busy-looping")
+        pool.close()
+        assertEquals(1, createdTransports.size)
+        assertTrue(createdTransports.single().closed.get())
+    }
+
     private fun buildSession(transport: FakeTransportConnection): WindSendSession {
         val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
         return WindSendSession(

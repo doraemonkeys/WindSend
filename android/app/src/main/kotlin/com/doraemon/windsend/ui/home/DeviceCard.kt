@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
@@ -377,7 +378,16 @@ private fun TransferProgressStrip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val relayLabel = if (transfer.connectionMode == ConnectionMode.RELAY) {
+                    stringResource(R.string.transfer_mode_relay)
+                } else {
+                    null
+                }
                 val speedAndPercent = buildString {
+                    if (relayLabel != null) {
+                        append(relayLabel)
+                        append(" · ")
+                    }
                     append("${TransferFormatting.formatPercent(fraction ?: 0f)}%")
                     if (transfer.bytesPerSecond > 0L) {
                         append(" · ")

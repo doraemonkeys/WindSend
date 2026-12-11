@@ -61,7 +61,7 @@ class FileUploader(
         connectionPreference: ConnectionPreference = ConnectionPreference.AUTO,
         maxRelayConnections: Int = SessionPool.DEFAULT_MAX_RELAY_CONNECTIONS,
         timeouts: ClientTimeouts = ClientTimeouts(),
-        onOperationAccepted: () -> Unit = {},
+        onOperationAccepted: (ConnectionMode) -> Unit = {},
         onProgress: (TransferProgressSnapshot) -> Unit = {},
     ): UploadResult {
         require(!plan.isEmpty) { "UploadPlan must contain at least one file or empty directory" }
@@ -128,7 +128,7 @@ class FileUploader(
                     opInfo = opInfo,
                     readTimeoutMs = timeouts.readMs,
                 )
-                onOperationAccepted()
+                onOperationAccepted(probeMode)
                 trace.milestone(
                     event = "transfer.upload.info_accepted",
                     level = DiagnosticLevel.DEBUG,
@@ -176,7 +176,15 @@ class FileUploader(
                                     }
                                 }
                             } else {
-                                val source = openAndValidateSource(entry)
+                                // Hold the first permit before opening the source so FD count stays
+                                // strictly bounded by effectiveConcurrency even for large file lists.
+                                workerPermits.acquire()
+                                val source = try {
+                                    openAndValidateSource(entry)
+                                } catch (err: Throwable) {
+                                    workerPermits.release()
+                                    throw err
+                                }
                                 openSources.add(source)
                                 val chunks = ChunkPlanner.plan(
                                     fileSize = entry.sizeBytes,
@@ -194,9 +202,14 @@ class FileUploader(
                                     }
                                 }
 
+                                var firstPermitConsumed = false
                                 try {
-                                    for (chunk in chunks) {
-                                        workerPermits.acquire()
+                                    chunks.forEachIndexed { index, chunk ->
+                                        if (index > 0) {
+                                            workerPermits.acquire()
+                                        } else {
+                                            firstPermitConsumed = true
+                                        }
                                         launch {
                                             try {
                                                 uploadRangeWithPool(
@@ -226,7 +239,11 @@ class FileUploader(
                                         }
                                     }
                                 } catch (err: Throwable) {
-                                    closeSharedSourceOnce()
+                                    if (!firstPermitConsumed) {
+                                        workerPermits.release()
+                                    }
+                                    // Leave shared source in openSources so the outer NonCancellable
+                                    // finally closes it only after coroutineScope joins all sibling workers.
                                     throw err
                                 }
                             }

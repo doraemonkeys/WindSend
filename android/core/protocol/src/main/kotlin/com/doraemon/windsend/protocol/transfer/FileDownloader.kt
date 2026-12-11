@@ -61,7 +61,7 @@ class FileDownloader(
         connectionPreference: ConnectionPreference = ConnectionPreference.AUTO,
         maxRelayConnections: Int = SessionPool.DEFAULT_MAX_RELAY_CONNECTIONS,
         timeouts: ClientTimeouts = ClientTimeouts(),
-        onFirstResponseAccepted: () -> Unit = {},
+        onFirstResponseAccepted: (ConnectionMode) -> Unit = {},
         onProgress: (TransferProgressSnapshot) -> Unit = {},
     ): DownloadResult {
         require(!plan.isEmpty) { "DownloadPlan must contain at least one file or directory" }
@@ -101,7 +101,7 @@ class FileDownloader(
 
         fun markFirstResponseAccepted(mode: ConnectionMode) {
             if (firstAcceptedNotified.compareAndSet(false, true)) {
-                onFirstResponseAccepted()
+                onFirstResponseAccepted(mode)
                 trace.milestone(
                     event = "transfer.download.first_chunk",
                     level = DiagnosticLevel.DEBUG,
@@ -217,6 +217,9 @@ class FileDownloader(
                                                 "Failed finalizing '${entry.fileName}': ${err.message ?: err::class.java.simpleName}",
                                                 err,
                                             )
+                                        } catch (err: Throwable) {
+                                            target.sink.abort()
+                                            throw err
                                         } finally {
                                             runCatching { target.sink.close() }
                                         }

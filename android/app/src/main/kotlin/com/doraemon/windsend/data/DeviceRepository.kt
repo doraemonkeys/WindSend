@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -178,7 +179,7 @@ class DeviceRepository(
         }
     }
 
-    private suspend fun persistToDisk(devices: List<DeviceProfile>) = withContext(ioDispatcher) {
+    private suspend fun persistToDisk(devices: List<DeviceProfile>) = withContext(NonCancellable + ioDispatcher) {
         runCatching {
             storageFile.parentFile?.mkdirs()
             val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")

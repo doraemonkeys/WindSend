@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -69,7 +68,6 @@ import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
-import kotlinx.coroutines.launch
 
 private sealed interface AppRoute {
     data object Home : AppRoute
@@ -178,7 +176,6 @@ class MainActivity : ComponentActivity() {
             val deviceStoreState by graph.deviceStoreState.collectAsState()
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingTransferCompletions by graph.pendingForegroundTransferCompletions.collectAsState()
-            val scope = rememberCoroutineScope()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
             var feedbackSeq by remember { mutableLongStateOf(0L) }
             var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
@@ -329,8 +326,8 @@ class MainActivity : ComponentActivity() {
                                         onDiscoverDevice = ops::discoverDevice,
                                         onPairDeviceAt = ops::pairDeviceAt,
                                         onCreateFromMatch = ops::createProfileFromMatch,
-                                        onSaveDevice = { profile -> ops.saveDevice(profile) },
-                                        onDeleteDevice = ops::deleteDevice,
+                                        onSaveDevice = ops::saveDeviceAsync,
+                                        onDeleteDevice = ops::deleteDeviceAsync,
                                         onToggleDeviceExpanded = ops::toggleDeviceExpanded,
                                         onPingDevice = ops::pingDevice,
                                         onCopyFromDevice = ops::copyFromDevice,
@@ -398,16 +395,14 @@ class MainActivity : ComponentActivity() {
                                     AppRoute.DeviceSort -> DeviceSortScreen(
                                         devices = devices,
                                         onBack = { route = AppRoute.Home },
-                                        onConfirmOrder = { orderedIds ->
-                                            scope.launch { ops.reorderDevices(orderedIds) }
-                                        },
+                                        onConfirmOrder = ops::reorderDevicesAsync,
                                     )
 
                                     is AppRoute.DeviceSettings -> DeviceSettingsScreen(
                                         device = devices.firstOrNull { it.id == current.deviceId },
                                         existingDevices = devices,
                                         onBack = { route = AppRoute.Home },
-                                        onSaveDevice = { updated -> ops.saveDevice(updated) },
+                                        onUpdateDevice = ops::updateDeviceAsync,
                                         onOpenCertificateDetail = { deviceId -> route = AppRoute.CertificateDetail(deviceId) },
                                         onTestRelay = ops::testRelayConnection,
                                         onPushRelayConfig = ops::pushRelayConfigToDevice,
@@ -417,7 +412,7 @@ class MainActivity : ComponentActivity() {
                                         device = devices.firstOrNull { it.id == current.deviceId },
                                         onBack = { route = AppRoute.DeviceSettings(current.deviceId) },
                                         onSaveCertificate = { device, pem ->
-                                            scope.launch { ops.saveDevice(device.copy(trustedCertificatePem = pem)) }
+                                            ops.updateDeviceAsync(device.id) { it.copy(trustedCertificatePem = pem) }
                                         },
                                     )
 

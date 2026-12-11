@@ -97,6 +97,11 @@ class RelayConnector(
                     initialCache = cachedKdf,
                     deadlineNanos = deadlineNanos,
                 )
+                handshake.updatedKdfCache?.let { updated ->
+                    withContext(NonCancellable) {
+                        runCatching { onKdfCacheUpdated(updated) }
+                    }
+                }
                 socket.soTimeout = requireRemainingMillis(deadlineNanos, "Relay ping timed out")
                 RelayWireCodec.writeHead(
                     output = socket.outputStream,
@@ -111,9 +116,6 @@ class RelayConnector(
                     throw ProtocolException.NetworkUnreachable(
                         resp.msg.ifBlank { "Relay ping rejected (code=${resp.code})" },
                     )
-                }
-                handshake.updatedKdfCache?.let { updated ->
-                    runCatching { onKdfCacheUpdated(updated) }
                 }
                 RelayPingResult(kdfCache = handshake.effectiveKdfCache)
             }
@@ -161,18 +163,24 @@ class RelayConnector(
         var attempt = 0
         while (true) {
             currentCoroutineContext().ensureActive()
+            val derivedCacheRef = AtomicReference<RelayKdfCache?>(null)
+            suspend fun persistDerivedCacheIfPresent() {
+                val updated = derivedCacheRef.getAndSet(null) ?: return
+                currentCache = updated
+                withContext(NonCancellable) {
+                    runCatching { onKdfCacheUpdated(updated) }
+                }
+            }
             try {
-                val (rawSocket, updatedCache, remainingForTlsMs) = openBridgedSocketOnce(
+                val (rawSocket, remainingForTlsMs) = openBridgedSocketOnce(
                     relayEndpoint = relayEndpoint,
                     routeId = routeId,
                     relaySecretKey = profile.relaySecretKey,
                     initialCache = currentCache,
                     timeoutMs = timeoutMs,
+                    onHandshakeKdfUpdated = { updated -> derivedCacheRef.set(updated) },
                 )
-                if (updatedCache != null) {
-                    currentCache = updatedCache
-                    runCatching { onKdfCacheUpdated(updatedCache) }
-                }
+                persistDerivedCacheIfPresent()
                 trace.milestone(
                     event = "relay.tunnel.bridged",
                     level = DiagnosticLevel.DEBUG,
@@ -200,8 +208,10 @@ class RelayConnector(
                 )
                 return upgraded
             } catch (err: CancellationException) {
+                persistDerivedCacheIfPresent()
                 throw err
             } catch (err: ProtocolException.RelayDeviceBusy) {
+                persistDerivedCacheIfPresent()
                 if (attempt < maxBusyRetries) {
                     attempt++
                     trace.milestone(
@@ -220,6 +230,7 @@ class RelayConnector(
                 )
                 throw err
             } catch (err: Throwable) {
+                persistDerivedCacheIfPresent()
                 val protocolErr = err as? ProtocolException ?: mapRelayError(relayEndpoint, err)
                 trace.fail(
                     errorKind = protocolErr.errorKind,
@@ -238,6 +249,7 @@ class RelayConnector(
         relaySecretKey: String?,
         initialCache: RelayKdfCache?,
         timeoutMs: Int,
+        onHandshakeKdfUpdated: (RelayKdfCache) -> Unit,
     ): BridgedSocketResult {
         val activeSocket = AtomicReference<Closeable?>(null)
         val handedOff = AtomicBoolean(false)
@@ -267,6 +279,10 @@ class RelayConnector(
                             initialCache = initialCache,
                             deadlineNanos = deadlineNanos,
                         )
+                        // Handshake succeeded and server verified our PBKDF2-derived key: capture
+                        // the salt cache before sending RELAY so DEVICE_BUSY / DEVICE_OFFLINE never
+                        // forces redundant PBKDF2 re-derivation on retry or next request.
+                        handshake.updatedKdfCache?.let(onHandshakeKdfUpdated)
                         socket.soTimeout = requireRemainingMillis(deadlineNanos, "Relay request timed out")
                         RelayWireCodec.writeActionWithBody(
                             output = socket.outputStream,
@@ -286,7 +302,6 @@ class RelayConnector(
                                 }
                                 BridgedSocketResult(
                                     socket = socket,
-                                    updatedKdfCache = handshake.updatedKdfCache,
                                     remainingMs = remainingMillis(deadlineNanos),
                                 )
                             }
@@ -546,7 +561,6 @@ class RelayConnector(
 
     private data class BridgedSocketResult(
         val socket: Socket,
-        val updatedKdfCache: RelayKdfCache?,
         val remainingMs: Int,
     )
 

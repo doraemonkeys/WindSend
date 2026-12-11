@@ -91,7 +91,7 @@ fun DeviceSettingsScreen(
     device: DeviceProfile?,
     existingDevices: List<DeviceProfile>,
     onBack: () -> Unit,
-    onSaveDevice: suspend (DeviceProfile) -> Unit,
+    onUpdateDevice: (deviceId: String, transform: (DeviceProfile) -> DeviceProfile) -> Unit,
     onOpenCertificateDetail: (String) -> Unit,
     onTestRelay: suspend (host: String, port: Int, secretKey: String?, cachedKdf: RelayKdfCache?) -> RelayPingResult,
     onPushRelayConfig: suspend (DeviceProfile) -> Unit,
@@ -128,8 +128,8 @@ fun DeviceSettingsScreen(
     var pushStatus by remember(device.id) { mutableStateOf(PushRelayStatus.IDLE) }
     var pushMessage by remember(device.id) { mutableStateOf<String?>(null) }
 
-    fun persist(updated: DeviceProfile) {
-        scope.launch { onSaveDevice(updated) }
+    fun updateDevice(transform: (DeviceProfile) -> DeviceProfile) {
+        onUpdateDevice(device.id, transform)
     }
 
     val certSubtitle = remember(device.trustedCertificatePem) {
@@ -221,7 +221,7 @@ fun DeviceSettingsScreen(
                     headlineContent = { Text(stringResource(R.string.pairing_auto_select_ip)) },
                     checked = device.autoSelect,
                     enabled = !device.isRelayOnly,
-                    onCheckedChange = { checked -> persist(device.copy(autoSelect = checked)) },
+                    onCheckedChange = { checked -> updateDevice { it.copy(autoSelect = checked) } },
                 )
             }
 
@@ -251,12 +251,12 @@ fun DeviceSettingsScreen(
                     supportingContent = { Text(stringResource(R.string.device_settings_relay_enable_subtitle)) },
                     checked = device.enableRelay,
                     onCheckedChange = { enabled ->
-                        persist(
-                            device.copy(
+                        updateDevice { current ->
+                            current.copy(
                                 enableRelay = enabled,
-                                onlyUseRelay = if (enabled) device.onlyUseRelay else false,
-                            ),
-                        )
+                                onlyUseRelay = if (enabled) current.onlyUseRelay else false,
+                            )
+                        }
                     },
                 )
                 HorizontalDivider()
@@ -266,7 +266,7 @@ fun DeviceSettingsScreen(
                     supportingContent = { Text(stringResource(R.string.device_settings_relay_force_subtitle)) },
                     checked = device.onlyUseRelay,
                     enabled = device.enableRelay,
-                    onCheckedChange = { forced -> persist(device.copy(onlyUseRelay = forced)) },
+                    onCheckedChange = { forced -> updateDevice { it.copy(onlyUseRelay = forced) } },
                 )
                 HorizontalDivider()
                 ListItem(
@@ -356,13 +356,13 @@ fun DeviceSettingsScreen(
                 ThreadSliderRow(
                     labelRes = R.string.device_settings_upload_threads,
                     value = device.uploadThreads,
-                    onValueChangeFinished = { threads -> persist(device.copy(uploadThreads = threads)) },
+                    onValueChangeFinished = { threads -> updateDevice { it.copy(uploadThreads = threads) } },
                 )
                 HorizontalDivider()
                 ThreadSliderRow(
                     labelRes = R.string.device_settings_download_threads,
                     value = device.downloadThreads,
-                    onValueChangeFinished = { threads -> persist(device.copy(downloadThreads = threads)) },
+                    onValueChangeFinished = { threads -> updateDevice { it.copy(downloadThreads = threads) } },
                 )
             }
 
@@ -372,21 +372,21 @@ fun DeviceSettingsScreen(
                     leadingContent = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_copy)) },
                     checked = device.actionCopy,
-                    onCheckedChange = { enabled -> persist(device.copy(actionCopy = enabled)) },
+                    onCheckedChange = { enabled -> updateDevice { it.copy(actionCopy = enabled) } },
                 )
                 HorizontalDivider()
                 SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_push)) },
                     checked = device.actionPasteText,
-                    onCheckedChange = { enabled -> persist(device.copy(actionPasteText = enabled)) },
+                    onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteText = enabled) } },
                 )
                 HorizontalDivider()
                 SwitchSettingRow(
                     leadingContent = { Icon(painterResource(R.drawable.ic_file_present), contentDescription = null) },
                     headlineContent = { Text(stringResource(R.string.device_action_transfer_file)) },
                     checked = device.actionPasteFile,
-                    onCheckedChange = { enabled -> persist(device.copy(actionPasteFile = enabled)) },
+                    onCheckedChange = { enabled -> updateDevice { it.copy(actionPasteFile = enabled) } },
                 )
             }
         }
@@ -397,9 +397,9 @@ fun DeviceSettingsScreen(
             field = field,
             device = device,
             existingDevices = existingDevices,
-            onSave = { updated ->
+            onSave = { transform ->
                 activeFieldDialog = null
-                persist(updated)
+                updateDevice(transform)
             },
             onDismiss = { activeFieldDialog = null },
         )
@@ -413,7 +413,9 @@ fun DeviceSettingsScreen(
                 showRelayConfigDialog = false
                 pushStatus = PushRelayStatus.IDLE
                 pushMessage = null
-                persist(device.withRelayServer(serverAddress = address, secretKey = secret, kdfCache = cache))
+                updateDevice { current ->
+                    current.withRelayServer(serverAddress = address, secretKey = secret, kdfCache = cache)
+                }
             },
             onDismiss = { showRelayConfigDialog = false },
         )
@@ -472,7 +474,7 @@ private fun EditSingleFieldDialog(
     field: InlineFieldEdit,
     device: DeviceProfile,
     existingDevices: List<DeviceProfile>,
-    onSave: (DeviceProfile) -> Unit,
+    onSave: ((DeviceProfile) -> DeviceProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
@@ -570,14 +572,14 @@ private fun EditSingleFieldDialog(
                             } else if (existingDevices.any { it.id != device.id && it.name == trimmed }) {
                                 errorMsg = resources.getString(R.string.pairing_err_name_duplicate)
                             } else {
-                                onSave(device.copy(name = trimmed))
+                                onSave { it.copy(name = trimmed) }
                             }
                         }
 
                         InlineFieldEdit.HOST -> {
                             if (trimmed.isEmpty()) {
                                 if (device.canUseRelay) {
-                                    onSave(device.copy(ip = ""))
+                                    onSave { it.copy(ip = "") }
                                 } else {
                                     errorMsg = resources.getString(R.string.pairing_err_host_empty)
                                 }
@@ -586,7 +588,7 @@ private fun EditSingleFieldDialog(
                                 if (normalized == null) {
                                     errorMsg = resources.getString(R.string.pairing_err_host_empty)
                                 } else {
-                                    onSave(device.copy(ip = normalized.host))
+                                    onSave { it.copy(ip = normalized.host) }
                                 }
                             }
                         }
@@ -596,7 +598,7 @@ private fun EditSingleFieldDialog(
                             if (parsed == null || parsed !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
                                 errorMsg = resources.getString(R.string.pairing_err_port_invalid)
                             } else {
-                                onSave(device.copy(port = parsed))
+                                onSave { it.copy(port = parsed) }
                             }
                         }
 
@@ -604,7 +606,7 @@ private fun EditSingleFieldDialog(
                             if (runCatching { AesGcmCipher.fromHex(trimmed) }.isFailure) {
                                 errorMsg = resources.getString(R.string.pairing_err_secret_invalid)
                             } else {
-                                onSave(device.copy(secretKeyHex = trimmed))
+                                onSave { it.copy(secretKeyHex = trimmed) }
                             }
                         }
                     }

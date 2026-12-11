@@ -241,8 +241,15 @@ class WindSendClient(
             localDeviceName = localDeviceName,
             timeouts = timeouts,
             emitDiagnostics = emitDiagnostics,
-        ) { session, _ ->
-            session.ping(readTimeoutMs = timeoutMs)
+        ) { opened, _ ->
+            // Keep direct LAN pings fast (1.5s default), while giving two-hop cross-network
+            // relay pings the standard RPC read timeout so high-latency mobile links don't flake.
+            val pingReadTimeoutMs = if (opened.mode == ConnectionMode.RELAY) {
+                maxOf(timeoutMs, ClientTimeouts.DEFAULT_READ_TIMEOUT_MS)
+            } else {
+                timeoutMs
+            }
+            opened.session.ping(readTimeoutMs = pingReadTimeoutMs)
         }
     }
 
@@ -257,8 +264,8 @@ class WindSendClient(
             localDeviceName = localDeviceName,
             timeouts = timeouts,
             emitDiagnostics = true,
-        ) { session, trace ->
-            val payload = session.copy(readTimeoutMs = timeouts.clipboardReadMs)
+        ) { opened, trace ->
+            val payload = opened.session.copy(readTimeoutMs = timeouts.clipboardReadMs)
             trace?.milestone(
                 event = "rpc.copy.received",
                 level = DiagnosticLevel.DEBUG,
@@ -297,8 +304,8 @@ class WindSendClient(
             timeouts = timeouts,
             emitDiagnostics = true,
             extraStartFields = mapOf("charLength" to text.length.toString()),
-        ) { session, _ ->
-            session.pasteText(text = text, readTimeoutMs = timeouts.readMs)
+        ) { opened, _ ->
+            opened.session.pasteText(text = text, readTimeoutMs = timeouts.readMs)
         }
     }
 
@@ -326,8 +333,8 @@ class WindSendClient(
             timeouts = timeouts,
             emitDiagnostics = true,
             extraStartFields = inputFields,
-        ) { session, trace ->
-            val result = session.syncClipboard(input = input, readTimeoutMs = timeouts.clipboardReadMs)
+        ) { opened, trace ->
+            val result = opened.session.syncClipboard(input = input, readTimeoutMs = timeouts.clipboardReadMs)
             trace?.milestone(
                 event = "rpc.syncClipboard.received",
                 level = DiagnosticLevel.DEBUG,
@@ -365,8 +372,8 @@ class WindSendClient(
                 "enableRelay" to request.enableRelay.toString(),
                 "hasRelayAddress" to request.relayServerAddress.isNotBlank().toString(),
             ),
-        ) { session, _ ->
-            session.setRelayServer(request = request, readTimeoutMs = timeouts.readMs)
+        ) { opened, _ ->
+            opened.session.setRelayServer(request = request, readTimeoutMs = timeouts.readMs)
         }
     }
 
@@ -378,7 +385,7 @@ class WindSendClient(
         preference: ConnectionPreference = ConnectionPreference.AUTO,
         emitDiagnostics: Boolean,
         extraStartFields: Map<String, String> = emptyMap(),
-        block: suspend (WindSendSession, OperationTrace?) -> T,
+        block: suspend (OpenedSession, OperationTrace?) -> T,
     ): T {
         val startFields = LinkedHashMap<String, String>(extraStartFields.size + 1).apply {
             put("endpoint", profile.displayAuthority)
@@ -414,7 +421,7 @@ class WindSendClient(
                     ),
                 )
                 try {
-                    val result = block(opened.session, trace)
+                    val result = block(opened, trace)
                     if (opened.mode == ConnectionMode.RELAY && !opened.session.isClosed) {
                         runCatching { opened.session.endConnection(writeTimeoutMs = timeouts.probeMs) }
                     }

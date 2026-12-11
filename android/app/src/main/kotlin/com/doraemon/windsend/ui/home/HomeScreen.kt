@@ -100,8 +100,8 @@ fun HomeScreen(
         customName: String?,
         updateExistingDevice: DeviceProfile?,
     ) -> DeviceProfile,
-    onSaveDevice: suspend (DeviceProfile) -> Unit,
-    onDeleteDevice: suspend (String) -> Unit,
+    onSaveDevice: (DeviceProfile) -> Unit,
+    onDeleteDevice: (String) -> Unit,
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
     onPingDevice: suspend (String) -> Unit,
     onCopyFromDevice: suspend (String) -> CopyActionResult,
@@ -428,7 +428,7 @@ fun HomeScreen(
             onCreateFromMatch = onCreateFromMatch,
             onSaveProfile = { profile ->
                 showAddDialog = false
-                scope.launch { onSaveDevice(profile) }
+                onSaveDevice(profile)
             },
             onDismiss = { showAddDialog = false },
         )
@@ -448,7 +448,7 @@ fun HomeScreen(
                 TextButton(
                     onClick = {
                         deletingDevice = null
-                        scope.launch { onDeleteDevice(target.id) }
+                        onDeleteDevice(target.id)
                     },
                 ) {
                     Text(stringResource(R.string.common_delete))

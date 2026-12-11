@@ -94,6 +94,7 @@ class DeviceOperations(
     private val downloadStorageStore: DownloadStorageStore,
     private val transferCoordinator: TransferCoordinator,
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
+    private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit = {},
 ) {
     private val localDeviceName: String
         get() = settingsStore.settings.value.localDeviceName
@@ -148,9 +149,36 @@ class DeviceOperations(
         return saved
     }
 
+    /**
+     * Application-scoped fire-and-forget persistence helpers so leaving a screen or closing a
+     * dialog immediately after a save/toggle/reorder/delete never cancels disk writes.
+     */
+    fun saveDeviceAsync(profile: DeviceProfile) {
+        backgroundScope.launch {
+            saveDevice(profile)
+        }
+    }
+
+    fun updateDeviceAsync(
+        deviceId: String,
+        transform: (DeviceProfile) -> DeviceProfile,
+    ) {
+        backgroundScope.launch {
+            val updated = deviceRepository.updateById(deviceId, transform) ?: return@launch
+            runtimeRegistry.resetDevice(updated.id)
+            shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+        }
+    }
+
     suspend fun reorderDevices(orderedIds: List<String>) {
         val reordered = deviceRepository.reorder(orderedIds)
         shareShortcuts.syncDevicesAsync(reordered)
+    }
+
+    fun reorderDevicesAsync(orderedIds: List<String>) {
+        backgroundScope.launch {
+            reorderDevices(orderedIds)
+        }
     }
 
     suspend fun deleteDevice(deviceId: String) {
@@ -159,6 +187,12 @@ class DeviceOperations(
         runtimeRegistry.remove(deviceId)
         settingsStore.onDeviceDeleted(deviceId)
         shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+    }
+
+    fun deleteDeviceAsync(deviceId: String) {
+        backgroundScope.launch {
+            deleteDevice(deviceId)
+        }
     }
 
     fun toggleDeviceExpanded(deviceId: String, expanded: Boolean) {
@@ -204,6 +238,7 @@ class DeviceOperations(
      * configuration can be pushed over LAN even if the user already toggled "Force relay".
      */
     suspend fun pushRelayConfigToDevice(draftProfile: DeviceProfile) {
+        awaitTransferEnvironmentReady(draftProfile.canUseRelay || draftProfile.autoSelect)
         val localName = localDeviceName
         val request = SetRelayServerRequest(
             relayServerAddress = draftProfile.relayServerAddress.trim(),
@@ -234,6 +269,7 @@ class DeviceOperations(
     }
 
     suspend fun pingDevice(deviceId: String) {
+        awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         actionExecutor.execute(
             deviceId = deviceId,
@@ -247,6 +283,7 @@ class DeviceOperations(
     }
 
     suspend fun copyFromDevice(deviceId: String): CopyActionResult {
+        awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         val payload = actionExecutor.execute(
             deviceId = deviceId,
@@ -299,6 +336,7 @@ class DeviceOperations(
     }
 
     suspend fun sendTextToDevice(deviceId: String, text: String) {
+        awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         actionExecutor.execute(
             deviceId = deviceId,
@@ -384,6 +422,7 @@ class DeviceOperations(
             }
         }
 
+        awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         val swapped = actionExecutor.execute(
             deviceId = deviceId,
@@ -432,6 +471,11 @@ class DeviceOperations(
                 }
             }
         }
+    }
+
+    private suspend fun awaitEnvironmentForDevice(deviceId: String) {
+        val profile = deviceRepository.findById(deviceId)
+        awaitTransferEnvironmentReady(profile == null || profile.canUseRelay || profile.autoSelect)
     }
 
     private suspend fun persistDiscoveredIp(profile: DeviceProfile, newIp: String): DeviceProfile {

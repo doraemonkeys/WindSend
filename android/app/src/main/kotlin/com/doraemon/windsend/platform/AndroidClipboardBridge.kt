@@ -21,6 +21,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlin.math.floor
+import kotlin.math.sqrt
 
 sealed interface LocalClipboardContent {
     data object Empty : LocalClipboardContent
@@ -154,18 +156,25 @@ class AndroidClipboardBridge(
 
     override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
         withContext(ioDispatcher) {
-            val normalizedMime = mimeType.lowercase().substringBefore(';').trim()
-            if (isServerSupportedImageMime(normalizedMime)) {
+            val normalizedMime = normalizeMime(mimeType)
+            // Sniff magic bytes when caller only knows wildcard `image/*` or an unrecognized MIME
+            // so standard PNG/JPEG/WEBP clipboard images avoid unnecessary software bitmap decoding.
+            val effectiveMime = if (isServerSupportedImageMime(normalizedMime)) {
+                normalizedMime
+            } else {
+                sniffUriImageMime(uri)?.takeIf(::isServerSupportedImageMime) ?: normalizedMime
+            }
+            if (isServerSupportedImageMime(effectiveMime)) {
                 val raw = readBoundedStream(uri, WireFrameCodec.DEFAULT_MAX_BODY_BYTES)
                 return@withContext EncodedClipboardImage(
                     bytes = raw,
-                    mimeType = normalizedMime,
-                    fileExtension = extensionForImageMime(normalizedMime),
+                    mimeType = effectiveMime,
+                    fileExtension = extensionForImageMime(effectiveMime),
                 )
             }
 
             // Modern Android devices may place HEIC/HEIF/AVIF images on the clipboard; transcode
-            // to PNG so windSend-rs's `image::load_from_memory` always decodes them cleanly.
+            // to PNG with bounded pixel dimensions so windSend-rs always decodes cleanly without OOM.
             val pngBytes = transcodeUriToPng(uri)
             if (pngBytes.size > WireFrameCodec.DEFAULT_MAX_BODY_BYTES) {
                 throw ClipboardImageTooLargeException(
@@ -308,11 +317,19 @@ class AndroidClipboardBridge(
     private fun transcodeUriToPng(uri: Uri): ByteArray {
         val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val (targetW, targetH) = computeConstrainedTargetSize(info.size.width, info.size.height)
+                if (targetW > 0 && targetH > 0 && (targetW != info.size.width || targetH != info.size.height)) {
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
         } else {
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight)
+            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOptions) }
                 ?: throw IOException("Unable to decode clipboard image from $uri")
         }
         return try {
@@ -327,21 +344,55 @@ class AndroidClipboardBridge(
         }
     }
 
-    private fun resolveUriMimeType(uri: Uri, description: ClipDescription): String? {
-        val fromResolver = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            ?.takeIf { it.isNotBlank() && it != "*/*" }
-        if (fromResolver != null) return fromResolver
+    private fun sniffUriImageMime(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val header = ByteArray(IMAGE_MAGIC_HEADER_BYTES)
+                var readTotal = 0
+                while (readTotal < header.size) {
+                    val n = stream.read(header, readTotal, header.size - readTotal)
+                    if (n < 0) break
+                    readTotal += n
+                }
+                sniffImageMimeType(header, readTotal)
+            }
+        }.getOrNull()
+    }
 
-        for (index in 0 until description.mimeTypeCount) {
-            val candidate = description.getMimeType(index)
-            if (candidate.startsWith("image/", ignoreCase = true)) {
-                return candidate
+    private fun resolveUriMimeType(uri: Uri, description: ClipDescription): String? {
+        var sawWildcardImage = false
+        val fromResolver = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?.let(::normalizeMime)
+            ?.takeIf { it.isNotEmpty() && it != "*/*" }
+        if (fromResolver != null) {
+            if (fromResolver == MIME_IMAGE_WILDCARD) {
+                sawWildcardImage = true
+            } else {
+                return fromResolver
             }
         }
-        val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
-        if (ext.isNotEmpty()) {
+
+        for (index in 0 until description.mimeTypeCount) {
+            val candidate = normalizeMime(description.getMimeType(index))
+            if (isConcreteImageMime(candidate)) {
+                return candidate
+            }
+            if (candidate == MIME_IMAGE_WILDCARD) {
+                sawWildcardImage = true
+            }
+        }
+
+        val lastSegment = uri.lastPathSegment.orEmpty()
+        val dotIdx = lastSegment.lastIndexOf('.')
+        if (dotIdx > 0 && dotIdx < lastSegment.lastIndex) {
+            val ext = lastSegment.substring(dotIdx + 1).lowercase()
             val fromExt = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            if (!fromExt.isNullOrBlank()) return fromExt
+                ?.let(::normalizeMime)
+                ?.takeIf { it.isNotEmpty() && it != "*/*" }
+            if (fromExt != null) return fromExt
+        }
+        if (sawWildcardImage) {
+            return MIME_IMAGE_WILDCARD
         }
         if (uri.scheme == ContentResolver.SCHEME_FILE && TransferPathSanitizer.isImageFileName(uri.path.orEmpty())) {
             return MIME_PNG
@@ -354,7 +405,11 @@ class AndroidClipboardBridge(
         private const val CLIPBOARD_SHARE_DIR: String = "clipboard-share"
         private const val MAX_CLIPBOARD_CACHE_FILES: Int = 3
         private const val COPY_BUFFER_BYTES: Int = 64 * 1024
+        private const val IMAGE_MAGIC_HEADER_BYTES: Int = 16
         private const val MIME_PNG: String = "image/png"
+        private const val MIME_IMAGE_WILDCARD: String = "image/*"
+        internal const val MAX_TRANSCODE_PIXELS: Long = 25_000_000L
+        internal const val MAX_TRANSCODE_DIMENSION: Int = 6_000
 
         private val SERVER_SUPPORTED_IMAGE_MIMES: Set<String> = setOf(
             "image/png",
@@ -368,17 +423,123 @@ class AndroidClipboardBridge(
             "image/vnd.microsoft.icon",
         )
 
+        fun normalizeMime(mimeType: String?): String {
+            return mimeType?.lowercase()?.substringBefore(';')?.trim().orEmpty()
+        }
+
+        fun isConcreteImageMime(mimeType: String?): Boolean {
+            val normalized = normalizeMime(mimeType)
+            return normalized.startsWith("image/") && normalized != MIME_IMAGE_WILDCARD
+        }
+
+        fun sniffImageMimeType(header: ByteArray, length: Int = header.size): String? {
+            val len = minOf(length, header.size)
+            if (len >= 8 &&
+                header[0] == 0x89.toByte() &&
+                header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() &&
+                header[3] == 0x47.toByte() &&
+                header[4] == 0x0D.toByte() &&
+                header[5] == 0x0A.toByte() &&
+                header[6] == 0x1A.toByte() &&
+                header[7] == 0x0A.toByte()
+            ) {
+                return MIME_PNG
+            }
+            if (len >= 3 &&
+                header[0] == 0xFF.toByte() &&
+                header[1] == 0xD8.toByte() &&
+                header[2] == 0xFF.toByte()
+            ) {
+                return "image/jpeg"
+            }
+            if (len >= 6 &&
+                header[0] == 'G'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == '8'.code.toByte() &&
+                (header[4] == '7'.code.toByte() || header[4] == '9'.code.toByte()) &&
+                header[5] == 'a'.code.toByte()
+            ) {
+                return "image/gif"
+            }
+            if (len >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() &&
+                header[11] == 'P'.code.toByte()
+            ) {
+                return "image/webp"
+            }
+            if (len >= 2 && header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte()) {
+                return "image/bmp"
+            }
+            if (len >= 4 &&
+                header[0] == 0x00.toByte() &&
+                header[1] == 0x00.toByte() &&
+                header[2] == 0x01.toByte() &&
+                header[3] == 0x00.toByte()
+            ) {
+                return "image/x-icon"
+            }
+            return null
+        }
+
+        fun computeConstrainedTargetSize(
+            width: Int,
+            height: Int,
+            maxPixels: Long = MAX_TRANSCODE_PIXELS,
+            maxDimension: Int = MAX_TRANSCODE_DIMENSION,
+        ): Pair<Int, Int> {
+            if (width <= 0 || height <= 0) return width to height
+            val maxSide = maxOf(width, height)
+            val pixelCount = width.toLong() * height.toLong()
+            if (maxSide <= maxDimension && pixelCount <= maxPixels) {
+                return width to height
+            }
+            val dimScale = if (maxSide > maxDimension) maxDimension.toDouble() / maxSide.toDouble() else 1.0
+            val pixelScale = if (pixelCount > maxPixels) sqrt(maxPixels.toDouble() / pixelCount.toDouble()) else 1.0
+            val scale = minOf(dimScale, pixelScale)
+            val targetW = floor(width.toDouble() * scale).toInt().coerceAtLeast(1)
+            val targetH = floor(height.toDouble() * scale).toInt().coerceAtLeast(1)
+            return targetW to targetH
+        }
+
+        fun computeInSampleSize(
+            width: Int,
+            height: Int,
+            maxPixels: Long = MAX_TRANSCODE_PIXELS,
+            maxDimension: Int = MAX_TRANSCODE_DIMENSION,
+        ): Int {
+            if (width <= 0 || height <= 0) return 1
+            var sample = 1
+            while (true) {
+                val sampledW = (width / sample).coerceAtLeast(1)
+                val sampledH = (height / sample).coerceAtLeast(1)
+                if (maxOf(sampledW, sampledH) <= maxDimension &&
+                    sampledW.toLong() * sampledH.toLong() <= maxPixels
+                ) {
+                    return sample
+                }
+                sample *= 2
+            }
+        }
+
         fun isLocalStorageUriScheme(scheme: String?): Boolean {
             return scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ||
                 scheme.equals(ContentResolver.SCHEME_FILE, ignoreCase = true)
         }
 
         fun isServerSupportedImageMime(mimeType: String): Boolean {
-            return mimeType.lowercase().substringBefore(';').trim() in SERVER_SUPPORTED_IMAGE_MIMES
+            return normalizeMime(mimeType) in SERVER_SUPPORTED_IMAGE_MIMES
         }
 
         fun extensionForImageMime(mimeType: String): String {
-            return when (mimeType.lowercase().substringBefore(';').trim()) {
+            return when (normalizeMime(mimeType)) {
                 "image/jpeg", "image/jpg" -> "jpg"
                 "image/webp" -> "webp"
                 "image/gif" -> "gif"

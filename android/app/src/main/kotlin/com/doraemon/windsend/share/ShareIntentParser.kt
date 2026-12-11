@@ -45,18 +45,31 @@ object ShareIntentParser {
         }
 
         val clipData = intent.clipData
-        if (clipData != null) {
-            for (i in 0 until clipData.itemCount) {
-                clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+        val clipTexts = if (clipData != null) {
+            ArrayList<CharSequence?>(clipData.itemCount).apply {
+                for (i in 0 until clipData.itemCount) {
+                    val item = clipData.getItemAt(i)
+                    item?.uri?.let { uris.add(it) }
+                    add(item?.text)
+                }
             }
+        } else {
+            emptyList()
         }
 
-        val rawText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-            ?: clipData?.takeIf { uris.isEmpty() && it.itemCount > 0 }
-                ?.getItemAt(0)
-                ?.text
-                ?.toString()
-        val nonBlankText = rawText?.takeIf { it.isNotBlank() }
+        val extraTextList = if (action == Intent.ACTION_SEND_MULTIPLE) {
+            runCatching { intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT) }.getOrNull()
+        } else {
+            null
+        }
+        val extraText = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT) }.getOrNull()
+        val nonBlankText = extractSharedText(
+            action = action,
+            extraText = extraText,
+            extraTextList = extraTextList,
+            clipTexts = clipTexts,
+            hasUris = uris.isNotEmpty(),
+        )
 
         return when {
             uris.isNotEmpty() -> SharedPayload.Files(
@@ -68,5 +81,38 @@ object ShareIntentParser {
 
             else -> SharedPayload.Empty
         }
+    }
+
+    /**
+     * Pure-JVM text extraction shared across `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
+     *
+     * `ACTION_SEND_MULTIPLE` callers commonly pack multi-segment text into
+     * `ArrayList<CharSequence>` (`EXTRA_TEXT`) or multiple `ClipData` text items; joining non-blank
+     * items with newlines preserves every shared snippet without altering single-text fast paths.
+     */
+    internal fun extractSharedText(
+        action: String?,
+        extraText: CharSequence?,
+        extraTextList: List<CharSequence>?,
+        clipTexts: List<CharSequence?>,
+        hasUris: Boolean,
+    ): String? {
+        if (action == Intent.ACTION_SEND_MULTIPLE && !extraTextList.isNullOrEmpty()) {
+            val joined = joinNonBlank(extraTextList)
+            if (joined != null) return joined
+        }
+        val single = extraText?.toString()?.takeIf { it.isNotBlank() }
+        if (single != null) return single
+        if (!hasUris && clipTexts.isNotEmpty()) {
+            return joinNonBlank(clipTexts)
+        }
+        return null
+    }
+
+    private fun joinNonBlank(items: List<CharSequence?>): String? {
+        val parts = items.mapNotNull { item ->
+            item?.toString()?.takeIf { it.isNotBlank() }
+        }
+        return if (parts.isEmpty()) null else parts.joinToString("\n")
     }
 }

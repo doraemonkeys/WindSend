@@ -417,6 +417,88 @@ class FileUploaderTlsIntegrationTest {
         }
     }
 
+    @Test
+    fun `cancelling multi-chunk upload never closes shared source while a worker is still reading`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "peer-upload.internal")
+        MockWindSendTlsServer(certPair).use { server ->
+            val diagnostics = DiagnosticRecorder()
+            val client = WindSendClient(JvmTlsSocketConnector(), diagnostics)
+            val uploader = FileUploader(
+                diagnostics = diagnostics,
+                minPartBytes = 16 * 1024L,
+                streamBufferBytes = 4 * 1024,
+            )
+            val profile = createProfile(certPair.caPem, server.port)
+            val payload = ByteArray(128 * 1024) { 3 }
+            val inFlightReads = AtomicInteger(0)
+            val closedWhileReading = AtomicBoolean(false)
+            val closed = AtomicBoolean(false)
+            val readStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+            val trackedSource = object : PositionedByteSource {
+                private val delegate = ByteArrayByteSource(payload)
+                override val sizeBytes: Long = delegate.sizeBytes
+
+                override fun readAt(position: Long, destination: ByteBuffer): Int {
+                    inFlightReads.incrementAndGet()
+                    try {
+                        readStarted.complete(Unit)
+                        Thread.sleep(60)
+                        return delegate.readAt(position, destination)
+                    } finally {
+                        inFlightReads.decrementAndGet()
+                    }
+                }
+
+                override fun transferRangeTo(
+                    position: Long,
+                    count: Long,
+                    target: WritableByteChannel,
+                    scratchBufferSize: Int,
+                ): Long = delegate.transferRangeTo(position, count, target, scratchBufferSize)
+
+                override fun close() {
+                    if (inFlightReads.get() > 0) {
+                        closedWhileReading.set(true)
+                    }
+                    closed.set(true)
+                    delegate.close()
+                }
+            }
+
+            val plan = UploadPlan(
+                files = listOf(
+                    UploadSourceEntry(
+                        relativePath = "chunked.bin",
+                        displayName = "chunked.bin",
+                        sizeBytes = payload.size.toLong(),
+                        readMode = UploadReadMode.FILE_CHANNEL,
+                        openSource = { trackedSource },
+                    ),
+                ),
+            )
+
+            // Concurrency = 2 with 4 chunks forces chunk #3's workerPermits.acquire() to suspend
+            // while chunks #1 and #2 are actively inside readAt().
+            val job = launch(Dispatchers.Default) {
+                runCatching {
+                    uploader.upload(
+                        plan = plan,
+                        deviceId = profile.id,
+                        connector = client.sessionConnector(profile, "Pixel-9"),
+                        maxConcurrency = 2,
+                    )
+                }
+            }
+            readStarted.await()
+            job.cancel()
+            job.join()
+
+            assertTrue(closed.get(), "Shared source must still be closed after workers join")
+            assertFalse(closedWhileReading.get(), "Shared source must never be closed while a worker is still reading")
+        }
+    }
+
     private fun createProfile(
         caPem: String,
         port: Int,

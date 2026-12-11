@@ -345,12 +345,106 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun cancellingLazyTransferBeforeStartReleasesDeviceLockCleanly() = runBlocking {
+        // Already-cancelled scope forces CoroutineStart.LAZY job to cancel before its body can run.
+        val cancelledScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cancelledScope.cancel()
+        val dev = sampleProfile("dev-lazy", "Desktop-Lazy")
+        val observerSnapshots = mutableListOf<Boolean>()
+        val coordinator = createCoordinator(
+            scope = cancelledScope,
+            profiles = mapOf(dev.id to dev),
+            connector = SessionConnector { error("Should never dial on cancelled scope") },
+            executionObserver = TransferExecutionObserver { active ->
+                synchronized(observerSnapshots) { observerSnapshots.add(active.isNotEmpty()) }
+            },
+        )
+
+        val handle = coordinator.startUpload(
+            deviceId = dev.id,
+            resolveBatch = { ResolvedUploadBatch(singleFilePlan("a.bin", ByteArray(16))) },
+        )
+        val outcome = handle.awaitOutcome()
+        assertTrue("Expected Cancelled outcome, got $outcome", outcome is TransferOutcome.Cancelled)
+        assertFalse(
+            "Device must not stay locked in activeTransfers when LAZY job cancels before start()",
+            coordinator.activeTransfers.value.containsKey(dev.id),
+        )
+        // A second attempt on the same device must NOT hit DEVICE_BUSY_LOCAL.
+        val second = coordinator.startUpload(
+            deviceId = dev.id,
+            resolveBatch = { ResolvedUploadBatch(singleFilePlan("b.bin", ByteArray(16))) },
+        ).awaitOutcome()
+        assertTrue("Expected Cancelled instead of DEVICE_BUSY_LOCAL, got $second", second is TransferOutcome.Cancelled)
+    }
+
+    @Test
+    fun tracksConnectionModeAndAwaitsEnvironmentBeforeDialing() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverPool = Executors.newCachedThreadPool()
+        val dev = sampleProfile("dev-relay-badge", "Desktop-Relay")
+        val envGate = CompletableDeferred<Unit>()
+        val envAwaited = AtomicInteger(0)
+        val observedModes = mutableListOf<ConnectionMode?>()
+
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    val transport = createInMemoryAutoAckTransport(serverPool)
+                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+                    val session = WindSendSession(
+                        connection = transport,
+                        localDeviceName = "Pixel-Unit",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    )
+                    OpenedSession(session, ConnectionMode.RELAY)
+                },
+                awaitEnvironmentReady = {
+                    envAwaited.incrementAndGet()
+                    envGate.await()
+                },
+            )
+            val collector = scope.launch {
+                coordinator.activeTransfers.collect { map ->
+                    map[dev.id]?.connectionMode?.let { mode ->
+                        synchronized(observedModes) { observedModes.add(mode) }
+                    }
+                }
+            }
+
+            val handle = coordinator.startUpload(
+                deviceId = dev.id,
+                resolveBatch = { ResolvedUploadBatch(singleFilePlan("relay.bin", ByteArray(4096) { 5 })) },
+            )
+            delay(30L)
+            assertEquals(1, envAwaited.get())
+            envGate.complete(Unit)
+
+            val outcome = handle.awaitOutcome()
+            collector.cancel()
+            assertTrue("Expected Success, got $outcome", outcome is TransferOutcome.Success)
+            assertTrue(
+                "ActiveTransferState must expose ConnectionMode.RELAY for non-blocking UI badge",
+                synchronized(observedModes) { ConnectionMode.RELAY in observedModes },
+            )
+        } finally {
+            scope.cancel()
+            serverPool.shutdownNow()
+        }
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,
         connector: SessionConnector,
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
         onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
+        awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
         executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
     ): TransferCoordinator {
@@ -379,6 +473,7 @@ class TransferCoordinatorTest {
             localDeviceNameProvider = { "Pixel-Unit" },
             connectorFactory = { _, _, _ -> connector },
             onSingleImageDownloaded = onSingleImageDownloaded,
+            awaitEnvironmentReady = awaitEnvironmentReady,
             executionObserver = executionObserver,
             diagnostics = diagnostics,
         )

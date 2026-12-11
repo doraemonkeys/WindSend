@@ -203,6 +203,110 @@ class RelayProtocolIntegrationTest {
         }
     }
 
+    @Test
+    fun `persists derived KDF salt cache even when relay returns DEVICE_BUSY or DEVICE_OFFLINE`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "cache-peer.internal")
+        val password = "cache-persist-password"
+        val saltBytes = byteArrayOf(10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 1, 2, 3, 4)
+
+        MockWindSendTlsServer(certPair = certPair).use { desktopServer ->
+            MockRelayServer(
+                password = password,
+                saltBytes = saltBytes,
+                targetDesktop = desktopServer,
+                expectedRouteId = RelayRouteId.fromSecretKeyHex(desktopServer.secretKeyHex),
+            ).use { relayServer ->
+                val diagnostics = DiagnosticRecorder()
+                val tlsConnector = JvmTlsSocketConnector()
+                val relayConnector = RelayConnector(
+                    tlsUpgrader = tlsConnector,
+                    diagnostics = diagnostics,
+                    busyRetryDelayMs = 15L,
+                )
+                val cachedRef = AtomicReference<RelayKdfCache?>(null)
+                val relayEndpoint = DeviceEndpoint("127.0.0.1", relayServer.port)
+                val uncachedProfile = DeviceProfile(
+                    id = "dev-cache-test",
+                    name = "CachePC",
+                    ip = "",
+                    secretKeyHex = desktopServer.secretKeyHex,
+                    trustedCertificatePem = certPair.caPem,
+                    enableRelay = true,
+                    onlyUseRelay = true,
+                    relayServerAddress = relayEndpoint.authority,
+                    relaySecretKey = password,
+                )
+
+                // 1. DEVICE_OFFLINE on first uncached connect must STILL persist the negotiated KDF salt cache.
+                relayServer.forceOffline.set(true)
+                assertThrows(ProtocolException.RelayDeviceOffline::class.java) {
+                    runBlocking {
+                        relayConnector.openRelayTunnel(
+                            profile = uncachedProfile,
+                            timeoutMs = 5_000,
+                            onKdfCacheUpdated = { cachedRef.set(it) },
+                        )
+                    }
+                }
+                assertNotNull(cachedRef.get(), "KDF cache must persist even after DEVICE_OFFLINE")
+                assertEquals(1, relayServer.saltMismatchResponses.get())
+
+                // 2. DEVICE_BUSY retries starting from uncached profile must reuse the salt from attempt #1.
+                relayServer.forceOffline.set(false)
+                relayServer.busyResponsesRemaining.set(2)
+                val busyCachedRef = AtomicReference<RelayKdfCache?>(null)
+                val conn = relayConnector.openRelayTunnel(
+                    profile = uncachedProfile,
+                    timeoutMs = 5_000,
+                    onKdfCacheUpdated = { busyCachedRef.set(it) },
+                )
+                conn.close()
+                assertNotNull(busyCachedRef.get())
+                assertEquals(
+                    2,
+                    relayServer.saltMismatchResponses.get(),
+                    "Busy retries must reuse the salt derived during attempt #1 without extra salt mismatches",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `relay ping uses extended read timeout beyond direct LAN 1_5s probe window`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "slow-ping.internal")
+        MockWindSendTlsServer(certPair = certPair).use { desktopServer ->
+            desktopServer.pingDelayMs.set(1_700L)
+            MockRelayServer(
+                password = null,
+                saltBytes = null,
+                targetDesktop = desktopServer,
+                expectedRouteId = RelayRouteId.fromSecretKeyHex(desktopServer.secretKeyHex),
+            ).use { relayServer ->
+                val diagnostics = DiagnosticRecorder()
+                val tlsConnector = JvmTlsSocketConnector()
+                val client = WindSendClient(
+                    connectionFactory = tlsConnector,
+                    diagnostics = diagnostics,
+                    relayConnector = RelayConnector(tlsConnector, diagnostics),
+                )
+                val profile = DeviceProfile(
+                    id = "dev-slow-relay-ping",
+                    name = "FarAwayPC",
+                    ip = "",
+                    secretKeyHex = desktopServer.secretKeyHex,
+                    trustedCertificatePem = certPair.caPem,
+                    enableRelay = true,
+                    onlyUseRelay = true,
+                    relayServerAddress = DeviceEndpoint("127.0.0.1", relayServer.port).authority,
+                    relaySecretKey = null,
+                )
+
+                // Default timeoutMs is 1_500ms (LAN probe), but relay ping must use >= 5_000ms read timeout.
+                client.ping(profile = profile, localDeviceName = "Pixel-5G")
+            }
+        }
+    }
+
     /**
      * In-process mock of WindSend's Go relay server implementing exact wire framing, X25519 ECDH,
      * PBKDF2 KDF salt negotiation, PING, and RELAY socket bridging into [MockWindSendTlsServer].

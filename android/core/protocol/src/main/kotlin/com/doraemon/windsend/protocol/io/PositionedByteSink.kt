@@ -51,6 +51,12 @@ interface PositionedByteSink : Closeable {
     fun abort()
 }
 
+private enum class SinkLifecycle {
+    OPEN,
+    COMMITTED,
+    ABORTED,
+}
+
 /**
  * [PositionedByteSink] backed directly by a NIO [FileChannel].
  *
@@ -64,7 +70,8 @@ class FileChannelByteSink(
     private val onAbort: () -> Unit = {},
 ) : PositionedByteSink {
     private val closed = AtomicBoolean(false)
-    private val finalized = AtomicBoolean(false)
+    private val lifecycleLock = Any()
+    private var lifecycle: SinkLifecycle = SinkLifecycle.OPEN
 
     override val supportsRandomAccess: Boolean = true
 
@@ -74,15 +81,32 @@ class FileChannelByteSink(
     }
 
     override fun commit() {
-        if (!finalized.compareAndSet(false, true)) return
-        closeChannels()
-        onCommit()
+        synchronized(lifecycleLock) {
+            when (lifecycle) {
+                SinkLifecycle.COMMITTED -> return
+                SinkLifecycle.ABORTED -> throw IOException("Cannot commit an aborted sink")
+                SinkLifecycle.OPEN -> Unit
+            }
+            try {
+                closeChannels()
+                onCommit()
+                lifecycle = SinkLifecycle.COMMITTED
+            } catch (err: Throwable) {
+                // Mark ABORTED and run onAbort immediately so failed close/IS_PENDING updates never
+                // leave corrupt files or pending MediaStore rows behind even if caller skips abort().
+                lifecycle = SinkLifecycle.ABORTED
+                runCatching { closeChannels() }
+                runCatching { onAbort() }
+                throw err
+            }
+        }
     }
 
     override fun abort() {
-        val shouldClean = finalized.compareAndSet(false, true)
-        runCatching { closeChannels() }
-        if (shouldClean) {
+        synchronized(lifecycleLock) {
+            if (lifecycle != SinkLifecycle.OPEN) return
+            lifecycle = SinkLifecycle.ABORTED
+            runCatching { closeChannels() }
             runCatching { onAbort() }
         }
     }
@@ -145,7 +169,8 @@ class SequentialStreamByteSink(
 ) : PositionedByteSink {
     private var cursor: Long = 0L
     private val closed = AtomicBoolean(false)
-    private val finalized = AtomicBoolean(false)
+    private val lifecycleLock = Any()
+    private var lifecycle: SinkLifecycle = SinkLifecycle.OPEN
 
     override val supportsRandomAccess: Boolean = false
 
@@ -170,16 +195,31 @@ class SequentialStreamByteSink(
     }
 
     override fun commit() {
-        if (!finalized.compareAndSet(false, true)) return
-        output.flush()
-        closeStreams()
-        onCommit()
+        synchronized(lifecycleLock) {
+            when (lifecycle) {
+                SinkLifecycle.COMMITTED -> return
+                SinkLifecycle.ABORTED -> throw IOException("Cannot commit an aborted sink")
+                SinkLifecycle.OPEN -> Unit
+            }
+            try {
+                output.flush()
+                closeStreams()
+                onCommit()
+                lifecycle = SinkLifecycle.COMMITTED
+            } catch (err: Throwable) {
+                lifecycle = SinkLifecycle.ABORTED
+                runCatching { closeStreams() }
+                runCatching { onAbort() }
+                throw err
+            }
+        }
     }
 
     override fun abort() {
-        val shouldClean = finalized.compareAndSet(false, true)
-        runCatching { closeStreams() }
-        if (shouldClean) {
+        synchronized(lifecycleLock) {
+            if (lifecycle != SinkLifecycle.OPEN) return
+            lifecycle = SinkLifecycle.ABORTED
+            runCatching { closeStreams() }
             runCatching { onAbort() }
         }
     }

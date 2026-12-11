@@ -196,6 +196,9 @@ class AppGraph(
                 ) != null
             }
         },
+        awaitEnvironmentReady = { profile ->
+            awaitTransferEnvironmentReady(needsNetworkSnapshot = profile.canUseRelay || profile.autoSelect)
+        },
         executionObserver = transferForegroundController,
         diagnostics = diagnostics,
     )
@@ -224,6 +227,7 @@ class AppGraph(
         downloadStorageStore = downloadStorageStore,
         transferCoordinator = transferCoordinator,
         shareShortcuts = shareShortcuts,
+        awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
     )
     val lanPrewarmCoordinator: LanPrewarmCoordinator = LanPrewarmCoordinator(
         scope = backgroundScope,
@@ -306,7 +310,20 @@ class AppGraph(
         backgroundScope.launch {
             startupReady.await()
             shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+            uploadResolver.cleanupOrphanedSpoolFiles()
             lanPrewarmCoordinator.triggerIfEligible(reason = "first_frame")
+        }
+    }
+
+    /**
+     * Ensures settings (custom localDeviceName / save directories) and, when routing may consult
+     * LAN transport availability, the initial network snapshot have hydrated before dialing.
+     * Warm processes hit a completed deferred with zero suspension overhead.
+     */
+    suspend fun awaitTransferEnvironmentReady(needsNetworkSnapshot: Boolean) {
+        settingsStore.awaitHydrated()
+        if (needsNetworkSnapshot) {
+            networkMonitor.awaitInitialSnapshot()
         }
     }
 

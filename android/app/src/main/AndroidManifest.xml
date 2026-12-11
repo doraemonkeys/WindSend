@@ -42,7 +42,7 @@
 
         <activity
             android:name=".share.ShareReceiverActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|locale|layoutDirection|fontScale|density"
             android:excludeFromRecents="true"
             android:exported="true"
             android:theme="@style/Theme.WindSend.ShareSheet">

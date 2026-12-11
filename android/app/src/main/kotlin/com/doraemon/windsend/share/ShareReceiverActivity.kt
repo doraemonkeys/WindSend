@@ -245,6 +245,12 @@ class ShareReceiverActivity : ComponentActivity() {
 
         activeSendJob = lifecycleScope.launch {
             try {
+                // Keep the sheet UI non-blocking on cold start, then synchronize settings and the
+                // initial network snapshot right before dialing so cold cellular Direct Share
+                // never stalls on a dead 2s LAN TCP timeout or sends a fallback Build.MODEL name.
+                graph.awaitTransferEnvironmentReady(
+                    needsNetworkSnapshot = device.canUseRelay || device.autoSelect,
+                )
                 when (val content = payload) {
                     SharedPayload.Empty -> finish()
 
@@ -320,12 +326,25 @@ class ShareReceiverActivity : ComponentActivity() {
         val device = activeSendingDevice ?: return false
         val filesPayload = payload as? SharedPayload.Files ?: return false
 
-        handedOffToBackground = true
-        // Transfer temporary URI read permissions to TransferForegroundService immediately while
-        // this Activity is still leaving foreground so finish() never revokes content:// grants.
-        graph.transferForegroundController.promoteForBackgroundHandoff(reason = reason) {
+        // Transfer temporary URI read permissions to TransferForegroundService BEFORE finishing
+        // this Activity. If Android refuses FGS promotion, keep the sheet alive so content://
+        // grants stay valid until the upload completes rather than crashing with SecurityException.
+        val promoted = graph.transferForegroundController.promoteForBackgroundHandoff(reason = reason) {
             TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
         }
+        if (!promoted) {
+            val stillActive = graph.activeTransfers.value.containsKey(device.id)
+            if (showToast && stillActive) {
+                Toast.makeText(
+                    applicationContext,
+                    getString(R.string.share_background_handoff_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            return false
+        }
+
+        handedOffToBackground = true
         graph.trackBackgroundShareUpload(
             handle = handle,
             deviceId = device.id,

@@ -14,18 +14,15 @@ import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
-import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.SessionConnector
-import com.doraemon.windsend.protocol.transfer.UploadResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,112 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-
-enum class TransferDirection {
-    UPLOAD,
-    DOWNLOAD,
-}
-
-enum class TransferPhase {
-    PREPARING,
-    TRANSFERRING,
-}
-
-data class ActiveTransferState(
-    val transferId: String,
-    val deviceId: String,
-    val deviceName: String,
-    val direction: TransferDirection,
-    val phase: TransferPhase,
-    val startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
-    val transferredBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val completedFiles: Int = 0,
-    val totalFiles: Int = 0,
-    val currentFileName: String = "",
-    val bytesPerSecond: Long = 0L,
-) {
-    val progressFraction: Float?
-        get() = when {
-            phase == TransferPhase.PREPARING -> null
-            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-            totalFiles > 0 -> (completedFiles.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f)
-            else -> 1f
-        }
-}
-
-sealed interface CompletedTransfer {
-    data class Uploaded(val result: UploadResult) : CompletedTransfer
-
-    data class Downloaded(
-        val result: DownloadResult,
-        val copiedSingleImageToClipboard: Boolean = false,
-    ) : CompletedTransfer
-}
-
-enum class TransferFailureKind {
-    DEVICE_NOT_FOUND,
-    DEVICE_BUSY_LOCAL,
-    NO_FILES_TO_UPLOAD,
-    NO_FILES_TO_DOWNLOAD,
-    SERVER_REJECTED,
-    PROTOCOL_OR_IO,
-}
-
-sealed interface TransferOutcome {
-    val deviceId: String
-    val deviceName: String
-    val direction: TransferDirection
-
-    data class Success(
-        override val deviceId: String,
-        override val deviceName: String,
-        override val direction: TransferDirection,
-        val completed: CompletedTransfer,
-        val diagnosticOpId: String? = null,
-    ) : TransferOutcome
-
-    data class Cancelled(
-        override val deviceId: String,
-        override val deviceName: String,
-        override val direction: TransferDirection,
-        val diagnosticOpId: String? = null,
-    ) : TransferOutcome
-
-    data class Failed(
-        override val deviceId: String,
-        override val deviceName: String,
-        override val direction: TransferDirection,
-        val failureKind: TransferFailureKind = TransferFailureKind.PROTOCOL_OR_IO,
-        val errorKind: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,
-        val diagnosticOpId: String? = null,
-        val detailMessage: String? = null,
-        val serverStatusCode: Int? = null,
-    ) : TransferOutcome
-}
-
-data class TransferCompletionEvent(
-    val transferId: String,
-    val outcome: TransferOutcome,
-)
-
-class TransferHandle(
-    val transferId: String,
-    private val cancelAction: () -> Unit,
-    private val outcomeDeferred: Deferred<TransferOutcome>,
-) {
-    fun cancel() = cancelAction()
-
-    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
-}
-
-fun interface TransferExecutionObserver {
-    fun onActiveTransfersChanged(activeTransfers: Map<String, ActiveTransferState>)
-
-    companion object {
-        val NoOp: TransferExecutionObserver = TransferExecutionObserver {}
-    }
-}
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Application-scoped coordinator owning active upload and download lifecycles independently of
@@ -166,6 +58,7 @@ class TransferCoordinator(
     private val localDeviceNameProvider: () -> String,
     private val connectorFactory: (DeviceProfile, String, Boolean) -> SessionConnector,
     private val onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
+    private val awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
     private val executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
     private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
 ) {
@@ -297,8 +190,30 @@ class TransferCoordinator(
             totalFiles = initialTotalFiles,
         )
 
+        val finalized = AtomicBoolean(false)
+        fun finalizeTransfer(outcome: TransferOutcome) {
+            if (!finalized.compareAndSet(false, true)) return
+            val snapshotAfterFinish = synchronized(lock) {
+                if (activeJobsByDevice[deviceId]?.transferId == transferId) {
+                    activeJobsByDevice.remove(deviceId)
+                }
+                var updated: Map<String, ActiveTransferState> = emptyMap()
+                _activeTransfers.update { current ->
+                    updated = if (current[deviceId]?.transferId == transferId) current - deviceId else current
+                    updated
+                }
+                updated
+            }
+            runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
+            outcomeDeferred.complete(outcome)
+            if (emitGlobalCompletionEvent) {
+                _completionEvents.tryEmit(
+                    TransferCompletionEvent(transferId = transferId, outcome = outcome),
+                )
+            }
+        }
+
         var launchedJob: Job? = null
-        var snapshotAfterClaim: Map<String, ActiveTransferState>? = null
         val claimed = synchronized(lock) {
             if (activeJobsByDevice.containsKey(deviceId)) {
                 false
@@ -317,30 +232,11 @@ class TransferCoordinator(
                             diagnosticOpId = diagnosticOpId,
                         )
                     }
-                    val snapshotAfterFinish = synchronized(lock) {
-                        if (activeJobsByDevice[deviceId]?.transferId == transferId) {
-                            activeJobsByDevice.remove(deviceId)
-                        }
-                        var updated: Map<String, ActiveTransferState> = emptyMap()
-                        _activeTransfers.update { current ->
-                            updated = if (current[deviceId]?.transferId == transferId) current - deviceId else current
-                            updated
-                        }
-                        updated
-                    }
-                    runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
-                    outcomeDeferred.complete(outcome)
-                    if (emitGlobalCompletionEvent) {
-                        _completionEvents.tryEmit(
-                            TransferCompletionEvent(transferId = transferId, outcome = outcome),
-                        )
-                    }
+                    finalizeTransfer(outcome)
                 }
                 activeJobsByDevice[deviceId] = ActiveJobEntry(transferId = transferId, job = created)
                 _activeTransfers.update { current ->
-                    val next = current + (deviceId to initialState)
-                    snapshotAfterClaim = next
-                    next
+                    current + (deviceId to initialState)
                 }
                 launchedJob = created
                 true
@@ -371,10 +267,23 @@ class TransferCoordinator(
             }
             return TransferHandle(transferId = transferId, cancelAction = {}, outcomeDeferred = outcomeDeferred)
         }
-        snapshotAfterClaim?.let { snapshot ->
-            runCatching { executionObserver.onActiveTransfersChanged(snapshot) }
+        val job = launchedJob!!
+        // Safety net for CoroutineStart.LAZY: if the job or parent scope is cancelled before
+        // start() executes the body, invokeOnCompletion still runs and releases the per-device lock.
+        job.invokeOnCompletion {
+            finalizeTransfer(
+                TransferOutcome.Cancelled(
+                    deviceId = initialProfile.id,
+                    deviceName = initialProfile.name,
+                    direction = direction,
+                    diagnosticOpId = diagnosticOpId,
+                ),
+            )
         }
-        launchedJob!!.start()
+        if (!finalized.get()) {
+            runCatching { executionObserver.onActiveTransfersChanged(_activeTransfers.value) }
+        }
+        job.start()
 
         return TransferHandle(
             transferId = transferId,
@@ -424,6 +333,7 @@ class TransferCoordinator(
                 // uploads promote to FGS immediately while the Activity is still in foreground.
                 runCatching { executionObserver.onActiveTransfersChanged(_activeTransfers.value) }
 
+                resolveProfile(deviceId)?.let { awaitEnvironmentReady(it) }
                 val localName = localDeviceNameProvider()
                 val preferDirectFirst = batch.plan.totalBytes > TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES
                 var opAccepted = false
@@ -444,7 +354,12 @@ class TransferCoordinator(
                         deviceId = currentProfile.id,
                         connector = connectorFactory(currentProfile, localName, preferDirectFirst),
                         maxConcurrency = currentProfile.uploadThreads.coerceAtLeast(1),
-                        onOperationAccepted = { opAccepted = true },
+                        onOperationAccepted = { mode ->
+                            opAccepted = true
+                            updateTransferState(deviceId, transferId) { state ->
+                                state.copy(connectionMode = mode)
+                            }
+                        },
                         onProgress = { snap ->
                             updateTransferState(deviceId, transferId) { state ->
                                 state.copy(
@@ -525,6 +440,7 @@ class TransferCoordinator(
                 )
             }
 
+            resolveProfile(deviceId)?.let { awaitEnvironmentReady(it) }
             val localName = localDeviceNameProvider()
             val preferDirectFirst = plan.totalBytes > TransportRouter.LARGE_TRANSFER_DIRECT_FIRST_BYTES
             var firstResponseAccepted = false
@@ -544,7 +460,12 @@ class TransferCoordinator(
                     connector = connectorFactory(currentProfile, localName, preferDirectFirst),
                     destinationFactory = destinationFactoryProvider(),
                     maxConcurrency = currentProfile.downloadThreads.coerceAtLeast(1),
-                    onFirstResponseAccepted = { firstResponseAccepted = true },
+                    onFirstResponseAccepted = { mode ->
+                        firstResponseAccepted = true
+                        updateTransferState(deviceId, transferId) { state ->
+                            state.copy(connectionMode = mode)
+                        }
+                    },
                     onProgress = { snap ->
                         updateTransferState(deviceId, transferId) { state ->
                             state.copy(

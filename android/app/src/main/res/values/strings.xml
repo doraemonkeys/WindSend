@@ -63,6 +63,7 @@
     <string name="feedback_share_failed">No app available to share this item</string>
     <string name="transfer_preparing">Preparing files…</string>
     <string name="transfer_preparing_download">Preparing download…</string>
+    <string name="transfer_mode_relay">Relay</string>
     <string name="transfer_cancel">Cancel transfer</string>
     <string name="transfer_sent_dirs">Created folders on %1$s</string>
     <plurals name="transfer_sent_files_summary">
@@ -108,6 +109,7 @@
     <string name="share_failed_toast">Failed to send to %1$s: %2$s</string>
     <string name="share_continue_background">Background</string>
     <string name="share_continuing_in_background">Continuing upload to %1$s in background</string>
+    <string name="share_background_handoff_failed">Background mode unavailable right now; keeping sheet open until upload finishes</string>
     <string name="share_retry">Retry</string>
     <string name="share_switch_device">Switch device</string>
     <string name="share_empty_payload">Nothing shareable was received</string>

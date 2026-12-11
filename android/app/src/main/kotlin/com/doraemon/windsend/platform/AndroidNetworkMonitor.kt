@@ -10,6 +10,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
 import com.doraemon.windsend.protocol.device.NetworkSnapshot
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -30,14 +31,33 @@ class AndroidNetworkMonitor(
     private val generationCounter = AtomicLong(0L)
     private val lastActiveNetworkKey = AtomicReference<String?>(null)
     private val snapshotRef = AtomicReference(NetworkSnapshot(generation = 0L, hasLanTransport = true))
+    private val initialSnapshotReady = CompletableDeferred<Unit>()
 
     @Volatile
     private var registered = false
 
+    suspend fun awaitInitialSnapshot() {
+        if (initialSnapshotReady.isCompleted) return
+        initialSnapshotReady.await()
+    }
+
     fun registerAsync() {
-        if (registered) return
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        refreshFromActiveNetwork(manager, emitLog = false)
+        if (registered) {
+            initialSnapshotReady.complete(Unit)
+            return
+        }
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (manager == null) {
+            initialSnapshotReady.complete(Unit)
+            return
+        }
+        try {
+            // Publish the initial active-network snapshot before registering callbacks so cold
+            // cellular Direct Share skips dead 2s LAN dials without waiting on callback registration.
+            refreshFromActiveNetwork(manager, emitLog = false)
+        } finally {
+            initialSnapshotReady.complete(Unit)
+        }
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {

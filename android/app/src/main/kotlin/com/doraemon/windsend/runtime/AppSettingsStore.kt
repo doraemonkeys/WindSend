@@ -13,6 +13,7 @@ import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -38,44 +39,55 @@ class AppSettingsStore(
         ),
     )
 
+    private val hydrated = CompletableDeferred<Unit>()
+
     val settings: StateFlow<AppUiSettings> = store.settings
 
-    suspend fun hydrate() {
-        val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val theme = prefs.getString(KEY_THEME_PREF, null)
-            ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
-        val seed = prefs.getString(KEY_COLOR_SEED, null)
-            ?.let { name -> AppColorSeed.entries.firstOrNull { it.name == name } }
-        val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
-        val level = prefs.getString(KEY_LOG_LEVEL, null)
-            ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
-        val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
-        val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
-        val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
-        val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
-            ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
-        val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
-        val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
-        val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
-        val effectiveLanguage = AppLocaleManager.currentLanguage(
-            context = applicationContext,
-            fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
-        )
+    suspend fun awaitHydrated() {
+        if (hydrated.isCompleted) return
+        hydrated.await()
+    }
 
-        val merged = store.applyHydrated(
-            themePreference = theme,
-            colorSeed = seed,
-            useDynamicColor = dynamic,
-            diagnosticMinLevel = level,
-            localDeviceName = localName,
-            fileSaveTreeUri = fileSaveTree,
-            imageSaveTreeUri = imageSaveTree,
-            pullSyncPolicy = pullSyncPolicy,
-            pullSyncDeviceId = pullSyncDeviceId,
-            notificationPermissionPrompted = notificationPrompted,
-            appLanguage = effectiveLanguage,
-        )
-        diagnostics.minLevel = merged.diagnosticMinLevel
+    suspend fun hydrate() {
+        try {
+            val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = prefs.getString(KEY_THEME_PREF, null)
+                ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
+            val seed = prefs.getString(KEY_COLOR_SEED, null)
+                ?.let { name -> AppColorSeed.entries.firstOrNull { it.name == name } }
+            val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
+            val level = prefs.getString(KEY_LOG_LEVEL, null)
+                ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
+            val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
+            val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
+            val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
+            val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
+                ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
+            val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
+            val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
+            val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
+            val effectiveLanguage = AppLocaleManager.currentLanguage(
+                context = applicationContext,
+                fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
+            )
+
+            val merged = store.applyHydrated(
+                themePreference = theme,
+                colorSeed = seed,
+                useDynamicColor = dynamic,
+                diagnosticMinLevel = level,
+                localDeviceName = localName,
+                fileSaveTreeUri = fileSaveTree,
+                imageSaveTreeUri = imageSaveTree,
+                pullSyncPolicy = pullSyncPolicy,
+                pullSyncDeviceId = pullSyncDeviceId,
+                notificationPermissionPrompted = notificationPrompted,
+                appLanguage = effectiveLanguage,
+            )
+            diagnostics.minLevel = merged.diagnosticMinLevel
+        } finally {
+            hydrated.complete(Unit)
+        }
     }
 
     fun markNotificationPermissionPrompted() {

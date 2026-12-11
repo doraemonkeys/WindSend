@@ -2,11 +2,15 @@ package com.doraemon.windsend.protocol.io
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
@@ -15,6 +19,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class FileChannelByteSourceTest {
     @TempDir
@@ -81,5 +86,57 @@ class FileChannelByteSourceTest {
         source.close()
 
         assertTrue(ownerClosed.get())
+    }
+
+    @Test
+    fun `FileChannelByteSink cleans up via onAbort when commit fails and keeps abort idempotent`() {
+        val target = tempDir.resolve("pending-file.bin")
+        val abortCount = AtomicInteger(0)
+        val sink = FileChannelByteSink.create(
+            path = target,
+            onCommit = { throw IOException("Simulated MediaStore IS_PENDING update failure") },
+            onAbort = {
+                abortCount.incrementAndGet()
+                Files.deleteIfExists(target)
+            },
+        )
+        sink.writeAt(0L, ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4)))
+
+        assertThrows(IOException::class.java) { sink.commit() }
+        assertEquals(1, abortCount.get(), "Failed commit must invoke onAbort immediately")
+        assertFalse(Files.exists(target), "Failed commit must delete incomplete file")
+
+        // Subsequent abort() from outer finally must be idempotent.
+        sink.abort()
+        assertEquals(1, abortCount.get())
+        assertThrows(IOException::class.java) { sink.commit() }
+    }
+
+    @Test
+    fun `SequentialStreamByteSink cleans up via onAbort when flush fails during commit`() {
+        val abortCount = AtomicInteger(0)
+        val closed = AtomicBoolean(false)
+        val failingStream = object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun flush() {
+                throw IOException("ENOSPC on flush")
+            }
+
+            override fun close() {
+                closed.set(true)
+            }
+        }
+        val sink = SequentialStreamByteSink(
+            output = failingStream,
+            onAbort = { abortCount.incrementAndGet() },
+        )
+        sink.writeAt(0L, ByteBuffer.wrap(byteArrayOf(9, 8, 7)))
+
+        assertThrows(IOException::class.java) { sink.commit() }
+        assertTrue(closed.get())
+        assertEquals(1, abortCount.get())
+
+        sink.abort()
+        assertEquals(1, abortCount.get())
     }
 }
