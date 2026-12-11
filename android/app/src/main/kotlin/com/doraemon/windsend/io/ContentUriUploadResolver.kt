@@ -26,11 +26,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.util.Collections
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -80,20 +75,20 @@ interface UploadBatchResolver {
  */
 class ContentUriUploadResolver(
     context: Context,
-    private val spoolRootDir: File,
+    spoolRootDir: File,
     private val diagnostics: DiagnosticRecorder,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : UploadBatchResolver {
-    private val contentResolver: ContentResolver = context.contentResolver
-    private val liveSpoolFiles: MutableSet<File> =
-        Collections.newSetFromMap(ConcurrentHashMap<File, Boolean>())
+    private val appContext: Context = context.applicationContext
+    private val contentResolver: ContentResolver = appContext.contentResolver
+    private val spoolStore = UploadSpoolStore(contentResolver, spoolRootDir)
 
     /**
      * Removes orphaned `spool-*.tmp` files left behind by a previous killed/crashed process without
      * touching any spool file currently owned by an active upload.
      */
     suspend fun cleanupOrphanedSpoolFiles(): Int = withContext(ioDispatcher) {
-        val removed = cleanupOrphanedSpoolFiles(spoolRootDir, liveSpoolFiles)
+        val removed = spoolStore.cleanupOrphanedFiles()
         if (removed > 0) {
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
@@ -125,7 +120,7 @@ class ContentUriUploadResolver(
                     displayName = meta.displayName,
                     cursorSize = meta.sizeBytes,
                     mimeType = meta.mimeType,
-                    isVirtualDocument = false,
+                    isVirtualDocument = null,
                     probeSeekable = true,
                     tempFiles = tempFiles,
                     opId = opId,
@@ -144,10 +139,10 @@ class ContentUriUploadResolver(
                 )
             }
         } catch (err: SecurityException) {
-            releaseTempFiles(tempFiles)
+            spoolStore.releaseAll(tempFiles)
             throw ProtocolException.StoragePermission("Read permission denied while resolving upload files", err)
         } catch (err: Throwable) {
-            releaseTempFiles(tempFiles)
+            spoolStore.releaseAll(tempFiles)
             throw err
         }
 
@@ -162,7 +157,7 @@ class ContentUriUploadResolver(
             plan = plan,
             historyItems = historyItems,
             tempSpoolFiles = tempFiles,
-            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+            onReleaseTempFile = spoolStore::markReleased,
         )
     }
 
@@ -196,16 +191,16 @@ class ContentUriUploadResolver(
                     displayName = ensuredName,
                     cursorSize = meta.sizeBytes,
                     mimeType = effectiveMime,
-                    isVirtualDocument = false,
+                    isVirtualDocument = null,
                     probeSeekable = true,
                     tempFiles = tempFiles,
                     opId = opId,
                 )
             } catch (err: SecurityException) {
-                releaseTempFiles(tempFiles)
+                spoolStore.releaseAll(tempFiles)
                 throw ProtocolException.StoragePermission("Read permission denied for clipboard image", err)
             } catch (err: Throwable) {
-                releaseTempFiles(tempFiles)
+                spoolStore.releaseAll(tempFiles)
                 throw err
             }
         } else {
@@ -245,7 +240,7 @@ class ContentUriUploadResolver(
             plan = plan,
             historyItems = listOf(historyItem),
             tempSpoolFiles = tempFiles,
-            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+            onReleaseTempFile = spoolStore::markReleased,
         )
     }
 
@@ -322,8 +317,10 @@ class ContentUriUploadResolver(
                             val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
                             val isVirtual = (flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0
                             // Avoid per-file openFileDescriptor Binder IPCs inside large folders when
-                            // SAF already reports a non-virtual file with an exact byte size.
-                            val needsProbe = isVirtual || size == null || size < 0L
+                            // SAF already reports a non-virtual file with a positive byte size.
+                            // Probe 0-byte entries because some cloud/pipe providers use SIZE = 0 to
+                            // signal unknown length rather than a genuinely empty file.
+                            val needsProbe = isVirtual || size == null || size <= 0L
                             val entry = buildEntryForUri(
                                 uri = childUri,
                                 relativePath = relativePath,
@@ -364,10 +361,10 @@ class ContentUriUploadResolver(
                 }
             }
         } catch (err: SecurityException) {
-            releaseTempFiles(tempFiles)
+            spoolStore.releaseAll(tempFiles)
             throw ProtocolException.StoragePermission("Read permission denied while scanning folder", err)
         } catch (err: Throwable) {
-            releaseTempFiles(tempFiles)
+            spoolStore.releaseAll(tempFiles)
             throw err
         }
 
@@ -382,7 +379,7 @@ class ContentUriUploadResolver(
             plan = plan,
             historyItems = historyItems,
             tempSpoolFiles = tempFiles,
-            onReleaseTempFile = { liveSpoolFiles.remove(it) },
+            onReleaseTempFile = spoolStore::markReleased,
         )
     }
 
@@ -392,12 +389,12 @@ class ContentUriUploadResolver(
         displayName: String,
         cursorSize: Long?,
         mimeType: String?,
-        isVirtualDocument: Boolean,
+        isVirtualDocument: Boolean?,
         probeSeekable: Boolean,
         tempFiles: MutableList<File>,
         opId: String?,
     ): UploadSourceEntry {
-        if (!probeSeekable && !isVirtualDocument && cursorSize != null && cursorSize >= 0L) {
+        if (!probeSeekable && isVirtualDocument == false && cursorSize != null && cursorSize > 0L) {
             return UploadSourceEntry(
                 relativePath = relativePath,
                 displayName = displayName,
@@ -407,7 +404,7 @@ class ContentUriUploadResolver(
             )
         }
 
-        if (!isVirtualDocument) {
+        if (isVirtualDocument != true) {
             val seekableSize = ContentUriByteSource.probeSeekableFileSize(contentResolver, uri)
             if (seekableSize != null) {
                 return UploadSourceEntry(
@@ -418,86 +415,52 @@ class ContentUriUploadResolver(
                     openSource = { ContentUriByteSource.openForUpload(contentResolver, uri, seekableSize) },
                 )
             }
-            if (cursorSize != null && cursorSize >= 0L) {
-                return UploadSourceEntry(
-                    relativePath = relativePath,
-                    displayName = displayName,
-                    sizeBytes = cursorSize,
-                    readMode = UploadReadMode.SEQUENTIAL_STREAM,
-                    openSource = { ContentUriByteSource.openSequential(contentResolver, uri, cursorSize) },
-                )
-            }
         }
 
-        // Low-frequency fallback: non-seekable virtual/pipe document without upfront size.
-        val spooled = spoolToTempFile(uri, mimeType, isVirtualDocument)
+        // Only inspect DocumentsContract FLAG_VIRTUAL_DOCUMENT on the <1% non-seekable fallback
+        // path so high-frequency MediaStore/FileProvider shares pay zero extra IPC and never pass
+        // unsupported Document columns to MediaProvider.
+        val effectiveVirtual = isVirtualDocument ?: queryIsVirtualDocument(uri)
+        if (shouldTrustNonSeekableCursorSize(cursorSize, isVirtualDocument = effectiveVirtual)) {
+            val knownSize = cursorSize!!
+            return UploadSourceEntry(
+                relativePath = relativePath,
+                displayName = displayName,
+                sizeBytes = knownSize,
+                readMode = UploadReadMode.SEQUENTIAL_STREAM,
+                openSource = { ContentUriByteSource.openSequential(contentResolver, uri, knownSize) },
+            )
+        }
+
+        // Low-frequency fallback: non-seekable virtual/pipe document without trustworthy size.
+        val spooled = spoolStore.spool(uri, mimeType, effectiveVirtual)
         tempFiles.add(spooled.file)
+        val exportedExt = spooled.exportedMimeType?.let {
+            MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
+        }
+        val (resolvedDisplayName, resolvedRelativePath) = if (effectiveVirtual) {
+            resolveVirtualExportName(displayName, relativePath, exportedExt)
+        } else {
+            displayName to relativePath
+        }
         diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.STORAGE,
             event = "transfer.uri.spool_fallback",
             opId = opId,
             fields = mapOf(
-                "fileName" to displayName,
+                "fileName" to resolvedDisplayName,
                 "sizeBytes" to spooled.sizeBytes.toString(),
-                "virtual" to isVirtualDocument.toString(),
+                "virtual" to effectiveVirtual.toString(),
             ),
         )
         return UploadSourceEntry(
-            relativePath = relativePath,
-            displayName = displayName,
+            relativePath = resolvedRelativePath,
+            displayName = resolvedDisplayName,
             sizeBytes = spooled.sizeBytes,
             readMode = UploadReadMode.TEMP_SPOOL,
             openSource = { FileChannelByteSource.open(spooled.file.toPath()) },
         )
-    }
-
-    private suspend fun spoolToTempFile(
-        uri: Uri,
-        mimeType: String?,
-        isVirtualDocument: Boolean,
-    ): SpooledFile {
-        if (!spoolRootDir.exists()) {
-            spoolRootDir.mkdirs()
-        }
-        val tempFile = File(spoolRootDir, "$SPOOL_FILE_PREFIX${UUID.randomUUID()}.tmp")
-        liveSpoolFiles.add(tempFile)
-        var total = 0L
-        try {
-            val stream = if (isVirtualDocument) {
-                openVirtualInputStream(uri, mimeType)
-            } else {
-                contentResolver.openInputStream(uri)
-            } ?: throw IOException("Unable to open stream for $uri")
-
-            stream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buf = ByteArray(SPOOL_BUFFER_BYTES)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        if (read > 0) {
-                            output.write(buf, 0, read)
-                            total += read
-                        }
-                    }
-                    output.flush()
-                }
-            }
-            return SpooledFile(file = tempFile, sizeBytes = total)
-        } catch (err: Throwable) {
-            runCatching { tempFile.delete() }
-            liveSpoolFiles.remove(tempFile)
-            throw err
-        }
-    }
-
-    private fun releaseTempFiles(files: List<File>) {
-        for (file in files) {
-            runCatching { file.delete() }
-            liveSpoolFiles.remove(file)
-        }
     }
 
     private fun sniffUriImageMime(uri: Uri): String? {
@@ -515,11 +478,19 @@ class ContentUriUploadResolver(
         }.getOrNull()
     }
 
-    private fun openVirtualInputStream(uri: Uri, fallbackMimeType: String?): java.io.InputStream? {
-        val streamTypes = contentResolver.getStreamTypes(uri, "*/*")
-        val targetMime = streamTypes?.firstOrNull() ?: fallbackMimeType ?: "*/*"
-        val afd = contentResolver.openTypedAssetFileDescriptor(uri, targetMime, null)
-        return afd?.createInputStream() ?: contentResolver.openInputStream(uri)
+    private fun queryIsVirtualDocument(uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        if (!runCatching { DocumentsContract.isDocumentUri(appContext, uri) }.getOrDefault(false)) {
+            return false
+        }
+        return runCatching {
+            contentResolver.query(uri, VIRTUAL_FLAG_PROJECTION, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use false
+                val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                if (flagsIdx < 0 || cursor.isNull(flagsIdx)) return@use false
+                (cursor.getInt(flagsIdx) and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0
+            } ?: false
+        }.getOrDefault(false)
     }
 
     private fun queryFileMetadata(uri: Uri, fallbackIndex: Int): QueriedFileMeta {
@@ -624,28 +595,42 @@ class ContentUriUploadResolver(
 
     private data class DirWork(val documentId: String, val relativeDirPath: String)
     private data class QueriedFileMeta(val displayName: String, val sizeBytes: Long?, val mimeType: String?)
-    private data class SpooledFile(val file: File, val sizeBytes: Long)
 
     companion object {
-        private const val SPOOL_BUFFER_BYTES: Int = 64 * 1024
-        private const val SPOOL_FILE_PREFIX: String = "spool-"
         private const val IMAGE_MAGIC_HEADER_BYTES: Int = 16
+
+        /**
+         * Many non-seekable Android ContentProviders report `OpenableColumns.SIZE = 0` when length
+         * is unknown; trusting `0L` on a non-seekable stream would silently upload an empty file.
+         */
+        internal fun shouldTrustNonSeekableCursorSize(
+            cursorSize: Long?,
+            isVirtualDocument: Boolean,
+        ): Boolean = !isVirtualDocument && cursorSize != null && cursorSize > 0L
+
+        internal fun resolveVirtualExportName(
+            displayName: String,
+            relativePath: String,
+            exportedExtension: String?,
+        ): Pair<String, String> {
+            val cleanExt = exportedExtension?.trim()?.trimStart('.')?.takeIf { it.isNotEmpty() }
+                ?: return displayName to relativePath
+            if (displayName.contains('.')) return displayName to relativePath
+            val updatedName = "$displayName.$cleanExt"
+            val updatedRelPath = if (relativePath.endsWith("/$displayName")) {
+                "${relativePath.removeSuffix(displayName)}$updatedName"
+            } else if (relativePath == displayName) {
+                updatedName
+            } else {
+                "$relativePath.$cleanExt"
+            }
+            return updatedName to updatedRelPath
+        }
 
         internal fun cleanupOrphanedSpoolFiles(
             spoolRootDir: File,
             liveSpoolFiles: Set<File>,
-        ): Int {
-            val candidates = spoolRootDir.listFiles() ?: return 0
-            var removed = 0
-            for (file in candidates) {
-                if (!file.isFile || !file.name.startsWith(SPOOL_FILE_PREFIX)) continue
-                if (file in liveSpoolFiles) continue
-                if (runCatching { file.delete() }.getOrDefault(false)) {
-                    removed++
-                }
-            }
-            return removed
-        }
+        ): Int = UploadSpoolStore.cleanupOrphanedFiles(spoolRootDir, liveSpoolFiles)
 
         // Mirrors `windSend-rs/src/utils/util.rs::has_img_ext` so pushed <4 MiB clipboard images
         // trigger automatic desktop clipboard insertion on the server.
@@ -656,6 +641,10 @@ class ContentUriUploadResolver(
         private val FILE_QUERY_PROJECTION = arrayOf(
             OpenableColumns.DISPLAY_NAME,
             OpenableColumns.SIZE,
+        )
+
+        private val VIRTUAL_FLAG_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_FLAGS,
         )
 
         private val TREE_CHILD_PROJECTION = arrayOf(

@@ -35,7 +35,7 @@ internal class HistoryActionCoordinator(
     private val settings: AppUiSettings,
     private val nextDiagnosticOpId: () -> String,
     private val onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
-    private val onCopyText: (String) -> Unit,
+    private val onCopyText: (String) -> Boolean,
     private val onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     private val onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
     private val onUploadFilesToDevice: (deviceId: String, uris: List<Uri>, uriAccess: HistoryUriAccess) -> Unit,
@@ -120,8 +120,13 @@ internal class HistoryActionCoordinator(
                 if (text.isNullOrEmpty()) {
                     reportFeedback(resources.getString(R.string.history_text_unavailable), true)
                 } else {
-                    onCopyText(text)
-                    reportFeedback(resources.getString(R.string.history_copied_text), false)
+                    val copied = onCopyText(text)
+                    reportFeedback(
+                        resources.getString(
+                            if (copied) R.string.history_copied_text else R.string.history_copy_text_failed,
+                        ),
+                        !copied,
+                    )
                 }
             }
 

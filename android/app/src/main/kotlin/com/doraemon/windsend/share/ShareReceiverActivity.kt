@@ -294,7 +294,15 @@ class ShareReceiverActivity : ComponentActivity() {
                             opId = attemptOpId,
                         )
                         activeTransferHandle.value = handle
-                        when (val outcome = handle.awaitOutcome()) {
+                        val outcome = handle.awaitOutcome()
+                        // Clear active transfer handle immediately once upload completes so
+                        // onUserLeaveHint or "Background" during companion-text delivery cannot
+                        // hand off an already-completed upload and paste companion text twice.
+                        if (!handedOffToBackground) {
+                            activeTransferHandle.value = null
+                            activeSendingDevice = null
+                        }
+                        when (outcome) {
                             is TransferOutcome.Success -> {
                                 val caption = content.companionText
                                 if (!caption.isNullOrBlank()) {
@@ -366,6 +374,9 @@ class ShareReceiverActivity : ComponentActivity() {
         val handle = activeTransferHandle.value ?: return false
         val device = activeSendingDevice ?: return false
         val filesPayload = payload as? SharedPayload.Files ?: return false
+        if (graph.activeTransfers.value[device.id]?.transferId != handle.transferId) {
+            return false
+        }
 
         // Transfer temporary URI read permissions to TransferForegroundService BEFORE finishing
         // this Activity. If Android refuses FGS promotion, keep the sheet alive so content://

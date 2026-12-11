@@ -569,6 +569,65 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun retainsUploadContentUrisDuringActiveTransferAndClearsOnFinish() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverPool = Executors.newCachedThreadPool()
+        val dev = sampleProfile("dev-uri", "Desktop-Uri")
+        val releaseResolve = CompletableDeferred<Unit>()
+        val observedDuringObserver = mutableListOf<List<String>>()
+        lateinit var coordinator: TransferCoordinator
+
+        try {
+            coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    val transport = createInMemoryAutoAckTransport(executor = serverPool)
+                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+                    val session = WindSendSession(
+                        connection = transport,
+                        localDeviceName = "Pixel-Unit",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    )
+                    OpenedSession(session, ConnectionMode.DIRECT)
+                },
+                executionObserver = TransferExecutionObserver {
+                    observedDuringObserver.add(coordinator.activeRetainedUriStrings())
+                },
+            )
+
+            val handle = coordinator.startUpload(
+                deviceId = dev.id,
+                retainedUriStrings = listOf("content://media/1", "content://media/2"),
+                resolveBatch = {
+                    releaseResolve.await()
+                    ResolvedUploadBatch(singleFilePlan("pic.jpg", ByteArray(256)))
+                },
+            )
+            assertEquals(
+                listOf("content://media/1", "content://media/2"),
+                coordinator.activeRetainedUriStrings(),
+            )
+            releaseResolve.complete(Unit)
+            val outcome = handle.awaitOutcome()
+            assertTrue("Expected upload success, got $outcome", outcome is TransferOutcome.Success)
+            assertTrue(
+                "First observer notification on start must already see retained content URIs for FGS auto-promotion",
+                observedDuringObserver.first() == listOf("content://media/1", "content://media/2"),
+            )
+            assertTrue(
+                "Retained URIs must clear on transfer finalization",
+                coordinator.activeRetainedUriStrings().isEmpty(),
+            )
+        } finally {
+            scope.cancel()
+            serverPool.shutdownNow()
+        }
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
         profiles: Map<String, DeviceProfile>,

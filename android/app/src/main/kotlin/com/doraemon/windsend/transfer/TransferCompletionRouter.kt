@@ -6,11 +6,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Single-decision router ensuring every completed transfer is surfaced exactly once:
+ * Single-decision router ensuring every completed transfer is surfaced cleanly:
  * - When `MainActivity` is resumed -> queued into [pendingForegroundEvents] for immediate
  *   in-app `ActionFeedbackBar` display (including secondary screens and configuration changes).
- * - When `MainActivity` is not resumed -> dispatched exclusively to [postBackgroundNotification],
- *   preventing duplicate alerts when the user later returns to the app.
+ * - When `MainActivity` is not resumed -> dispatched to [postBackgroundNotification]; if the
+ *   notification was posted (`true`), nothing enters [pendingForegroundEvents] so returning to
+ *   the app never duplicates the alert. If the notification could not be posted (e.g. Android 13+
+ *   without notification permission or Activity momentarily paused behind a system picker), non-
+ *   cancelled outcomes fall back into [pendingForegroundEvents] so results are never silently lost.
  */
 class TransferCompletionRouter(
     private val isMainActivityResumed: () -> Boolean,
@@ -26,12 +29,19 @@ class TransferCompletionRouter(
 
     fun route(event: TransferCompletionEvent) {
         if (isMainActivityResumed()) {
-            _pendingForegroundEvents.update { current ->
-                val next = current + event
-                if (next.size > maxPendingEvents) next.takeLast(maxPendingEvents) else next
-            }
+            enqueueForeground(event)
         } else {
-            postBackgroundNotification(event.outcome)
+            val notified = postBackgroundNotification(event.outcome)
+            if (!notified && event.outcome !is TransferOutcome.Cancelled) {
+                enqueueForeground(event)
+            }
+        }
+    }
+
+    private fun enqueueForeground(event: TransferCompletionEvent) {
+        _pendingForegroundEvents.update { current ->
+            val next = current + event
+            if (next.size > maxPendingEvents) next.takeLast(maxPendingEvents) else next
         }
     }
 

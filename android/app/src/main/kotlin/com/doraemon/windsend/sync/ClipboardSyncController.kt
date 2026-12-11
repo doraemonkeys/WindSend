@@ -71,7 +71,9 @@ class ClipboardSyncController(
 
     @Volatile private var currentDevice: DeviceProfile = initialDevice
     @Volatile private var isScreenForeground: Boolean = false
-    @Volatile private var needsCatchUpOnResume: Boolean = false
+    @Volatile private var isWindowFocused: Boolean = false
+    @Volatile private var baselinePrimed: Boolean = false
+    @Volatile private var needsCatchUpOnFocus: Boolean = false
     @Volatile private var isPausedByUser: Boolean = false
     @Volatile private var activeSession: ClipboardSyncSession? = null
     private var stateCollectJob: Job? = null
@@ -93,7 +95,7 @@ class ClipboardSyncController(
             lifecycleMutex.withLock {
                 if (disposed.get() || activeSession != null || isPausedByUser) return@withLock
                 // Prime baseline without emitting pre-existing clipboard content (privacy + least surprise).
-                localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
+                baselinePrimed = localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
                 appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
                 spawnSessionLocked()
                 if (isScreenForeground) {
@@ -114,34 +116,43 @@ class ClipboardSyncController(
         }
     }
 
-    fun onScreenResumed() {
+    fun onScreenResumed(hasWindowFocus: Boolean = true) {
         if (disposed.get()) return
         isScreenForeground = true
+        isWindowFocused = hasWindowFocus
         controllerScope.launch {
             var shouldCatchUp = false
             lifecycleMutex.withLock {
-                if (disposed.get()) return@withLock
-                if (!isPausedByUser) {
-                    val current = activeSession
-                    val currentState = current?.state?.value
-                    if (current == null) {
-                        localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
-                        appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
-                        spawnSessionLocked()
-                    } else if (currentState != null &&
-                        currentState.status == ClipboardSyncStatus.CLOSED &&
-                        currentState.closeCode?.allowsFreshSessionRecovery == true
-                    ) {
-                        appendStatusNotice(
-                            kind = SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING,
-                            closeCode = currentState.closeCode,
-                        )
-                        spawnSessionLocked()
-                    }
-                    attachForegroundWatcherLocked()
-                    shouldCatchUp = needsCatchUpOnResume
-                    needsCatchUpOnResume = false
+                if (disposed.get() || isPausedByUser || !isScreenForeground) return@withLock
+                ensureForegroundSessionLocked(hasWindowFocus)
+                attachForegroundWatcherLocked()
+                // On Android 10+, primaryClip returns null during ON_RESUME until window focus
+                // arrives; defer catch-up until hasWindowFocus is true to avoid silent drops.
+                if (hasWindowFocus) {
+                    shouldCatchUp = consumeCatchUpOrPrimeLocked()
                 }
+            }
+            if (shouldCatchUp) {
+                runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_CATCH_UP)
+            }
+        }
+    }
+
+    fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (disposed.get()) return
+        val lostFocus = isWindowFocused && !hasWindowFocus
+        isWindowFocused = hasWindowFocus
+        if (lostFocus && !isPausedByUser && isScreenForeground) {
+            needsCatchUpOnFocus = true
+        }
+        if (!hasWindowFocus) return
+        controllerScope.launch {
+            var shouldCatchUp = false
+            lifecycleMutex.withLock {
+                if (disposed.get() || isPausedByUser || !isScreenForeground || !isWindowFocused) return@withLock
+                ensureForegroundSessionLocked(hasWindowFocus = true)
+                attachForegroundWatcherLocked()
+                shouldCatchUp = consumeCatchUpOrPrimeLocked()
             }
             if (shouldCatchUp) {
                 runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_CATCH_UP)
@@ -151,14 +162,49 @@ class ClipboardSyncController(
 
     fun onScreenPaused() {
         isScreenForeground = false
+        isWindowFocused = false
+        if (!isPausedByUser && !disposed.get()) {
+            needsCatchUpOnFocus = true
+        }
         controllerScope.launch {
             lifecycleMutex.withLock {
-                detachForegroundWatcherLocked()
-                if (!isPausedByUser && !disposed.get()) {
-                    needsCatchUpOnResume = true
+                if (!isScreenForeground) {
+                    detachForegroundWatcherLocked()
                 }
             }
         }
+    }
+
+    private suspend fun ensureForegroundSessionLocked(hasWindowFocus: Boolean) {
+        val current = activeSession
+        val currentState = current?.state?.value
+        if (current == null) {
+            if (hasWindowFocus && !baselinePrimed) {
+                baselinePrimed = localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
+            }
+            appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
+            spawnSessionLocked()
+        } else if (currentState != null &&
+            currentState.status == ClipboardSyncStatus.CLOSED &&
+            currentState.closeCode?.allowsFreshSessionRecovery == true
+        ) {
+            appendStatusNotice(
+                kind = SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING,
+                closeCode = currentState.closeCode,
+            )
+            spawnSessionLocked()
+        }
+    }
+
+    private suspend fun consumeCatchUpOrPrimeLocked(): Boolean {
+        if (needsCatchUpOnFocus) {
+            needsCatchUpOnFocus = false
+            return true
+        }
+        if (!baselinePrimed) {
+            baselinePrimed = localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
+        }
+        return false
     }
 
     fun toggleRunning(shouldRun: Boolean) {
@@ -168,8 +214,8 @@ class ClipboardSyncController(
                 if (disposed.get()) return@withLock
                 if (shouldRun) {
                     isPausedByUser = false
-                    needsCatchUpOnResume = false
-                    localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
+                    needsCatchUpOnFocus = false
+                    baselinePrimed = localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
                     spawnSessionLocked()
                     if (isScreenForeground) {
@@ -177,7 +223,7 @@ class ClipboardSyncController(
                     }
                 } else {
                     isPausedByUser = true
-                    needsCatchUpOnResume = false
+                    needsCatchUpOnFocus = false
                     detachForegroundWatcherLocked()
                     closeActiveSessionLocked(SyncCloseCode.USER_STOPPED)
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_PAUSED)
@@ -402,32 +448,17 @@ class ClipboardSyncController(
             is SyncQueueEnqueueResult.Accepted -> {
                 val entry = result.entry
                 val payload = snapshot.payload
-                val eventItem = when (payload) {
-                    is ClipboardPayload.Text -> ClipboardSyncTimelineItem.EventItem(
+                appendTimelineItem(
+                    ClipboardSyncTimelineItem.EventItem.fromPayload(
                         id = "out-${itemSeq.incrementAndGet()}",
                         createdAtEpochMs = entry.createdAtEpochMs,
                         direction = SyncEventDirection.OUTGOING,
                         payload = payload,
-                        previewPlainText = payload.bundle.plainText,
-                        hasHtml = !payload.bundle.html.isNullOrBlank(),
-                        isImage = false,
-                        byteSize = entry.bodyLength,
+                        byteSize = if (payload is ClipboardPayload.Text) entry.bodyLength else null,
                         source = snapshot.source,
                         eventId = entry.eventId,
-                    )
-
-                    is ClipboardPayload.ImagePng -> ClipboardSyncTimelineItem.EventItem(
-                        id = "out-${itemSeq.incrementAndGet()}",
-                        createdAtEpochMs = entry.createdAtEpochMs,
-                        direction = SyncEventDirection.OUTGOING,
-                        payload = payload,
-                        isImage = true,
-                        byteSize = payload.byteSize,
-                        source = snapshot.source,
-                        eventId = entry.eventId,
-                    )
-                }
-                appendTimelineItem(eventItem)
+                    ),
+                )
                 recordHistoryForPayload(
                     direction = HistoryDirection.OUTGOING,
                     payload = payload,
@@ -456,34 +487,17 @@ class ClipboardSyncController(
         val applyError = (applyOutcome as? RemoteClipboardApplyOutcome.Failed)?.message
         val appliedImageUri = (applyOutcome as? RemoteClipboardApplyOutcome.Applied)?.imageUriString
 
-        val item = when (val payload = event.payload) {
-            is ClipboardPayload.Text -> ClipboardSyncTimelineItem.EventItem(
+        appendTimelineItem(
+            ClipboardSyncTimelineItem.EventItem.fromPayload(
                 id = "in-${event.eventId}-${itemSeq.incrementAndGet()}",
                 createdAtEpochMs = event.receivedAtEpochMs,
                 direction = SyncEventDirection.INCOMING,
-                payload = payload,
-                previewPlainText = payload.bundle.plainText,
-                hasHtml = !payload.bundle.html.isNullOrBlank(),
-                isImage = false,
-                byteSize = payload.bundle.plainText.toByteArray().size,
+                payload = event.payload,
                 eventId = event.eventId,
                 applyFailed = applyFailed,
                 applyErrorMessage = applyError,
-            )
-
-            is ClipboardPayload.ImagePng -> ClipboardSyncTimelineItem.EventItem(
-                id = "in-${event.eventId}-${itemSeq.incrementAndGet()}",
-                createdAtEpochMs = event.receivedAtEpochMs,
-                direction = SyncEventDirection.INCOMING,
-                payload = payload,
-                isImage = true,
-                byteSize = payload.byteSize,
-                eventId = event.eventId,
-                applyFailed = applyFailed,
-                applyErrorMessage = applyError,
-            )
-        }
-        appendTimelineItem(item)
+            ),
+        )
         if (!applyFailed) {
             recordHistoryForPayload(
                 direction = HistoryDirection.INCOMING,

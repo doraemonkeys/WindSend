@@ -257,31 +257,8 @@ class SessionPool(
         preference: ConnectionPreference,
         deferred: CompletableDeferred<ConnectionMode>,
     ): OpenedSession {
-        return try {
-            val opened = connector.open(preference)
-            val accepted = withContext(NonCancellable) {
-                mutex.withLock {
-                    if (probeDeferred === deferred) {
-                        probeDeferred = null
-                    }
-                    if (closed) {
-                        liveConnections = (liveConnections - 1).coerceAtLeast(0)
-                        deferred.cancel(CancellationException("SessionPool closed during probe"))
-                        wakeOneWaiterLocked()
-                        false
-                    } else {
-                        resolvedMode = opened.mode
-                        totalCreated++
-                        deferred.complete(opened.mode)
-                        true
-                    }
-                }
-            }
-            if (!accepted) {
-                closeSessionSafely(opened, gracefulEnd = true)
-                throw CancellationException("SessionPool closed during probe")
-            }
-            opened
+        val opened = try {
+            connector.open(preference)
         } catch (err: Throwable) {
             withContext(NonCancellable) {
                 mutex.withLock {
@@ -297,28 +274,34 @@ class SessionPool(
             }
             throw err
         }
+        val accepted = withContext(NonCancellable) {
+            mutex.withLock {
+                if (probeDeferred === deferred) {
+                    probeDeferred = null
+                }
+                if (closed) {
+                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    deferred.cancel(CancellationException("SessionPool closed during probe"))
+                    wakeOneWaiterLocked()
+                    false
+                } else {
+                    resolvedMode = opened.mode
+                    totalCreated++
+                    deferred.complete(opened.mode)
+                    true
+                }
+            }
+        }
+        if (!accepted) {
+            closeSessionSafely(opened, gracefulEnd = true)
+            throw CancellationException("SessionPool closed during probe")
+        }
+        return opened
     }
 
     private suspend fun executeDirectOpen(): OpenedSession {
-        return try {
-            val opened = connector.open(ConnectionPreference.ONLY_DIRECT)
-            val accepted = withContext(NonCancellable) {
-                mutex.withLock {
-                    if (closed) {
-                        liveConnections = (liveConnections - 1).coerceAtLeast(0)
-                        wakeOneWaiterLocked()
-                        false
-                    } else {
-                        totalCreated++
-                        true
-                    }
-                }
-            }
-            if (!accepted) {
-                closeSessionSafely(opened, gracefulEnd = true)
-                throw CancellationException("SessionPool closed during direct connect")
-            }
-            opened
+        val opened = try {
+            connector.open(ConnectionPreference.ONLY_DIRECT)
         } catch (err: Throwable) {
             withContext(NonCancellable) {
                 mutex.withLock {
@@ -328,33 +311,28 @@ class SessionPool(
             }
             throw err
         }
+        val accepted = withContext(NonCancellable) {
+            mutex.withLock {
+                if (closed) {
+                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    wakeOneWaiterLocked()
+                    false
+                } else {
+                    totalCreated++
+                    true
+                }
+            }
+        }
+        if (!accepted) {
+            closeSessionSafely(opened, gracefulEnd = true)
+            throw CancellationException("SessionPool closed during direct connect")
+        }
+        return opened
     }
 
     private suspend fun executeRelayOpen(deferred: CompletableDeferred<Unit>): OpenedSession? {
-        return try {
-            val opened = connector.open(ConnectionPreference.ONLY_RELAY)
-            val accepted = withContext(NonCancellable) {
-                mutex.withLock {
-                    if (relayCreateDeferred === deferred) {
-                        relayCreateDeferred = null
-                    }
-                    if (closed) {
-                        liveConnections = (liveConnections - 1).coerceAtLeast(0)
-                        deferred.cancel(CancellationException("SessionPool closed during relay connect"))
-                        wakeOneWaiterLocked()
-                        false
-                    } else {
-                        totalCreated++
-                        deferred.complete(Unit)
-                        true
-                    }
-                }
-            }
-            if (!accepted) {
-                closeSessionSafely(opened, gracefulEnd = true)
-                throw CancellationException("SessionPool closed during relay connect")
-            }
-            opened
+        val opened = try {
+            connector.open(ConnectionPreference.ONLY_RELAY)
         } catch (err: Throwable) {
             var degradedToExisting = false
             withContext(NonCancellable) {
@@ -387,6 +365,28 @@ class SessionPool(
             }
             throw err
         }
+        val accepted = withContext(NonCancellable) {
+            mutex.withLock {
+                if (relayCreateDeferred === deferred) {
+                    relayCreateDeferred = null
+                }
+                if (closed) {
+                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    deferred.cancel(CancellationException("SessionPool closed during relay connect"))
+                    wakeOneWaiterLocked()
+                    false
+                } else {
+                    totalCreated++
+                    deferred.complete(Unit)
+                    true
+                }
+            }
+        }
+        if (!accepted) {
+            closeSessionSafely(opened, gracefulEnd = true)
+            throw CancellationException("SessionPool closed during relay connect")
+        }
+        return opened
     }
 
     private fun wakeOneWaiterLocked() {

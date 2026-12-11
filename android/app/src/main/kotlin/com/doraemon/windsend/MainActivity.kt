@@ -271,6 +271,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        // Release active live clipboard sync connections when MainActivity genuinely finishes,
+        // while preserving them across rotation/resize configuration changes.
+        if (isFinishing && !isChangingConfigurations && ::appGraph.isInitialized) {
+            appGraph.releaseAllClipboardSyncs()
+        }
+        super.onDestroy()
+    }
+
     private fun openNotificationSettings() {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, packageName)

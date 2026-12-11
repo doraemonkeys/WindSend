@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.client.WindSendSession
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -241,6 +242,74 @@ class SessionPoolTest {
         pool.close()
         assertEquals(1, createdTransports.size)
         assertTrue(createdTransports.single().closed.get())
+    }
+
+    @Test
+    fun `closing pool during in-flight direct and relay connect decrements liveConnections once`() = runBlocking {
+        // 1. Direct connect race: one session active while second direct dial is in flight during close().
+        val directDialStarted = CompletableDeferred<Unit>()
+        val directDialRelease = CompletableDeferred<Unit>()
+        val directCount = AtomicInteger(0)
+        val directPool = SessionPool(
+            connector = SessionConnector {
+                val n = directCount.incrementAndGet()
+                if (n == 2) {
+                    directDialStarted.complete(Unit)
+                    directDialRelease.await()
+                }
+                OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.DIRECT)
+            },
+            maxDirectConnections = 4,
+        )
+        val heldDirect = directPool.acquire()
+        val racingDirect = async(Dispatchers.Default) {
+            runCatching { directPool.acquire() }
+        }
+        directDialStarted.await()
+        directPool.close()
+        directDialRelease.complete(Unit)
+        val directResult = racingDirect.await()
+        assertTrue(directResult.exceptionOrNull() is CancellationException)
+        assertEquals(
+            1,
+            directPool.stats().activeConnections,
+            "Held direct session must remain counted (no double-decrement on close race)",
+        )
+        directPool.release(heldDirect)
+        assertEquals(0, directPool.stats().activeConnections)
+
+        // 2. Relay connect race: one session active while second relay dial is in flight during close().
+        val relayDialStarted = CompletableDeferred<Unit>()
+        val relayDialRelease = CompletableDeferred<Unit>()
+        val relayCount = AtomicInteger(0)
+        val relayPool = SessionPool(
+            connector = SessionConnector {
+                val n = relayCount.incrementAndGet()
+                if (n == 2) {
+                    relayDialStarted.complete(Unit)
+                    relayDialRelease.await()
+                }
+                OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+            },
+            maxDirectConnections = 4,
+            maxRelayConnections = 2,
+        )
+        val heldRelay = relayPool.acquire()
+        val racingRelay = async(Dispatchers.Default) {
+            runCatching { relayPool.acquire() }
+        }
+        relayDialStarted.await()
+        relayPool.close()
+        relayDialRelease.complete(Unit)
+        val relayResult = racingRelay.await()
+        assertTrue(relayResult.exceptionOrNull() is CancellationException)
+        assertEquals(
+            1,
+            relayPool.stats().activeConnections,
+            "Held relay session must remain counted (no double-decrement on close race)",
+        )
+        relayPool.release(heldRelay)
+        assertEquals(0, relayPool.stats().activeConnections)
     }
 
     private fun buildSession(transport: FakeTransportConnection): WindSendSession {

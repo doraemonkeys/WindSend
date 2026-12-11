@@ -29,28 +29,35 @@ object FileActionLauncher {
     }
 
     fun openFile(context: Context, uri: Uri, mimeType: String): Boolean {
-        val effectiveMime = mimeType.ifBlank { "*/*" }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, effectiveMime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrElse {
-            // Retry with wildcard MIME if a specific viewer rejected the concrete subtype.
-            if (effectiveMime == "*/*") return@getOrElse false
-            val fallback = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "*/*")
+        val candidates = buildOpenMimeCandidates(mimeType)
+        for (candidate in candidates) {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, candidate)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            runCatching {
-                context.startActivity(fallback)
-                true
-            }.getOrDefault(false)
+            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                return true
+            }
         }
+        return false
+    }
+
+    internal fun buildOpenMimeCandidates(mimeType: String): List<String> {
+        val effectiveMime = mimeType.trim().ifBlank { "*/*" }
+        val candidates = ArrayList<String>(3)
+        candidates.add(effectiveMime)
+        // Allow .md (`text/markdown`) and .log (`text/x-log`) files to fall back to generic plain
+        // text viewers when no specialized viewer is installed.
+        if (effectiveMime.startsWith("text/", ignoreCase = true) &&
+            !effectiveMime.equals("text/plain", ignoreCase = true)
+        ) {
+            candidates.add("text/plain")
+        }
+        if (effectiveMime != "*/*") {
+            candidates.add("*/*")
+        }
+        return candidates
     }
 
     fun openSavedDirectory(
@@ -155,9 +162,7 @@ object FileActionLauncher {
     }
 
     fun mimeTypeForFileName(fileName: String): String {
-        val dotIdx = fileName.lastIndexOf('.')
-        if (dotIdx <= 0 || dotIdx == fileName.lastIndex) return DEFAULT_MIME_TYPE
-        val ext = fileName.substring(dotIdx + 1).lowercase()
+        val ext = extractExtension(fileName) ?: return DEFAULT_MIME_TYPE
         return when (ext) {
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
@@ -171,13 +176,56 @@ object FileActionLauncher {
             "heif" -> "image/heif"
             "avif" -> "image/avif"
             "pdf" -> "application/pdf"
-            "txt", "log", "md" -> "text/plain"
+            "txt" -> "text/plain"
+            "md", "markdown" -> "text/markdown"
+            "log" -> "text/x-log"
             "json" -> "application/json"
             "zip" -> "application/zip"
             "apk" -> "application/vnd.android.package-archive"
-            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: DEFAULT_MIME_TYPE
+            else -> lookupPlatformMimeType(ext) ?: DEFAULT_MIME_TYPE
         }
     }
 
-    private const val DEFAULT_MIME_TYPE: String = "application/octet-stream"
+    /**
+     * Resolves a MIME type safe to pass to `MediaStore` and `DocumentsContract.createDocument`.
+     *
+     * Android's `FileUtils.splitFileName` appends a second extension (e.g. `.md.txt`, `.log.txt`)
+     * whenever the supplied MIME maps to a different canonical extension than the filename's own
+     * suffix. For non-canonical extensions such as `.md` and `.log`, defer strictly to Android's
+     * runtime `MimeTypeMap` (falling back to `application/octet-stream`) so filenames stay intact.
+     */
+    fun storageMimeTypeForFileName(fileName: String): String {
+        val ext = extractExtension(fileName) ?: return DEFAULT_MIME_TYPE
+        return when (ext) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            "ico" -> "image/x-icon"
+            "tif", "tiff" -> "image/tiff"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "avif" -> "image/avif"
+            "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
+            "json" -> "application/json"
+            "zip" -> "application/zip"
+            "apk" -> "application/vnd.android.package-archive"
+            else -> lookupPlatformMimeType(ext) ?: DEFAULT_MIME_TYPE
+        }
+    }
+
+    private fun lookupPlatformMimeType(ext: String): String? {
+        return runCatching { MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext) }.getOrNull()
+    }
+
+    private fun extractExtension(fileName: String): String? {
+        val dotIdx = fileName.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == fileName.lastIndex) return null
+        return fileName.substring(dotIdx + 1).lowercase()
+    }
+
+    const val DEFAULT_MIME_TYPE: String = "application/octet-stream"
 }

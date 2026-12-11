@@ -137,13 +137,19 @@ internal object HomeFeedbackMapper {
 
     fun fromCopyResult(resources: Resources, result: CopyActionResult): ActionFeedback? {
         return when (result) {
-            is CopyActionResult.TextCopied -> if (result.text.isEmpty()) {
-                ActionFeedback(
+            is CopyActionResult.TextCopied -> when {
+                result.text.isEmpty() -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(R.string.device_copy_empty_text),
                 )
-            } else {
-                ActionFeedback(
+
+                !result.copiedToClipboard -> ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(R.string.device_copy_text_clipboard_failed),
+                    isError = true,
+                )
+
+                else -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(
                         R.string.device_copy_text_success,
@@ -206,13 +212,19 @@ internal object HomeFeedbackMapper {
         result: SyncActionResult,
     ): ActionFeedback {
         return when (result) {
-            is SyncActionResult.TextReceived -> if (result.receivedText.isEmpty()) {
-                ActionFeedback(
+            is SyncActionResult.TextReceived -> when {
+                result.receivedText.isEmpty() -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(R.string.device_sync_success_empty, device.name),
                 )
-            } else {
-                ActionFeedback(
+
+                !result.copiedToClipboard -> ActionFeedback(
+                    id = 0L,
+                    message = resources.getString(R.string.device_sync_text_clipboard_failed, device.name),
+                    isError = true,
+                )
+
+                else -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(
                         R.string.device_sync_success_with_text,

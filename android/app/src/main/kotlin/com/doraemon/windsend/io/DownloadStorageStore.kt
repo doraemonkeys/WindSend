@@ -204,7 +204,8 @@ class DownloadStorageStore(
 
         override suspend fun openFileSink(entry: DownloadFileEntry): OpenedDownloadTarget =
             withContext(ioDispatcher) {
-                val mimeType = FileActionLauncher.mimeTypeForFileName(entry.fileName)
+                val viewerMimeType = FileActionLauncher.mimeTypeForFileName(entry.fileName)
+                val storageMimeType = FileActionLauncher.storageMimeTypeForFileName(entry.fileName)
                 val customTree = when (entry.bucket) {
                     DownloadTargetBucket.IMAGES -> config.imageTreeUri
                     DownloadTargetBucket.FILES -> config.fileTreeUri
@@ -214,25 +215,28 @@ class DownloadStorageStore(
                     return@withContext openSafFileSink(
                         treeUri = customTree.toUri(),
                         entry = entry,
-                        mimeType = mimeType,
+                        storageMimeType = storageMimeType,
+                        viewerMimeType = viewerMimeType,
                     )
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     return@withContext openMediaStoreSink(
                         entry = entry,
-                        mimeType = mimeType,
+                        storageMimeType = storageMimeType,
+                        viewerMimeType = viewerMimeType,
                         opId = currentDiagnosticOpId(),
                     )
                 }
 
-                openLegacyFileSink(entry = entry, mimeType = mimeType)
+                openLegacyFileSink(entry = entry, mimeType = viewerMimeType)
             }
 
         private suspend fun openSafFileSink(
             treeUri: Uri,
             entry: DownloadFileEntry,
-            mimeType: String,
+            storageMimeType: String,
+            viewerMimeType: String,
         ): OpenedDownloadTarget {
             val docUri = try {
                 val parentDocId = ensureSafSubdirectory(treeUri, entry.relativeParentDir)
@@ -240,7 +244,7 @@ class DownloadStorageStore(
                 DocumentsContract.createDocument(
                     contentResolver,
                     parentDocUri,
-                    mimeType,
+                    storageMimeType,
                     entry.fileName,
                 ) ?: throw ProtocolException.StoragePermission(SAF_INACCESSIBLE_DETAIL)
             } catch (err: SecurityException) {
@@ -270,7 +274,7 @@ class DownloadStorageStore(
                     sizeBytes = entry.sizeBytes,
                     bucket = entry.bucket,
                     locationUri = docUri.toString(),
-                    mimeType = mimeType,
+                    mimeType = viewerMimeType,
                 ),
             )
         }
@@ -278,7 +282,8 @@ class DownloadStorageStore(
         @RequiresApi(Build.VERSION_CODES.Q)
         private fun openMediaStoreSink(
             entry: DownloadFileEntry,
-            mimeType: String,
+            storageMimeType: String,
+            viewerMimeType: String,
             opId: String?,
         ): OpenedDownloadTarget {
             val downloadsDir = if (entry.relativeParentDir.isEmpty()) {
@@ -289,7 +294,7 @@ class DownloadStorageStore(
 
             var actualBucket = entry.bucket
             var itemUri: Uri? = null
-            if (entry.bucket == DownloadTargetBucket.IMAGES && mimeType.startsWith("image/", ignoreCase = true)) {
+            if (entry.bucket == DownloadTargetBucket.IMAGES && storageMimeType.startsWith("image/", ignoreCase = true)) {
                 val imagesDir = if (entry.relativeParentDir.isEmpty()) {
                     DEFAULT_IMAGES_RELATIVE_DIR
                 } else {
@@ -297,7 +302,7 @@ class DownloadStorageStore(
                 }
                 val imageValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.MIME_TYPE, storageMimeType)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, imagesDir)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
@@ -313,7 +318,7 @@ class DownloadStorageStore(
                         opId = opId,
                         fields = mapOf(
                             "fileName" to entry.fileName,
-                            "mimeType" to mimeType,
+                            "mimeType" to storageMimeType,
                             "reason" to (err.message ?: err::class.java.simpleName),
                         ),
                     )
@@ -329,7 +334,11 @@ class DownloadStorageStore(
             if (itemUri == null) {
                 val downloadValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    // Omit MIME_TYPE when falling back to generic octet-stream so MediaProvider
+                    // preserves exact custom extensions without synthesizing extra suffixes.
+                    if (storageMimeType != FileActionLauncher.DEFAULT_MIME_TYPE) {
+                        put(MediaStore.MediaColumns.MIME_TYPE, storageMimeType)
+                    }
                     put(MediaStore.MediaColumns.RELATIVE_PATH, downloadsDir)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
@@ -358,7 +367,7 @@ class DownloadStorageStore(
                     sizeBytes = entry.sizeBytes,
                     bucket = actualBucket,
                     locationUri = resolvedUri.toString(),
-                    mimeType = mimeType,
+                    mimeType = viewerMimeType,
                 ),
             )
         }

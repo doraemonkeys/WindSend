@@ -1,11 +1,13 @@
 package com.doraemon.windsend.protocol.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
 import com.doraemon.windsend.protocol.client.WindSendClient
+import com.doraemon.windsend.protocol.client.mapSessionIoError
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -38,6 +40,9 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class FileUploaderTlsIntegrationTest {
     @TempDir
@@ -497,6 +502,76 @@ class FileUploaderTlsIntegrationTest {
             assertTrue(closed.get(), "Shared source must still be closed after workers join")
             assertFalse(closedWhileReading.get(), "Shared source must never be closed while a worker is still reading")
         }
+    }
+
+    @Test
+    fun `adapts to live source size when SAF cursor metadata is stale without failing batch`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "peer-upload.internal")
+        MockWindSendTlsServer(certPair).use { server ->
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val client = WindSendClient(JvmTlsSocketConnector(), diagnostics)
+            val uploader = FileUploader(
+                diagnostics = diagnostics,
+                minPartBytes = 4 * 1024L,
+                streamBufferBytes = 2 * 1024,
+            )
+            val profile = createProfile(certPair.caPem, server.port)
+
+            val grownPayload = ByteArray(12 * 1024) { ((it * 13 + 5) and 0xFF).toByte() }
+            val shrunkPayload = ByteArray(3 * 1024) { ((it * 7 + 1) and 0xFF).toByte() }
+            val plan = UploadPlan(
+                files = listOf(
+                    // Planned as small single-chunk (2 KiB) but live source grew to 12 KiB.
+                    UploadSourceEntry(
+                        relativePath = "folder/grown.bin",
+                        displayName = "grown.bin",
+                        sizeBytes = 2 * 1024L,
+                        readMode = UploadReadMode.FILE_CHANNEL,
+                        openSource = { ByteArrayByteSource(grownPayload) },
+                    ),
+                    // Planned as multi-chunk (16 KiB) but live source shrank to 3 KiB.
+                    UploadSourceEntry(
+                        relativePath = "folder/shrunk.bin",
+                        displayName = "shrunk.bin",
+                        sizeBytes = 16 * 1024L,
+                        readMode = UploadReadMode.FILE_CHANNEL,
+                        openSource = { ByteArrayByteSource(shrunkPayload) },
+                    ),
+                ),
+            )
+
+            val result = uploader.upload(
+                plan = plan,
+                deviceId = profile.id,
+                connector = client.sessionConnector(profile, "Pixel-9"),
+                maxConcurrency = 3,
+            )
+
+            assertEquals(2, result.fileCount)
+            assertEquals((grownPayload.size + shrunkPayload.size).toLong(), result.totalBytes)
+            val byPath = server.receivedUploads.values.associateBy { it.path }
+            assertArrayEquals(grownPayload, byPath.getValue("folder/grown.bin").bytes)
+            assertArrayEquals(shrunkPayload, byPath.getValue("folder/shrunk.bin").bytes)
+            val adjustedEvents = diagnostics.recentEvents()
+                .filter { it.event == "transfer.upload.source_size_adjusted" }
+            assertEquals(2, adjustedEvents.size)
+        }
+    }
+
+    @Test
+    fun `mapSessionIoError classifies post-handshake SSLException as NetworkUnreachable`() {
+        val resetErr = mapSessionIoError(SSLException("Read error: I/O error during system call, Connection reset by peer"))
+        assertInstanceOf(ProtocolException.NetworkUnreachable::class.java, resetErr)
+        assertEquals(DiagnosticErrorKind.NETWORK_UNREACHABLE, resetErr.errorKind)
+        assertTrue(resetErr.errorKind.triggersLanRediscovery)
+
+        val handshakeErr = mapSessionIoError(SSLHandshakeException("Certificate pinning failed"))
+        assertInstanceOf(ProtocolException.TlsHandshake::class.java, handshakeErr)
+        assertFalse(handshakeErr.errorKind.triggersLanRediscovery)
+
+        val unverifiedErr = mapSessionIoError(SSLPeerUnverifiedException("Hostname mismatch"))
+        assertInstanceOf(ProtocolException.TlsHandshake::class.java, unverifiedErr)
+        assertFalse(unverifiedErr.errorKind.triggersLanRediscovery)
     }
 
     private fun createProfile(

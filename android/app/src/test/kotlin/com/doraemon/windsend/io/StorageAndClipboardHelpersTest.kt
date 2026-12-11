@@ -5,6 +5,7 @@ import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.share.ShareIntentParser
+import com.doraemon.windsend.transfer.TransferForegroundService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -109,6 +110,68 @@ class StorageAndClipboardHelpersTest {
         assertEquals("image/svg+xml", FileActionLauncher.mimeTypeForFileName("diagram.svg"))
         assertEquals("image/tiff", FileActionLauncher.mimeTypeForFileName("scan.tiff"))
         assertEquals("application/octet-stream", FileActionLauncher.mimeTypeForFileName(".gitignore"))
+        assertEquals("text/plain", FileActionLauncher.mimeTypeForFileName("notes.txt"))
+        assertEquals("text/markdown", FileActionLauncher.mimeTypeForFileName("README.md"))
+        assertEquals("text/x-log", FileActionLauncher.mimeTypeForFileName("app.log"))
+
+        // Storage MIME must never coerce .md/.log to text/plain (which makes Android append .txt).
+        assertEquals("text/plain", FileActionLauncher.storageMimeTypeForFileName("notes.txt"))
+        assertEquals("application/octet-stream", FileActionLauncher.storageMimeTypeForFileName("README.md"))
+        assertEquals("application/octet-stream", FileActionLauncher.storageMimeTypeForFileName("app.log"))
+        assertEquals(
+            listOf("text/markdown", "text/plain", "*/*"),
+            FileActionLauncher.buildOpenMimeCandidates("text/markdown"),
+        )
+        assertEquals(
+            listOf("text/x-log", "text/plain", "*/*"),
+            FileActionLauncher.buildOpenMimeCandidates("text/x-log"),
+        )
+        assertEquals(
+            listOf("text/plain", "*/*"),
+            FileActionLauncher.buildOpenMimeCandidates("text/plain"),
+        )
+    }
+
+    @Test
+    fun rejectsZeroCursorSizeForNonSeekableUploadsAndAppendsVirtualExportExtension() {
+        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(0L, isVirtualDocument = false))
+        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(-1L, isVirtualDocument = false))
+        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(null, isVirtualDocument = false))
+        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(1024L, isVirtualDocument = true))
+        assertTrue(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(1024L, isVirtualDocument = false))
+
+        assertEquals(
+            "Quarterly Plan.pdf" to "Docs/Quarterly Plan.pdf",
+            ContentUriUploadResolver.resolveVirtualExportName("Quarterly Plan", "Docs/Quarterly Plan", "pdf"),
+        )
+        assertEquals(
+            "Quarterly Plan.pdf" to "Quarterly Plan.pdf",
+            ContentUriUploadResolver.resolveVirtualExportName("Quarterly Plan", "Quarterly Plan", ".pdf"),
+        )
+        assertEquals(
+            "already.txt" to "already.txt",
+            ContentUriUploadResolver.resolveVirtualExportName("already.txt", "already.txt", "pdf"),
+        )
+    }
+
+    @Test
+    fun filtersOnlyGrantableContentUrisForForegroundServiceRetention() {
+        val filtered = TransferForegroundService.filterGrantableContentUriStrings(
+            listOf(
+                "file:///sdcard/Download/photo.jpg",
+                "content://media/external/images/media/1",
+                "CONTENT://com.example.provider/doc/2",
+                "content://media/external/images/media/1",
+                "https://example.com/a",
+            ),
+        )
+        assertEquals(
+            listOf(
+                "content://media/external/images/media/1",
+                "CONTENT://com.example.provider/doc/2",
+            ),
+            filtered,
+        )
     }
 
     @Test

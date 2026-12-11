@@ -97,6 +97,7 @@ class FileUploader(
             bufferSize = streamBufferBytes,
         )
         val transferredBytes = AtomicLong(0L)
+        val effectiveTotalBytes = AtomicLong(plan.totalBytes)
         val completedFiles = AtomicInteger(0)
         val activeUploads = AtomicInteger(0)
         val throttler = ProgressThrottler()
@@ -106,7 +107,7 @@ class FileUploader(
             val snapshot = throttler.recordAndMaybeEmit(
                 nowNanos = clock.monotonicNanos(),
                 transferredBytes = transferredBytes.get(),
-                totalBytes = plan.totalBytes,
+                totalBytes = effectiveTotalBytes.get(),
                 completedFiles = completedFiles.get(),
                 totalFiles = plan.totalFiles,
                 currentFileName = currentFileName,
@@ -164,6 +165,7 @@ class FileUploader(
                                             readTimeoutMs = timeouts.transferReadMs,
                                             openSources = openSources,
                                             activeUploads = activeUploads,
+                                            effectiveTotalBytes = effectiveTotalBytes,
                                             onBytesDelta = { delta ->
                                                 transferredBytes.addAndGet(delta.toLong())
                                                 emitProgress(entry.displayName)
@@ -179,15 +181,17 @@ class FileUploader(
                                 // Hold the first permit before opening the source so FD count stays
                                 // strictly bounded by effectiveConcurrency even for large file lists.
                                 workerPermits.acquire()
-                                val source = try {
-                                    openAndValidateSource(entry)
+                                val openedSource = try {
+                                    openSourceForUpload(entry, effectiveTotalBytes)
                                 } catch (err: Throwable) {
                                     workerPermits.release()
                                     throw err
                                 }
+                                val source = openedSource.source
+                                val actualFileSize = openedSource.actualSize
                                 openSources.add(source)
                                 val chunks = ChunkPlanner.plan(
-                                    fileSize = entry.sizeBytes,
+                                    fileSize = actualFileSize,
                                     supportsRandomAccess = source.supportsRandomAccess,
                                     maxConcurrency = effectiveConcurrency,
                                     minPartBytes = minPartBytes,
@@ -214,6 +218,7 @@ class FileUploader(
                                             try {
                                                 uploadRangeWithPool(
                                                     entry = entry,
+                                                    actualFileSize = actualFileSize,
                                                     opId = opId,
                                                     fileId = fileId,
                                                     chunk = chunk,
@@ -255,12 +260,13 @@ class FileUploader(
                 val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
                     (clock.monotonicNanos() - startNanos).coerceAtLeast(0L),
                 )
-                val avgBytesPerSec = computeAverageBytesPerSecond(plan.totalBytes, elapsedMs)
+                val finalTotalBytes = effectiveTotalBytes.get()
+                val avgBytesPerSec = computeAverageBytesPerSecond(finalTotalBytes, elapsedMs)
                 val result = UploadResult(
                     opId = opId,
                     fileCount = plan.totalFiles,
                     emptyDirCount = plan.emptyDirs.size,
-                    totalBytes = plan.totalBytes,
+                    totalBytes = finalTotalBytes,
                     elapsedMs = elapsedMs,
                     averageBytesPerSecond = avgBytesPerSec,
                     peakConnections = poolStats.peakConnections,
@@ -291,7 +297,7 @@ class FileUploader(
                     fields = mapOf(
                         "protocolOpId" to opId.toString(),
                         "transferredBytes" to transferredBytes.get().toString(),
-                        "totalBytes" to plan.totalBytes.toString(),
+                        "totalBytes" to effectiveTotalBytes.get().toString(),
                     ),
                 )
                 throw err
@@ -304,7 +310,7 @@ class FileUploader(
                     fields = mapOf(
                         "protocolOpId" to opId.toString(),
                         "transferredBytes" to transferredBytes.get().toString(),
-                        "totalBytes" to plan.totalBytes.toString(),
+                        "totalBytes" to effectiveTotalBytes.get().toString(),
                     ),
                 )
                 throw err
@@ -358,16 +364,19 @@ class FileUploader(
         readTimeoutMs: Int,
         openSources: MutableSet<Closeable>,
         activeUploads: AtomicInteger,
+        effectiveTotalBytes: AtomicLong,
         onBytesDelta: (Int) -> Unit,
     ) {
-        val source = openAndValidateSource(entry)
+        val openedSource = openSourceForUpload(entry, effectiveTotalBytes)
+        val source = openedSource.source
         openSources.add(source)
         try {
             uploadRangeWithPool(
                 entry = entry,
+                actualFileSize = openedSource.actualSize,
                 opId = opId,
                 fileId = fileId,
-                chunk = ChunkRange(0L, entry.sizeBytes),
+                chunk = ChunkRange(0L, openedSource.actualSize),
                 source = source,
                 pool = pool,
                 preference = preference,
@@ -384,6 +393,7 @@ class FileUploader(
 
     private suspend fun uploadRangeWithPool(
         entry: UploadSourceEntry,
+        actualFileSize: Long,
         opId: Long,
         fileId: Long,
         chunk: ChunkRange,
@@ -404,7 +414,7 @@ class FileUploader(
                 opId = opId,
                 fileId = fileId,
                 relativePath = entry.relativePath,
-                fileSize = entry.sizeBytes,
+                fileSize = actualFileSize,
                 start = chunk.start,
                 end = chunk.end,
                 source = source,
@@ -424,7 +434,10 @@ class FileUploader(
         }
     }
 
-    private fun openAndValidateSource(entry: UploadSourceEntry): PositionedByteSource {
+    private suspend fun openSourceForUpload(
+        entry: UploadSourceEntry,
+        effectiveTotalBytes: AtomicLong,
+    ): OpenedUploadSource {
         val source = try {
             entry.openSource()
         } catch (err: ProtocolException) {
@@ -446,14 +459,37 @@ class FileUploader(
             runCatching { source.close() }
             throw ProtocolException.IoSource("Unable to read size of '${entry.displayName}'", err)
         }
-        if (actualSize != entry.sizeBytes) {
+        if (actualSize < 0L) {
             runCatching { source.close() }
             throw ProtocolException.IoSource(
-                "Source '${entry.displayName}' size changed before upload (expected ${entry.sizeBytes}, actual $actualSize)",
+                "Source '${entry.displayName}' reported negative size ($actualSize)",
             )
         }
-        return source
+        if (actualSize != entry.sizeBytes) {
+            // Adapt lazily to the live FileChannel size instead of aborting the batch when SAF
+            // folders report stale COLUMN_SIZE metadata; desktop windSend-rs validates each file's
+            // completeness strictly against that file's wire head.fileSize.
+            val delta = actualSize - entry.sizeBytes
+            effectiveTotalBytes.updateAndGet { (it + delta).coerceAtLeast(0L) }
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer.upload.source_size_adjusted",
+                opId = currentDiagnosticOpId(),
+                fields = mapOf(
+                    "fileName" to entry.displayName,
+                    "plannedBytes" to entry.sizeBytes.toString(),
+                    "actualBytes" to actualSize.toString(),
+                ),
+            )
+        }
+        return OpenedUploadSource(source = source, actualSize = actualSize)
     }
+
+    private data class OpenedUploadSource(
+        val source: PositionedByteSource,
+        val actualSize: Long,
+    )
 
     private fun nextUniqueId(used: MutableSet<Long>): Long {
         while (true) {

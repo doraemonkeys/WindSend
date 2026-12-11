@@ -12,8 +12,12 @@ import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,10 +85,10 @@ interface ClipboardBridge {
         maxBytes: Int = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
     ): ByteArray = readImagePayload(uri, mimeType).bytes
 
-    fun writeText(label: String, text: String)
+    fun writeText(label: String, text: String): Boolean
 
-    fun writeTextWithHtml(label: String, text: String, html: String?) {
-        writeText(label, text)
+    fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
+        return writeText(label, text)
     }
 
     fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit = {}
@@ -125,6 +129,7 @@ interface ClipboardBridge {
  */
 class AndroidClipboardBridge(
     private val context: Context,
+    private val diagnostics: DiagnosticRecorder? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ClipboardBridge {
@@ -233,19 +238,34 @@ class AndroidClipboardBridge(
             pngBytes
         }
 
-    override fun writeText(label: String, text: String) {
-        val manager = clipboardManager ?: return
-        manager.setPrimaryClip(ClipData.newPlainText(label, text))
+    override fun writeText(label: String, text: String): Boolean {
+        val manager = clipboardManager ?: return false
+        return setPrimaryClipSafely(
+            manager = manager,
+            clip = ClipData.newPlainText(label, text),
+            kind = "text",
+            charLength = text.length,
+        )
     }
 
-    override fun writeTextWithHtml(label: String, text: String, html: String?) {
-        val manager = clipboardManager ?: return
-        val clip = if (!html.isNullOrBlank()) {
-            ClipData.newHtmlText(label, text, html)
-        } else {
-            ClipData.newPlainText(label, text)
+    override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
+        val manager = clipboardManager ?: return false
+        if (!html.isNullOrBlank()) {
+            val wroteHtml = setPrimaryClipSafely(
+                manager = manager,
+                clip = ClipData.newHtmlText(label, text, html),
+                kind = "html_text",
+                charLength = text.length + html.length,
+            )
+            if (wroteHtml) return true
+            // Fall back to plain text when rich HTML pushes the Binder parcel over Android's ~1 MiB limit.
         }
-        manager.setPrimaryClip(clip)
+        return setPrimaryClipSafely(
+            manager = manager,
+            clip = ClipData.newPlainText(label, text),
+            kind = "text",
+            charLength = text.length,
+        )
     }
 
     override fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit {
@@ -335,8 +355,42 @@ class AndroidClipboardBridge(
             val manager = clipboardManager ?: return@withContext null
             val description = ClipDescription(CLIP_LABEL, arrayOf(effectiveMime))
             val clipData = ClipData(description, ClipData.Item(contentUri))
-            manager.setPrimaryClip(clipData)
-            contentUri
+            val wrote = setPrimaryClipSafely(
+                manager = manager,
+                clip = clipData,
+                kind = "image_uri",
+                charLength = null,
+            )
+            if (wrote) contentUri else null
+        }
+    }
+
+    private fun setPrimaryClipSafely(
+        manager: ClipboardManager,
+        clip: ClipData,
+        kind: String,
+        charLength: Int?,
+    ): Boolean {
+        return try {
+            manager.setPrimaryClip(clip)
+            true
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            val fields = buildMap {
+                put("kind", kind)
+                if (charLength != null) put("charLength", charLength.toString())
+                put("errorType", err::class.java.simpleName)
+                err.cause?.let { put("causeType", it::class.java.simpleName) }
+                put("errorMessage", err.message ?: "no message")
+            }
+            diagnostics?.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.CLIPBOARD,
+                event = "clipboard.write.failed",
+                fields = fields,
+            )
+            false
         }
     }
 

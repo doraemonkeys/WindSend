@@ -51,12 +51,14 @@
     <string name="device_delete_message">Remove %1$s from this phone? You can pair it again anytime.</string>
     <string name="device_ping_success">Connected to %1$s</string>
     <string name="device_copy_text_success">Copied: %1$s</string>
+    <string name="device_copy_text_clipboard_failed">Text is too large for Android clipboard (saved to Transfer History)</string>
     <string name="device_copy_empty_text">Copied empty text</string>
     <string name="device_copy_image_saved">Saved image %1$s &amp; copied to clipboard</string>
     <string name="device_copy_image_saved_only">Saved image %1$s</string>
     <string name="device_push_success">Pushed to %1$s</string>
     <string name="device_push_empty_clipboard">Local clipboard is empty</string>
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
+    <string name="device_sync_text_clipboard_failed">Swapped with %1$s, but text is too large for clipboard (saved to Transfer History)</string>
     <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
     <string name="device_sync_image_saved_copied">Swapped with %1$s · saved %2$s &amp; copied to clipboard</string>
     <string name="device_sync_image_saved">Swapped with %1$s · saved image %2$s</string>
@@ -323,6 +325,7 @@
     <string name="history_action_delete">Delete</string>
     <string name="history_action_view_all_items">View all %1$d items</string>
     <string name="history_copied_text">Copied to clipboard</string>
+    <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>
     <string name="history_copy_image_failed">Could not copy image to clipboard</string>
     <string name="history_text_unavailable">Text content is no longer available</string>

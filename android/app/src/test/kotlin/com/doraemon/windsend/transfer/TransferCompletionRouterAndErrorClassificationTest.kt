@@ -18,7 +18,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class TransferCompletionRouterAndErrorClassificationTest {
     @Test
@@ -61,6 +63,37 @@ class TransferCompletionRouterAndErrorClassificationTest {
     }
 
     @Test
+    fun fallsBackToForegroundQueueWhenBackgroundNotificationCannotBePostedExceptCancelled() {
+        val postedBackground = mutableListOf<TransferOutcome>()
+        val router = TransferCompletionRouter(
+            isMainActivityResumed = { false },
+            postBackgroundNotification = { outcome ->
+                postedBackground.add(outcome)
+                false
+            },
+        )
+
+        val failedEvent = sampleFailureEvent("t-bg-fail")
+        val cancelledEvent = TransferCompletionEvent(
+            transferId = "t-bg-cancel",
+            outcome = TransferOutcome.Cancelled(
+                deviceId = "dev-1",
+                deviceName = "Desktop",
+                direction = TransferDirection.UPLOAD,
+                diagnosticOpId = "op-cancel",
+            ),
+        )
+        router.route(failedEvent)
+        router.route(cancelledEvent)
+
+        assertEquals(2, postedBackground.size)
+        assertEquals(
+            listOf("t-bg-fail"),
+            router.pendingForegroundEvents.value.map { it.transferId },
+        )
+    }
+
+    @Test
     fun classifiesProtocolStorageAndPlatformThrowablesIntoDiagnosticErrorKinds() {
         assertEquals(
             DiagnosticErrorKind.STORAGE_PERMISSION,
@@ -95,6 +128,14 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(
             DiagnosticErrorKind.TLS_HANDSHAKE,
             UserErrorMessageMapper.classifyErrorKind(SSLHandshakeException("cert mismatch")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.TLS_HANDSHAKE,
+            UserErrorMessageMapper.classifyErrorKind(SSLPeerUnverifiedException("unverified peer")),
+        )
+        assertEquals(
+            DiagnosticErrorKind.NETWORK_UNREACHABLE,
+            UserErrorMessageMapper.classifyErrorKind(SSLException("Read error: Connection reset by peer")),
         )
         assertEquals(
             DiagnosticErrorKind.IO_SOURCE,

@@ -55,6 +55,48 @@ sealed interface ClipboardSyncTimelineItem {
         val imageEvictedFromMemory: Boolean = false,
     ) : ClipboardSyncTimelineItem {
         val isOutgoing: Boolean get() = direction == SyncEventDirection.OUTGOING
+
+        companion object {
+            fun fromPayload(
+                id: String,
+                createdAtEpochMs: Long,
+                direction: SyncEventDirection,
+                payload: ClipboardPayload,
+                byteSize: Int? = null,
+                source: ClipboardObservationSource? = null,
+                eventId: Long? = null,
+                applyFailed: Boolean = false,
+                applyErrorMessage: String? = null,
+            ): EventItem = when (payload) {
+                is ClipboardPayload.Text -> EventItem(
+                    id = id,
+                    createdAtEpochMs = createdAtEpochMs,
+                    direction = direction,
+                    payload = payload,
+                    previewPlainText = payload.bundle.plainText,
+                    hasHtml = !payload.bundle.html.isNullOrBlank(),
+                    isImage = false,
+                    byteSize = byteSize ?: payload.bundle.plainText.toByteArray().size,
+                    source = source,
+                    eventId = eventId,
+                    applyFailed = applyFailed,
+                    applyErrorMessage = applyErrorMessage,
+                )
+
+                is ClipboardPayload.ImagePng -> EventItem(
+                    id = id,
+                    createdAtEpochMs = createdAtEpochMs,
+                    direction = direction,
+                    payload = payload,
+                    isImage = true,
+                    byteSize = byteSize ?: payload.byteSize,
+                    source = source,
+                    eventId = eventId,
+                    applyFailed = applyFailed,
+                    applyErrorMessage = applyErrorMessage,
+                )
+            }
+        }
     }
 
     data class StatusItem(

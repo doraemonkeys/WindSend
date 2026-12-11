@@ -79,10 +79,10 @@ class ClipboardSyncControllerTest {
         val watcherAttachCount = AtomicInteger(0)
         val watcherDetachCount = AtomicInteger(0)
 
-        override suspend fun primeBaseline(maxImageBytes: Int) {
-            currentText?.let { text ->
-                echoFilter.primeBaseline(ClipboardPayload.Text(TextBundle(text)).fingerprint())
-            }
+        override suspend fun primeBaseline(maxImageBytes: Int): Boolean {
+            val text = currentText ?: return false
+            echoFilter.primeBaseline(ClipboardPayload.Text(TextBundle(text)).fingerprint())
+            return true
         }
 
         override suspend fun captureLocalChange(
@@ -409,14 +409,15 @@ class ClipboardSyncControllerTest {
             override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
                 error("unused")
 
-            override fun writeText(label: String, text: String) {
+            override fun writeText(label: String, text: String): Boolean {
                 clipText = text
                 clipTimestamp += 10L
                 platformListener?.invoke()
+                return true
             }
 
-            override fun writeTextWithHtml(label: String, text: String, html: String?) {
-                writeText(label, text)
+            override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
+                return writeText(label, text)
             }
 
             override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
@@ -485,5 +486,109 @@ class ClipboardSyncControllerTest {
         assertTrue(manual is LocalClipboardCapture.Captured)
         assertEquals(2, readContentCalls)
         unsub()
+    }
+
+    @Test
+    fun `defers android 10 catch-up until window focus arrives and handles split-screen focus cycle without leaking baseline`() =
+        runBlocking {
+            val transport = FakeTransport()
+            val adapter = FakeLocalAdapter()
+            val controller = ClipboardSyncController(
+                initialDevice = testDevice,
+                parentScope = this,
+                localAdapter = adapter,
+                transportConnectorFactory = { { transport } },
+                diagnostics = DiagnosticRecorder(),
+                sessionConfig = fastConfig,
+                mainDispatcher = Dispatchers.Unconfined,
+            )
+
+            // 1. Initial entry while a dialog window is still dismissing (unfocused -> focused):
+            //    must prime baseline WITHOUT pushing preexisting clipboard text.
+            adapter.currentText = null // Simulates Android 10+ unfocused empty read during dialog close
+            controller.startIfNeeded()
+            controller.onScreenResumed(hasWindowFocus = false)
+            controller.onWindowFocusChanged(false)
+
+            val subFrame = withTimeout(2_000L) { transport.outbound.receive() }
+            val sessionId = (subFrame.head as SyncFrameHead.Subscribe).request.sessionId
+            transport.inbound.send(
+                SyncFrame.headOnly(
+                    SyncFrameHead.SubscribeAck(
+                        version = 1,
+                        sessionId = sessionId,
+                        accepted = SubscribeAccepted.Start("tok-1"),
+                        capabilities = SyncCapabilities.defaultV1(),
+                    ),
+                ),
+            )
+            withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
+
+            // Window focus arrives for the first time with pre-existing password on clipboard: must NOT emit.
+            adapter.currentText = "existing-password"
+            controller.onWindowFocusChanged(true)
+            kotlinx.coroutines.delay(30L)
+            assertTrue("Initial window focus must prime baseline without leaking clipboard", transport.outbound.tryReceive().isFailure)
+
+            // 2. App switch (ON_PAUSE -> copy in Chrome -> ON_RESUME unfocused -> window focus gained).
+            controller.onScreenPaused()
+            adapter.currentText = null // Simulates Android 10+ blocking primaryClip during ON_RESUME
+            controller.onScreenResumed(hasWindowFocus = false)
+            kotlinx.coroutines.delay(30L)
+            assertTrue("Unfocused ON_RESUME must defer catch-up", transport.outbound.tryReceive().isFailure)
+
+            // Window focus arrives -> primaryClip is now readable and catches up!
+            adapter.currentText = "copied-from-chrome"
+            controller.onWindowFocusChanged(true)
+            val resumeEvent = withTimeout(2_000L) { transport.outbound.receive() }
+            val resumeDecoded = ClipboardPayloadCodec.decodeBody(
+                (resumeEvent.head as SyncFrameHead.Event).payloadKind,
+                resumeEvent.body,
+            ) as ClipboardPayload.Text
+            assertEquals("copied-from-chrome", resumeDecoded.bundle.plainText)
+
+            // 3. Split-screen focus loss/gain without ON_PAUSE -> still catches up!
+            controller.onWindowFocusChanged(false)
+            adapter.currentText = "copied-in-split-screen"
+            controller.onWindowFocusChanged(true)
+            val splitEvent = withTimeout(2_000L) { transport.outbound.receive() }
+            val splitDecoded = ClipboardPayloadCodec.decodeBody(
+                (splitEvent.head as SyncFrameHead.Event).payloadKind,
+                splitEvent.body,
+            ) as ClipboardPayload.Text
+            assertEquals("copied-in-split-screen", splitDecoded.bundle.plainText)
+
+            controller.dispose()
+        }
+
+    @Test
+    fun `android sync adapter reports failure cleanly when clipboard bridge rejects oversized text`() = runBlocking {
+        val rejectingBridge = object : ClipboardBridge {
+            override fun readContent(): LocalClipboardContent = LocalClipboardContent.Empty
+            override fun readText(): String? = null
+            override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage = error("unused")
+            override fun writeText(label: String, text: String): Boolean = false
+            override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean = false
+            override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
+            override suspend fun writeImageFromUri(
+                sourceUri: Uri,
+                fileName: String,
+                mimeType: String,
+                maxBytes: Long,
+            ): Uri? = null
+        }
+
+        val adapter = AndroidClipboardSyncAdapter(
+            clipboardBridge = rejectingBridge,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val applyOutcome = adapter.applyRemotePayload(
+            ClipboardPayload.Text(TextBundle("oversized")),
+            SyncHtmlMode.FULL,
+        )
+        assertTrue(applyOutcome is RemoteClipboardApplyOutcome.Failed)
+        assertNull(adapter.writeManualTextAndCapture("oversized"))
+        assertFalse(adapter.copyTimelinePayloadSuppressed(ClipboardPayload.Text(TextBundle("oversized"))))
     }
 }

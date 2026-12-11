@@ -71,7 +71,7 @@ fun HistoryScreen(
     nextDiagnosticOpId: () -> String,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
     onRecordLoadFailure: (err: Throwable) -> Unit,
-    onCopyText: (String) -> Unit,
+    onCopyText: (String) -> Boolean,
     onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
     onUploadFilesToDevice: (deviceId: String, uris: List<Uri>, uriAccess: HistoryUriAccess) -> Unit,

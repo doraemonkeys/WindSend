@@ -50,6 +50,13 @@ class ClipboardSyncStore(
         removed?.dispose()
     }
 
+    fun releaseAll() {
+        val removed = synchronized(lock) {
+            controllers.values.toList().also { controllers.clear() }
+        }
+        removed.forEach { it.dispose() }
+    }
+
     fun closeForDevice(deviceId: String) {
         release(deviceId)
     }

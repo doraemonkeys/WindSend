@@ -36,7 +36,10 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 sealed interface CopyActionResult {
-    data class TextCopied(val text: String) : CopyActionResult
+    data class TextCopied(
+        val text: String,
+        val copiedToClipboard: Boolean = true,
+    ) : CopyActionResult
 
     data class ImageSaved(
         val saved: SavedMediaHandle,
@@ -71,6 +74,7 @@ sealed interface SyncActionResult {
     data class TextReceived(
         val sentKind: SyncSentKind,
         val receivedText: String,
+        val copiedToClipboard: Boolean = true,
     ) : SyncActionResult
 
     data class ImageReceived(
@@ -309,9 +313,8 @@ class DeviceOperations(
 
         return when (payload) {
             is CopyPayload.Text -> {
-                withContext(Dispatchers.Main.immediate) {
-                    clipboardBridge.writeText("WindSend", payload.text)
-                }
+                // Record to Transfer History even if Android's ~1 MiB Binder limit rejects setPrimaryClip,
+                // because HistoryTextSpillStore persists multi-megabyte text safely on disk.
                 if (payload.text.isNotEmpty()) {
                     historyRecorder.recordTextAsync(
                         direction = HistoryDirection.INCOMING,
@@ -321,7 +324,10 @@ class DeviceOperations(
                         diagnosticOpId = opId,
                     )
                 }
-                CopyActionResult.TextCopied(payload.text)
+                val copied = withContext(Dispatchers.Main.immediate) {
+                    clipboardBridge.writeText("WindSend", payload.text)
+                }
+                CopyActionResult.TextCopied(text = payload.text, copiedToClipboard = copied)
             }
 
             is CopyPayload.Image -> {
@@ -426,6 +432,7 @@ class DeviceOperations(
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
                     emitGlobalCompletionEvent = true,
                     opId = currentDiagnosticOpId(),
+                    retainedUriStrings = listOf(content.uri.toString()),
                 )
                 PushActionResult.TransferStarted(isImage = true, itemCount = 1)
             }
@@ -437,6 +444,7 @@ class DeviceOperations(
                     startKind = TransferStartKind.FILE_UPLOAD,
                     emitGlobalCompletionEvent = true,
                     opId = currentDiagnosticOpId(),
+                    retainedUriStrings = content.uris.map { it.toString() },
                 )
                 PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
             }
@@ -516,10 +524,8 @@ class DeviceOperations(
 
         return when (swapped) {
             is SyncClipboardPayload.Text -> {
+                var copiedToClipboard = true
                 if (swapped.text.isNotEmpty() && swapped.text != sentText) {
-                    withContext(Dispatchers.Main.immediate) {
-                        clipboardBridge.writeText("WindSend", swapped.text)
-                    }
                     historyRecorder.recordTextAsync(
                         direction = HistoryDirection.INCOMING,
                         peerDeviceId = deviceId,
@@ -527,8 +533,15 @@ class DeviceOperations(
                         text = swapped.text,
                         diagnosticOpId = opId,
                     )
+                    copiedToClipboard = withContext(Dispatchers.Main.immediate) {
+                        clipboardBridge.writeText("WindSend", swapped.text)
+                    }
                 }
-                SyncActionResult.TextReceived(sentKind = sentKind, receivedText = swapped.text)
+                SyncActionResult.TextReceived(
+                    sentKind = sentKind,
+                    receivedText = swapped.text,
+                    copiedToClipboard = copiedToClipboard,
+                )
             }
 
             is SyncClipboardPayload.Image -> {

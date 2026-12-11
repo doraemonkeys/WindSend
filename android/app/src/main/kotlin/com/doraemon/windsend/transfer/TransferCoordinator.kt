@@ -6,8 +6,6 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.HistoryDirection
-import com.doraemon.windsend.history.HistoryFileItem
-import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.platform.UserErrorMessageMapper
@@ -77,6 +75,12 @@ class TransferCoordinator(
 
     private val lock = Any()
     private val activeJobsByDevice = ConcurrentHashMap<String, ActiveJobEntry>()
+    private val activeRetainedUriStringsByDevice = ConcurrentHashMap<String, List<String>>()
+
+    fun activeRetainedUriStrings(): List<String> {
+        if (activeRetainedUriStringsByDevice.isEmpty()) return emptyList()
+        return activeRetainedUriStringsByDevice.values.flatten().distinct()
+    }
 
     fun startUpload(
         deviceId: String,
@@ -84,6 +88,7 @@ class TransferCoordinator(
         startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
         emitGlobalCompletionEvent: Boolean = true,
         opId: String? = null,
+        retainedUriStrings: List<String> = emptyList(),
     ): TransferHandle {
         return launchDeviceTransfer(
             deviceId = deviceId,
@@ -93,6 +98,7 @@ class TransferCoordinator(
             initialTotalFiles = 0,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             opId = opId,
+            retainedUriStrings = retainedUriStrings,
         ) { transferId, diagnosticOpId, profile ->
             executeUpload(
                 transferId = transferId,
@@ -153,6 +159,7 @@ class TransferCoordinator(
         initialTotalFiles: Int,
         emitGlobalCompletionEvent: Boolean,
         opId: String?,
+        retainedUriStrings: List<String> = emptyList(),
         runTransfer: suspend (transferId: String, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
     ): TransferHandle {
         val initialProfile = resolveProfile(deviceId)
@@ -201,6 +208,7 @@ class TransferCoordinator(
             val snapshotAfterFinish = synchronized(lock) {
                 if (activeJobsByDevice[deviceId]?.transferId == transferId) {
                     activeJobsByDevice.remove(deviceId)
+                    activeRetainedUriStringsByDevice.remove(deviceId)
                 }
                 var updated: Map<String, ActiveTransferState> = emptyMap()
                 _activeTransfers.update { current ->
@@ -238,6 +246,9 @@ class TransferCoordinator(
                     finalizeTransfer(outcome)
                 }
                 activeJobsByDevice[deviceId] = ActiveJobEntry(transferId = transferId, job = created)
+                if (retainedUriStrings.isNotEmpty()) {
+                    activeRetainedUriStringsByDevice[deviceId] = retainedUriStrings
+                }
                 _activeTransfers.update { current ->
                     current + (deviceId to initialState)
                 }
@@ -376,32 +387,7 @@ class TransferCoordinator(
                         },
                     )
                 }
-                val historyItems = batch.historyItems.ifEmpty {
-                    buildList {
-                        batch.plan.files.forEach { file ->
-                            add(
-                                HistoryFileItem(
-                                    name = file.displayName,
-                                    relativePath = file.relativePath,
-                                    sizeBytes = file.sizeBytes,
-                                    isDirectory = false,
-                                    uriAccess = HistoryUriAccess.UNAVAILABLE,
-                                ),
-                            )
-                        }
-                        batch.plan.emptyDirs.forEach { dir ->
-                            add(
-                                HistoryFileItem(
-                                    name = dir.substringAfterLast('/'),
-                                    relativePath = dir,
-                                    sizeBytes = 0L,
-                                    isDirectory = true,
-                                    uriAccess = HistoryUriAccess.UNAVAILABLE,
-                                ),
-                            )
-                        }
-                    }
-                }
+                val historyItems = TransferHistoryMapper.fromUploadBatch(batch)
                 historyRecorder.recordFileTransferAsync(
                     direction = HistoryDirection.OUTGOING,
                     peerDeviceId = deviceId,
@@ -527,43 +513,7 @@ class TransferCoordinator(
                 false
             }
 
-            val downloadedHistoryItems = buildList {
-                result.savedItems.forEach { saved ->
-                    add(
-                        HistoryFileItem(
-                            name = saved.displayName,
-                            relativePath = saved.relativePath,
-                            sizeBytes = saved.sizeBytes,
-                            isDirectory = false,
-                            mimeType = saved.mimeType,
-                            locationUri = saved.locationUri,
-                            uriAccess = HistoryUriAccess.PERSISTENT,
-                        ),
-                    )
-                }
-                if (result.createdDirectoryCount > 0) {
-                    val fileParents = result.savedItems.mapNotNullTo(HashSet()) { item ->
-                        item.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
-                            .takeIf { it.isNotEmpty() }
-                    }
-                    plan.directories.forEach { dir ->
-                        val hasChildFile = fileParents.any { parent ->
-                            parent == dir || parent.startsWith("$dir/")
-                        }
-                        if (!hasChildFile) {
-                            add(
-                                HistoryFileItem(
-                                    name = dir.substringAfterLast('/'),
-                                    relativePath = dir,
-                                    sizeBytes = 0L,
-                                    isDirectory = true,
-                                    uriAccess = HistoryUriAccess.UNAVAILABLE,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
+            val downloadedHistoryItems = TransferHistoryMapper.fromDownloadResult(plan, result)
             historyRecorder.recordFileTransferAsync(
                 direction = HistoryDirection.INCOMING,
                 peerDeviceId = deviceId,

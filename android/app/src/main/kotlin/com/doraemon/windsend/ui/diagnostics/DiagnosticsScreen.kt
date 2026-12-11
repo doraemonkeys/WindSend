@@ -117,7 +117,7 @@ fun DiagnosticsScreen(
     initialQuery: String = "",
     deepLinkToken: Long = 0L,
     onBack: () -> Unit,
-    onCopyEvent: (String) -> Unit,
+    onCopyEvent: (String) -> Boolean,
     onExportBundle: suspend () -> Result<Unit>,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -384,10 +384,16 @@ fun DiagnosticsScreen(
                                 stageFilter = null
                             },
                             onCopy = {
-                                onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
+                                val copied = onCopyEvent(DiagnosticRecorder.formatEventForClipboard(event))
                                 scope.launch {
                                     snackbarHostState.showSnackbar(
-                                        resources.getString(R.string.diagnostics_event_copied),
+                                        resources.getString(
+                                            if (copied) {
+                                                R.string.diagnostics_event_copied
+                                            } else {
+                                                R.string.history_copy_text_failed
+                                            },
+                                        ),
                                     )
                                 }
                             },

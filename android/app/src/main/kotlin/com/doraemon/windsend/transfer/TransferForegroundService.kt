@@ -3,6 +3,7 @@ package com.doraemon.windsend.transfer
 import android.app.NotificationManager
 import android.app.Service
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -136,39 +137,77 @@ class TransferForegroundService : Service() {
         const val ACTION_CANCEL_ALL: String = "com.doraemon.windsend.action.CANCEL_ALL_TRANSFERS"
         private const val MIN_NOTIFICATION_UPDATE_INTERVAL_MS: Long = 350L
 
-        fun syncRunningState(context: Context, hasActiveTransfers: Boolean): Boolean {
-            val intent = Intent(context, TransferForegroundService::class.java)
-            return if (hasActiveTransfers) {
-                runCatching {
-                    ContextCompat.startForegroundService(context, intent)
+        fun syncRunningState(
+            context: Context,
+            hasActiveTransfers: Boolean,
+            contentUris: List<Uri> = emptyList(),
+        ): Boolean {
+            if (!hasActiveTransfers) {
+                runCatching { context.stopService(Intent(context, TransferForegroundService::class.java)) }
+                return false
+            }
+            val grantable = filterGrantableContentUris(contentUris)
+            if (grantable.isNotEmpty()) {
+                val grantedStart = runCatching {
+                    ContextCompat.startForegroundService(context, buildGrantIntent(context, grantable))
                     true
                 }.getOrDefault(false)
-            } else {
-                runCatching { context.stopService(intent) }
-                false
+                if (grantedStart) return true
             }
+            return runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, TransferForegroundService::class.java))
+                true
+            }.getOrDefault(false)
         }
 
         /**
          * Transfers temporary `content://` read grants from a finishing `ShareReceiverActivity` to
          * this foreground service so lazy multi-file uploads never hit `SecurityException` after
-         * the share sheet closes. Android revokes the service-scoped grants automatically on `stopSelf()`.
+         * the share sheet closes. Non-`content://` URIs (e.g. `file://`) are excluded from
+         * `ClipData` so Android's `FileUriExposedException` check never blocks background handoff.
          */
         fun retainSharedUriPermissions(context: Context, uris: List<Uri>): Boolean {
             if (uris.isEmpty()) return false
-            val clip = ClipData.newRawUri("windsend-share", uris.first()).apply {
-                for (index in 1 until uris.size) {
-                    addItem(ClipData.Item(uris[index]))
-                }
-            }
-            val intent = Intent(context, TransferForegroundService::class.java).apply {
-                clipData = clip
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val grantable = filterGrantableContentUris(uris)
+            val intent = if (grantable.isNotEmpty()) {
+                buildGrantIntent(context, grantable)
+            } else {
+                Intent(context, TransferForegroundService::class.java)
             }
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)
                 true
             }.getOrDefault(false)
+        }
+
+        internal fun filterGrantableContentUris(uris: List<Uri>): List<Uri> {
+            return uris.asSequence()
+                .filter { isGrantableContentScheme(it.scheme) }
+                .distinct()
+                .toList()
+        }
+
+        internal fun filterGrantableContentUriStrings(uriStrings: List<String>): List<String> {
+            return uriStrings.asSequence()
+                .filter { isGrantableContentScheme(it.substringBefore(':', missingDelimiterValue = "")) }
+                .distinct()
+                .toList()
+        }
+
+        internal fun isGrantableContentScheme(scheme: String?): Boolean {
+            return scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)
+        }
+
+        private fun buildGrantIntent(context: Context, contentUris: List<Uri>): Intent {
+            val clip = ClipData.newRawUri("windsend-share", contentUris.first()).apply {
+                for (index in 1 until contentUris.size) {
+                    addItem(ClipData.Item(contentUris[index]))
+                }
+            }
+            return Intent(context, TransferForegroundService::class.java).apply {
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
     }
 }

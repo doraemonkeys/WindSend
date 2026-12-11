@@ -37,7 +37,7 @@ sealed interface RemoteClipboardApplyOutcome {
 }
 
 interface ClipboardSyncLocalAdapter {
-    suspend fun primeBaseline(maxImageBytes: Int)
+    suspend fun primeBaseline(maxImageBytes: Int): Boolean
 
     suspend fun captureLocalChange(
         source: ClipboardObservationSource,
@@ -76,7 +76,7 @@ class AndroidClipboardSyncAdapter(
     private val selfWritesInFlight = AtomicInteger(0)
     private val suppressWatcherUntilNanos = AtomicLong(0L)
 
-    override suspend fun primeBaseline(maxImageBytes: Int) {
+    override suspend fun primeBaseline(maxImageBytes: Int): Boolean {
         val clipTs = runCatching {
             withContext(mainDispatcher) { clipboardBridge.readPrimaryClipTimestamp() }
         }.getOrNull()
@@ -84,28 +84,30 @@ class AndroidClipboardSyncAdapter(
             // Recording ClipDescription.timestamp avoids calling primaryClip on screen open,
             // preventing Android 12+'s spurious "pasted from your clipboard" privacy toast.
             lastObservedClipTimestamp = clipTs
-            return
+            return true
         }
 
         val content = runCatching {
             withContext(mainDispatcher) { clipboardBridge.readContent() }
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
 
-        when (content) {
+        return when (content) {
             is LocalClipboardContent.Text -> {
                 val payload = ClipboardPayload.Text(TextBundle(content.text, content.html))
                 echoFilter.primeBaseline(payload.fingerprint(imageNormalizer))
+                true
             }
 
             is LocalClipboardContent.Image -> {
                 val pngBytes = runCatching {
                     clipboardBridge.readImagePng(content.uri, content.mimeType, maxImageBytes)
-                }.getOrNull() ?: return
+                }.getOrNull() ?: return false
                 val payload = ClipboardPayload.ImagePng(pngBytes)
                 echoFilter.primeBaseline(payload.fingerprint(imageNormalizer))
+                true
             }
 
-            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> Unit
+            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> false
         }
     }
 
@@ -198,11 +200,15 @@ class AndroidClipboardSyncAdapter(
                 when (payload) {
                     is ClipboardPayload.Text -> {
                         val effectiveHtml = if (htmlMode == SyncHtmlMode.FULL) payload.bundle.html else null
-                        withContext(mainDispatcher) {
+                        val wrote = withContext(mainDispatcher) {
                             clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, effectiveHtml)
-                            recordCurrentClipTimestampOnMain()
+                                .also { if (it) recordCurrentClipTimestampOnMain() }
                         }
-                        RemoteClipboardApplyOutcome.Applied()
+                        if (wrote) {
+                            RemoteClipboardApplyOutcome.Applied()
+                        } else {
+                            RemoteClipboardApplyOutcome.Failed("Clipboard rejected text payload")
+                        }
                     }
 
                     is ClipboardPayload.ImagePng -> {
@@ -236,10 +242,11 @@ class AndroidClipboardSyncAdapter(
         echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = true)
         return withSelfWriteGuard {
             try {
-                withContext(mainDispatcher) {
+                val wrote = withContext(mainDispatcher) {
                     clipboardBridge.writeText(CLIP_LABEL, text)
-                    recordCurrentClipTimestampOnMain()
+                        .also { if (it) recordCurrentClipTimestampOnMain() }
                 }
+                if (!wrote) return@withSelfWriteGuard null
                 ClipboardSnapshot(
                     payload = payload,
                     fingerprint = fingerprint,
@@ -264,9 +271,8 @@ class AndroidClipboardSyncAdapter(
                     is ClipboardPayload.Text -> {
                         withContext(mainDispatcher) {
                             clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, payload.bundle.html)
-                            recordCurrentClipTimestampOnMain()
+                                .also { if (it) recordCurrentClipTimestampOnMain() }
                         }
-                        true
                     }
 
                     is ClipboardPayload.ImagePng -> {

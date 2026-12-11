@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * Single source of truth for classifying failures into [DiagnosticErrorKind] and formatting
@@ -28,7 +30,8 @@ object UserErrorMessageMapper {
             is DiscoveryException -> err.errorKind
             is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
             is SocketTimeoutException -> DiagnosticErrorKind.TIMEOUT
-            is SSLException -> DiagnosticErrorKind.TLS_HANDSHAKE
+            is SSLHandshakeException, is SSLPeerUnverifiedException -> DiagnosticErrorKind.TLS_HANDSHAKE
+            is SSLException -> DiagnosticErrorKind.NETWORK_UNREACHABLE
             is ClipboardImageTooLargeException -> DiagnosticErrorKind.IO_SOURCE
             is IOException -> DiagnosticErrorKind.IO_SOURCE
             else -> DiagnosticErrorKind.UNKNOWN

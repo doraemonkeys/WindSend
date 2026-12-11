@@ -4,10 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
-import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
@@ -26,7 +24,6 @@ import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
 import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ProcessForegroundTracker
-import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -36,6 +33,7 @@ import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
+import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncStore
@@ -47,7 +45,6 @@ import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferNotificationManager
-import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -121,7 +118,16 @@ class AppGraph(
         foregroundState = foregroundTracker,
         diagnostics = diagnostics,
         startForegroundService = {
-            TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = true)
+            val activeContentUris = if (transferCoordinatorDelegate.isInitialized()) {
+                transferCoordinator.activeRetainedUriStrings().map { it.toUri() }
+            } else {
+                emptyList()
+            }
+            TransferForegroundService.syncRunningState(
+                context = applicationContext,
+                hasActiveTransfers = true,
+                contentUris = activeContentUris,
+            )
         },
         stopForegroundService = {
             TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = false)
@@ -142,7 +148,9 @@ class AppGraph(
     val pendingForegroundTransferCompletions: StateFlow<List<TransferCompletionEvent>> =
         transferCompletionRouter.pendingForegroundEvents
 
-    val clipboardBridge: ClipboardBridge by lazy { AndroidClipboardBridge(applicationContext) }
+    val clipboardBridge: ClipboardBridge by lazy {
+        AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
+    }
     val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
     val tlsConnector: JvmTlsSocketConnector by lazy { JvmTlsSocketConnector() }
     val relayConnector: RelayConnector by lazy {
@@ -443,12 +451,15 @@ class AppGraph(
         opId: String? = null,
         uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
+        val contentUriStrings = TransferForegroundService.filterGrantableContentUris(uris)
+            .map(Uri::toString)
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             opId = opId,
+            retainedUriStrings = contentUriStrings,
         )
     }
 
@@ -458,12 +469,25 @@ class AppGraph(
         emitGlobalCompletionEvent: Boolean = true,
         opId: String? = null,
     ): TransferHandle {
+        val contentUriStrings = TransferForegroundService.filterGrantableContentUris(listOf(treeUri))
+            .map(Uri::toString)
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
             startKind = TransferStartKind.FOLDER_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             opId = opId,
+            retainedUriStrings = contentUriStrings,
+        )
+    }
+
+    private val backgroundShareTracker: BackgroundShareTracker by lazy {
+        BackgroundShareTracker(
+            applicationContext = applicationContext,
+            scope = backgroundScope,
+            diagnostics = diagnostics,
+            settingsProvider = { settings.value },
+            sendCompanionText = { deviceId, text -> deviceOperations.sendTextToDevice(deviceId, text) },
         )
     }
 
@@ -478,88 +502,12 @@ class AppGraph(
         deviceName: String,
         companionText: String?,
     ) {
-        backgroundScope.launch {
-            when (val outcome = handle.awaitOutcome()) {
-                is TransferOutcome.Success -> {
-                    if (!companionText.isNullOrBlank()) {
-                        runCatching { deviceOperations.sendTextToDevice(deviceId, companionText) }
-                    }
-                    val current = settings.value
-                    val notified = TransferNotificationManager.postCompletionNotification(
-                        context = applicationContext,
-                        outcome = outcome,
-                        fileSaveTreeUri = current.fileSaveTreeUri,
-                        imageSaveTreeUri = current.imageSaveTreeUri,
-                    )
-                    diagnostics.record(
-                        level = DiagnosticLevel.INFO,
-                        stage = DiagnosticStage.SHARE,
-                        event = "share.background_handoff.complete",
-                        opId = outcome.diagnosticOpId,
-                        deviceId = deviceId,
-                        fields = mapOf(
-                            "notified" to notified.toString(),
-                            "hadCompanionText" to (!companionText.isNullOrBlank()).toString(),
-                        ),
-                    )
-                    if (!notified) {
-                        withContext(Dispatchers.Main.immediate) {
-                            Toast.makeText(
-                                applicationContext,
-                                applicationContext.getString(R.string.share_sent_to, deviceName),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-
-                is TransferOutcome.Failed -> {
-                    val current = settings.value
-                    val notified = TransferNotificationManager.postCompletionNotification(
-                        context = applicationContext,
-                        outcome = outcome,
-                        fileSaveTreeUri = current.fileSaveTreeUri,
-                        imageSaveTreeUri = current.imageSaveTreeUri,
-                    )
-                    val localizedError = UserErrorMessageMapper.formatTransferFailure(
-                        resources = applicationContext.resources,
-                        outcome = outcome,
-                    )
-                    diagnostics.record(
-                        level = DiagnosticLevel.WARN,
-                        stage = DiagnosticStage.SHARE,
-                        event = "share.background_handoff.failed",
-                        opId = outcome.diagnosticOpId,
-                        deviceId = deviceId,
-                        errorKind = outcome.errorKind,
-                        fields = mapOf(
-                            "notified" to notified.toString(),
-                            "failureKind" to outcome.failureKind.name,
-                            "detail" to (outcome.detailMessage ?: "none"),
-                        ),
-                    )
-                    if (!notified) {
-                        withContext(Dispatchers.Main.immediate) {
-                            Toast.makeText(
-                                applicationContext,
-                                applicationContext.getString(R.string.share_failed_toast, deviceName, localizedError),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    }
-                }
-
-                is TransferOutcome.Cancelled -> {
-                    diagnostics.record(
-                        level = DiagnosticLevel.INFO,
-                        stage = DiagnosticStage.SHARE,
-                        event = "share.background_handoff.cancelled",
-                        opId = outcome.diagnosticOpId,
-                        deviceId = deviceId,
-                    )
-                }
-            }
-        }
+        backgroundShareTracker.track(
+            handle = handle,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            companionText = companionText,
+        )
     }
 
     fun cancelDeviceTransfer(deviceId: String) {
@@ -581,6 +529,12 @@ class AppGraph(
     fun releaseClipboardSync(deviceId: String) {
         if (clipboardSyncStoreDelegate.isInitialized()) {
             clipboardSyncStore.release(deviceId)
+        }
+    }
+
+    fun releaseAllClipboardSyncs() {
+        if (clipboardSyncStoreDelegate.isInitialized()) {
+            clipboardSyncStore.releaseAll()
         }
     }
 

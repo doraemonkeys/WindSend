@@ -36,6 +36,8 @@ import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * Persistent authenticated WindSend session over an already-established pinned TLS connection.
@@ -533,8 +535,16 @@ internal fun mapSessionIoError(err: Throwable): ProtocolException {
             err,
         )
 
-        is SSLException -> ProtocolException.TlsHandshake(
-            "TLS error during session I/O: ${err.message ?: err::class.java.simpleName}",
+        // Post-handshake socket resets / Wi-Fi drops on Android Conscrypt surface as generic
+        // SSLException rather than SocketException; only genuine handshake/verification subtypes
+        // should report TLS_HANDSHAKE and suppress LAN rediscovery.
+        is SSLHandshakeException, is SSLPeerUnverifiedException -> ProtocolException.TlsHandshake(
+            "TLS handshake error during session I/O: ${err.message ?: err::class.java.simpleName}",
+            err,
+        )
+
+        is SSLException -> ProtocolException.NetworkUnreachable(
+            "TLS connection lost during WindSend RPC: ${err.message ?: err::class.java.simpleName}",
             err,
         )
 
