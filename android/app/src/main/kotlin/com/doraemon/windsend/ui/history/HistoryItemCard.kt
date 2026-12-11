@@ -512,7 +512,7 @@ private fun BatchCardBody(
                         onClick = onOpenDetail,
                         modifier = Modifier.align(Alignment.End),
                     ) {
-                        Text(stringResource(R.string.history_action_view_all_items, totalListed))
+                        Text(pluralStringResource(R.plurals.history_action_view_all_items, totalListed, totalListed))
                     }
                 }
             }

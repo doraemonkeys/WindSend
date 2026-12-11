@@ -269,10 +269,14 @@
     <string name="settings_history_max_count">最大保留条数</string>
     <string name="settings_history_days_forever">永久保留</string>
     <string name="settings_history_days_forever_hint">不按时间自动过期删除</string>
-    <string name="settings_history_days_value">%1$d 天</string>
+    <plurals name="settings_history_days_value">
+        <item quantity="other">%1$d 天</item>
+    </plurals>
     <string name="settings_history_count_unlimited">不限制</string>
     <string name="settings_history_count_unlimited_hint">不按条数自动清理旧记录</string>
-    <string name="settings_history_count_value">%1$s 条</string>
+    <plurals name="settings_history_count_value">
+        <item quantity="other">%1$s 条</item>
+    </plurals>
     <string name="settings_history_custom_value">自定义…</string>
     <string name="settings_history_custom_days_hint">输入天数（0 表示永久保留）</string>
     <string name="settings_history_custom_count_hint">输入最大条数（0 表示不限制）</string>
@@ -336,7 +340,9 @@
     <string name="history_action_pin">置顶</string>
     <string name="history_action_unpin">取消置顶</string>
     <string name="history_action_delete">删除</string>
-    <string name="history_action_view_all_items">查看全部 %1$d 项</string>
+    <plurals name="history_action_view_all_items">
+        <item quantity="other">查看全部 %1$d 项</item>
+    </plurals>
     <string name="history_copied_text">已复制到剪贴板</string>
     <string name="history_copy_text_failed">无法写入系统剪贴板（可能超过系统剪贴板大小限制）</string>
     <string name="history_copied_image">图片已复制到剪贴板</string>
@@ -345,7 +351,9 @@
     <string name="history_file_unavailable">原始文件已无法访问（已删除或临时授权已失效）</string>
     <string name="history_source_expired_badge">临时来源</string>
     <string name="history_folder_label">文件夹</string>
-    <string name="history_omitted_items_notice">另有 %1$d 项未展开</string>
+    <plurals name="history_omitted_items_notice">
+        <item quantity="other">另有 %1$d 项未展开</item>
+    </plurals>
     <string name="history_detail_sent_to">发送至</string>
     <string name="history_detail_received_from">接收自</string>
     <string name="history_detail_size">大小</string>
@@ -468,7 +476,9 @@
     <string name="sync_mode_foreground_title">前台实时同步 · 切回自动补抓</string>
     <string name="sync_mode_foreground_body">页面在前台时实时监听剪贴板；切到其他应用复制后，返回本页将自动补抓最新内容，无需额外权限。</string>
     <string name="sync_ack_badge">确认 #%1$d</string>
-    <string name="sync_pending_badge">待发 %1$d</string>
+    <plurals name="sync_pending_badge">
+        <item quantity="other">待发 %1$d</item>
+    </plurals>
     <string name="sync_empty_title">剪贴板同步已就绪</string>
     <string name="sync_empty_body">在桌面端复制即可实时收到；也可在下方输入文本，或一键发送当前本机剪贴板。</string>
     <string name="sync_input_placeholder">输入要发送并复制的文本…</string>

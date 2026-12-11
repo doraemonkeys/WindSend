@@ -1,6 +1,7 @@
+@file:Suppress("ExifInterface")
+
 package com.doraemon.windsend.ui.history
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -35,7 +36,6 @@ internal data class ExifOrientationTransform(
  * - Received images reside at persistent `MediaStore` / SAF / `FileProvider` URIs, so thumbnails
  *   decode lazily on [Dispatchers.IO] only when the user actually scrolls the History screen.
  */
-@SuppressLint("ExifInterface")
 internal object HistoryThumbnailLoader {
     private const val CACHE_MAX_KIB: Int = 4 * 1024
     internal const val DEFAULT_THUMB_PX: Int = 192

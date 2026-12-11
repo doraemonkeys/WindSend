@@ -73,7 +73,7 @@ internal fun formatRetentionDays(resources: Resources, days: Int): String {
     return if (days <= 0) {
         resources.getString(R.string.settings_history_days_forever)
     } else {
-        resources.getString(R.string.settings_history_days_value, days)
+        resources.getQuantityString(R.plurals.settings_history_days_value, days, days)
     }
 }
 
@@ -81,8 +81,9 @@ internal fun formatRetentionCount(resources: Resources, count: Int): String {
     return if (count <= 0) {
         resources.getString(R.string.settings_history_count_unlimited)
     } else {
-        val formatted = NumberFormat.getIntegerInstance().format(count)
-        resources.getString(R.string.settings_history_count_value, formatted)
+        val locale = resources.configuration.locales[0] ?: Locale.getDefault()
+        val formatted = NumberFormat.getIntegerInstance(locale).format(count)
+        resources.getQuantityString(R.plurals.settings_history_count_value, count, formatted)
     }
 }
 

@@ -99,7 +99,8 @@ interface TransferHistoryRecorder {
  *   Share completions never block on SQLite and chronological write ordering stays deterministic
  *   without lock contention.
  * - Automatic retention cleanup piggybacks onto actual writes (throttled by write count / wall-clock
- *   interval) instead of running on cold start, so launches that never touch history never open SQLite.
+ *   interval) and onto HistoryScreen opens (throttled by wall-clock interval) instead of running on
+ *   cold start, so launches that never touch history never open SQLite.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransferHistoryRepository(
@@ -286,7 +287,10 @@ class TransferHistoryRepository(
         policy: HistoryRetentionPolicy = retentionPolicyProvider(),
         sweepOrphans: Boolean = true,
     ): HistoryCleanupSummary = withContext(writeDispatcher) {
-        runCleanupLocked(policy = policy, sweepOrphans = sweepOrphans, trigger = "manual")
+        val summary = runCleanupLocked(policy = policy, sweepOrphans = sweepOrphans, trigger = TRIGGER_MANUAL)
+        writesSinceAutoCleanup = 0
+        lastAutoCleanupEpochMs = nowEpochMs()
+        summary
     }
 
     /**
@@ -297,32 +301,20 @@ class TransferHistoryRepository(
      * rows already clean up their own spill files.
      */
     suspend fun runPolicyChangeCleanup(): HistoryCleanupSummary = withContext(writeDispatcher) {
-        val policy = retentionPolicyProvider()
-        if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
-            return@withContext HistoryCleanupSummary()
-        }
-        try {
-            writesSinceAutoCleanup = 0
-            lastAutoCleanupEpochMs = nowEpochMs()
-            runCleanupLocked(
-                policy = policy,
-                sweepOrphans = false,
-                trigger = "policy_change",
-            )
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: Throwable) {
-            diagnostics.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.STORAGE,
-                event = "history.cleanup.failed",
-                errorKind = DiagnosticErrorKind.IO_SOURCE,
-                fields = mapOf(
-                    "trigger" to "policy_change",
-                    "error" to (err.message ?: err::class.java.simpleName),
-                ),
-            )
-            HistoryCleanupSummary()
+        executeAutoCleanupLocked(
+            nowMs = nowEpochMs(),
+            policy = retentionPolicyProvider(),
+            trigger = TRIGGER_POLICY_CHANGE,
+        )
+    }
+
+    /**
+     * Schedules a time-throttled background retention pass when the user opens HistoryScreen so
+     * read-only sessions still expire old unpinned records without ever opening SQLite on cold start.
+     */
+    fun scheduleOpenCleanupAsync() {
+        scope.launch(writeDispatcher) {
+            maybeRunOpenCleanupLocked(nowEpochMs())
         }
     }
 
@@ -438,29 +430,77 @@ class TransferHistoryRepository(
     private fun maybeRunPiggybackedCleanup(nowMs: Long) {
         writesSinceAutoCleanup++
         val hitWriteQuota = writesSinceAutoCleanup >= autoCleanupWriteInterval
-        val hitTimeQuota = lastAutoCleanupEpochMs == 0L ||
-            (nowMs - lastAutoCleanupEpochMs) >= autoCleanupTimeIntervalMs
+        val hitTimeQuota = isTimeThrottleElapsedLocked(nowMs)
         if (!hitWriteQuota && !hitTimeQuota) return
 
+        val policy = retentionPolicyProvider()
+        if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
+            writesSinceAutoCleanup = 0
+            lastAutoCleanupEpochMs = nowMs
+            return
+        }
+        executeAutoCleanupLocked(
+            nowMs = nowMs,
+            policy = policy,
+            trigger = TRIGGER_AUTO,
+        )
+    }
+
+    private fun maybeRunOpenCleanupLocked(nowMs: Long): HistoryCleanupSummary {
+        val policy = retentionPolicyProvider()
+        if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
+            return HistoryCleanupSummary()
+        }
+        if (!isTimeThrottleElapsedLocked(nowMs)) {
+            return HistoryCleanupSummary()
+        }
+        return executeAutoCleanupLocked(
+            nowMs = nowMs,
+            policy = policy,
+            trigger = TRIGGER_HISTORY_OPEN,
+        )
+    }
+
+    private fun isTimeThrottleElapsedLocked(nowMs: Long): Boolean {
+        if (lastAutoCleanupEpochMs == 0L) return true
+        if (nowMs < lastAutoCleanupEpochMs) {
+            // Clamp backward wall-clock jumps so throttling recovers instead of stalling indefinitely.
+            lastAutoCleanupEpochMs = nowMs
+            return false
+        }
+        return (nowMs - lastAutoCleanupEpochMs) >= autoCleanupTimeIntervalMs
+    }
+
+    private fun executeAutoCleanupLocked(
+        nowMs: Long,
+        policy: HistoryRetentionPolicy,
+        trigger: String,
+    ): HistoryCleanupSummary {
+        if (policy.sanitizedMaxDays == 0 && policy.sanitizedMaxCount == 0) {
+            return HistoryCleanupSummary()
+        }
         writesSinceAutoCleanup = 0
         lastAutoCleanupEpochMs = nowMs
-        runCatching {
+        return try {
             runCleanupLocked(
-                policy = retentionPolicyProvider(),
+                policy = policy,
                 sweepOrphans = false,
-                trigger = "auto",
+                trigger = trigger,
             )
-        }.onFailure { err ->
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.STORAGE,
                 event = "history.cleanup.failed",
                 errorKind = DiagnosticErrorKind.IO_SOURCE,
                 fields = mapOf(
-                    "trigger" to "auto",
+                    "trigger" to trigger,
                     "error" to (err.message ?: err::class.java.simpleName),
                 ),
             )
+            HistoryCleanupSummary()
         }
     }
 
@@ -507,7 +547,7 @@ class TransferHistoryRepository(
         if (summary.totalDeletedRecords > 0) {
             bumpChangeVersion()
         }
-        if (trigger == "manual" || summary.totalDeletedRecords > 0 || summary.deletedOrphanFiles > 0) {
+        if (trigger == TRIGGER_MANUAL || summary.totalDeletedRecords > 0 || summary.deletedOrphanFiles > 0) {
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
                 stage = DiagnosticStage.STORAGE,
@@ -551,6 +591,10 @@ class TransferHistoryRepository(
     companion object {
         const val DEFAULT_AUTO_CLEANUP_WRITE_INTERVAL: Int = 20
         val DEFAULT_AUTO_CLEANUP_TIME_INTERVAL_MS: Long = TimeUnit.HOURS.toMillis(6L)
+        private const val TRIGGER_MANUAL: String = "manual"
+        private const val TRIGGER_AUTO: String = "auto"
+        private const val TRIGGER_POLICY_CHANGE: String = "policy_change"
+        private const val TRIGGER_HISTORY_OPEN: String = "history_open"
         private const val DEFAULT_IMAGE_NAME: String = "clipboard_image.png"
         private const val DEFAULT_IMAGE_MIME: String = "image/png"
     }

@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -471,7 +472,11 @@ private fun SessionStatusBanner(
                 }
                 if (state.pendingOutboundCount > 0) {
                     Text(
-                        text = stringResource(R.string.sync_pending_badge, state.pendingOutboundCount),
+                        text = pluralStringResource(
+                            R.plurals.sync_pending_badge,
+                            state.pendingOutboundCount,
+                            state.pendingOutboundCount,
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

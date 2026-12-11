@@ -296,7 +296,177 @@ class TransferHistoryRepositoryTest {
         }
     }
 
+    @Test
+    fun openScreenCleanupExpiresStaleUnpinnedEntriesPreservesPinnedAndThrottlesRepeatOpens() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillDir = tempFolder.newFolder("open-cleanup-spill")
+        val spillStore = HistoryTextSpillStore(spillDir = spillDir, inlineMaxBytes = 16)
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.INFO)
+        val baseTime = 1_700_000_000_000L
+        var nowMs = baseTime
+
+        try {
+            // Seed pre-existing records directly into the store to simulate a fresh process
+            // where the user opens HistoryScreen for read-only browsing without any new writes.
+            val pinnedPrepared = spillStore.prepareForStorage("pinned-10d-payload-0123456789", "PC")
+            val pinnedId = fakeStore.insert(
+                NewHistoryRecord(
+                    createdAtEpochMs = baseTime - TimeUnit.DAYS.toMillis(10),
+                    direction = HistoryDirection.INCOMING,
+                    contentType = HistoryContentType.TEXT,
+                    peerDeviceId = "dev-1",
+                    peerDeviceName = "PC",
+                    dataSizeBytes = pinnedPrepared.byteSize,
+                    textPreview = pinnedPrepared.preview,
+                    inlineText = pinnedPrepared.inlineText,
+                    textCharCount = pinnedPrepared.charCount,
+                    payloadFileName = pinnedPrepared.payloadFileName,
+                    filesJson = null,
+                    searchText = pinnedPrepared.searchText,
+                ),
+            )
+            fakeStore.setPinned(pinnedId, true)
+
+            val expiredPrepared = spillStore.prepareForStorage("expired-10d-payload-0123456789", "PC")
+            val expiredSpill = expiredPrepared.payloadFileName
+            assertNotNull(expiredSpill)
+            fakeStore.insert(
+                NewHistoryRecord(
+                    createdAtEpochMs = baseTime - TimeUnit.DAYS.toMillis(10),
+                    direction = HistoryDirection.INCOMING,
+                    contentType = HistoryContentType.TEXT,
+                    peerDeviceId = "dev-1",
+                    peerDeviceName = "PC",
+                    dataSizeBytes = expiredPrepared.byteSize,
+                    textPreview = expiredPrepared.preview,
+                    inlineText = expiredPrepared.inlineText,
+                    textCharCount = expiredPrepared.charCount,
+                    payloadFileName = expiredSpill,
+                    filesJson = null,
+                    searchText = expiredPrepared.searchText,
+                ),
+            )
+
+            // Entry aged 6d 22h: still valid on first open, expires 3 hours later.
+            fakeStore.insert(
+                NewHistoryRecord(
+                    createdAtEpochMs = baseTime - TimeUnit.DAYS.toMillis(7) + TimeUnit.HOURS.toMillis(2),
+                    direction = HistoryDirection.OUTGOING,
+                    contentType = HistoryContentType.TEXT,
+                    peerDeviceId = "dev-1",
+                    peerDeviceName = "PC",
+                    dataSizeBytes = 10L,
+                    textPreview = "borderline",
+                    inlineText = "borderline",
+                    textCharCount = 10,
+                    payloadFileName = null,
+                    filesJson = null,
+                    searchText = "borderline",
+                ),
+            )
+
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 7, maxCount = 100) },
+                diagnostics = diagnostics,
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { nowMs },
+                autoCleanupTimeIntervalMs = TimeUnit.HOURS.toMillis(6),
+            )
+
+            val versionBefore = repo.changeVersion.value
+            repo.scheduleOpenCleanupAsync()
+
+            assertEquals(1, fakeStore.deleteExpiredCalls)
+            assertEquals(1, fakeStore.deleteExcessCalls)
+            assertTrue(repo.changeVersion.value > versionBefore)
+            assertEquals(null, spillStore.readSpilledText(expiredSpill!!))
+
+            val afterFirstOpen = repo.queryPage(HistoryQuery()).items
+            assertEquals(2, afterFirstOpen.size)
+            assertEquals(pinnedId, afterFirstOpen[0].id)
+            assertEquals("borderline", afterFirstOpen[1].textPreview)
+
+            val events = diagnostics.recentEvents(query = "history.cleanup.complete")
+            assertEquals(1, events.size)
+            assertEquals("history_open", events.first().fields["trigger"])
+            assertEquals("1", events.first().fields["deletedByAge"])
+
+            // Re-opening 3 hours later (within the 6-hour throttle window) must skip DB cleanup.
+            nowMs = baseTime + TimeUnit.HOURS.toMillis(3)
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(1, fakeStore.deleteExpiredCalls)
+            assertEquals(2, repo.queryPage(HistoryQuery()).items.size)
+
+            // Re-opening after the 6-hour throttle window elapses sweeps the newly expired entry.
+            nowMs = baseTime + TimeUnit.HOURS.toMillis(6)
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(2, fakeStore.deleteExpiredCalls)
+            val afterSecondOpen = repo.queryPage(HistoryQuery()).items
+            assertEquals(1, afterSecondOpen.size)
+            assertEquals(pinnedId, afterSecondOpen[0].id)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun openScreenCleanupSkipsUnlimitedPolicyRespectsManualThrottleAndHandlesClockRewind() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val fakeStore = InMemoryHistoryStore()
+        val spillStore = HistoryTextSpillStore(spillDir = tempFolder.newFolder("open-throttle-spill"))
+        val baseTime = 1_700_000_000_000L
+        var nowMs = baseTime
+        var activePolicy = HistoryRetentionPolicy(maxDays = 0, maxCount = 0)
+
+        try {
+            val repo = TransferHistoryRepository(
+                store = fakeStore,
+                spillStore = spillStore,
+                scope = scope,
+                retentionPolicyProvider = { activePolicy },
+                ioDispatcher = Dispatchers.Unconfined,
+                writeDispatcher = Dispatchers.Unconfined,
+                nowEpochMs = { nowMs },
+                autoCleanupTimeIntervalMs = TimeUnit.HOURS.toMillis(6),
+            )
+
+            // Unlimited policy must never touch the store on open.
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(0, fakeStore.deleteExpiredCalls)
+            assertEquals(0, fakeStore.deleteExcessCalls)
+
+            // Manual cleanup refreshes the throttle clock so reopening immediately does not re-sweep.
+            activePolicy = HistoryRetentionPolicy(maxDays = 7, maxCount = 50)
+            repo.runCleanup(policy = activePolicy)
+            assertEquals(1, fakeStore.deleteExpiredCalls)
+
+            nowMs = baseTime + TimeUnit.MINUTES.toMillis(5)
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(1, fakeStore.deleteExpiredCalls)
+
+            // Backward wall-clock jump clamps the anchor instead of wedging cleanup indefinitely.
+            nowMs = baseTime - TimeUnit.HOURS.toMillis(12)
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(1, fakeStore.deleteExpiredCalls)
+
+            nowMs = baseTime - TimeUnit.HOURS.toMillis(6)
+            repo.scheduleOpenCleanupAsync()
+            assertEquals(2, fakeStore.deleteExpiredCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private class InMemoryHistoryStore : TransferHistoryStore {
+        var deleteExpiredCalls: Int = 0
+            private set
+        var deleteExcessCalls: Int = 0
+            private set
         private data class StoredRow(
             val entry: TransferHistoryEntry,
             val searchText: String,
@@ -404,6 +574,7 @@ class TransferHistoryRepositoryTest {
         }
 
         override fun deleteExpired(cutoffEpochMs: Long): HistoryDeletionBatch {
+            deleteExpiredCalls++
             val removed = rows.filter { !it.entry.isPinned && it.entry.createdAtEpochMs < cutoffEpochMs }
             rows.removeAll(removed)
             return HistoryDeletionBatch(
@@ -413,6 +584,7 @@ class TransferHistoryRepositoryTest {
         }
 
         override fun deleteExcess(maxUnpinnedCount: Int): HistoryDeletionBatch {
+            deleteExcessCalls++
             val unpinned = rows.filter { !it.entry.isPinned }
                 .sortedWith(compareBy<StoredRow> { it.entry.createdAtEpochMs }.thenBy { it.entry.id })
             val excess = (unpinned.size - maxUnpinnedCount).coerceAtLeast(0)

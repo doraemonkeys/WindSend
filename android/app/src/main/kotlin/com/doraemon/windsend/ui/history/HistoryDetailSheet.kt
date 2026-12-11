@@ -598,7 +598,11 @@ private fun DetailFilesBody(
         }
         if (payload.omittedItemCount > 0) {
             Text(
-                text = stringResource(R.string.history_omitted_items_notice, payload.omittedItemCount),
+                text = pluralStringResource(
+                    R.plurals.history_omitted_items_notice,
+                    payload.omittedItemCount,
+                    payload.omittedItemCount,
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 4.dp),

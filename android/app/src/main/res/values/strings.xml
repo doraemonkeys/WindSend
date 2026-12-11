@@ -274,10 +274,16 @@
     <string name="settings_history_max_count">Maximum entries</string>
     <string name="settings_history_days_forever">Keep forever</string>
     <string name="settings_history_days_forever_hint">History will not expire automatically by age</string>
-    <string name="settings_history_days_value">%1$d days</string>
+    <plurals name="settings_history_days_value">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
     <string name="settings_history_count_unlimited">Unlimited</string>
     <string name="settings_history_count_unlimited_hint">History will not be trimmed automatically by count</string>
-    <string name="settings_history_count_value">%1$s entries</string>
+    <plurals name="settings_history_count_value">
+        <item quantity="one">%1$s entry</item>
+        <item quantity="other">%1$s entries</item>
+    </plurals>
     <string name="settings_history_custom_value">Custom…</string>
     <string name="settings_history_custom_days_hint">Enter days (0 = keep forever)</string>
     <string name="settings_history_custom_count_hint">Enter max entries (0 = unlimited)</string>
@@ -346,7 +352,10 @@
     <string name="history_action_pin">Pin</string>
     <string name="history_action_unpin">Unpin</string>
     <string name="history_action_delete">Delete</string>
-    <string name="history_action_view_all_items">View all %1$d items</string>
+    <plurals name="history_action_view_all_items">
+        <item quantity="one">View all %1$d item</item>
+        <item quantity="other">View all %1$d items</item>
+    </plurals>
     <string name="history_copied_text">Copied to clipboard</string>
     <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>
@@ -355,7 +364,10 @@
     <string name="history_file_unavailable">Original file is no longer accessible (deleted or temporary access expired)</string>
     <string name="history_source_expired_badge">Temporary source</string>
     <string name="history_folder_label">Folder</string>
-    <string name="history_omitted_items_notice">+%1$d additional items not expanded</string>
+    <plurals name="history_omitted_items_notice">
+        <item quantity="one">+%1$d additional item not expanded</item>
+        <item quantity="other">+%1$d additional items not expanded</item>
+    </plurals>
     <string name="history_detail_sent_to">Sent to</string>
     <string name="history_detail_received_from">Received from</string>
     <string name="history_detail_size">Size</string>
@@ -484,7 +496,10 @@
     <string name="sync_mode_foreground_title">Live in foreground · Auto catch-up on return</string>
     <string name="sync_mode_foreground_body">Clipboard changes sync immediately while this screen is open; items copied in other apps sync automatically when you switch back. No extra permissions needed.</string>
     <string name="sync_ack_badge">ACK #%1$d</string>
-    <string name="sync_pending_badge">%1$d queued</string>
+    <plurals name="sync_pending_badge">
+        <item quantity="one">%1$d queued</item>
+        <item quantity="other">%1$d queued</item>
+    </plurals>
     <string name="sync_empty_title">Ready to sync clipboards</string>
     <string name="sync_empty_body">Copy on desktop to receive instantly, type below, or push your current clipboard with one tap.</string>
     <string name="sync_input_placeholder">Type text to sync and copy…</string>

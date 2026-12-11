@@ -195,6 +195,12 @@ fun HistoryScreen(
         }
     }
 
+    // Keep cold start strictly zero-SQLite while still expiring stale unpinned entries
+    // when read-only users revisit History without writing new transfers.
+    LaunchedEffect(repository) {
+        repository.scheduleOpenCleanupAsync()
+    }
+
     LaunchedEffect(currentFilter, changeVersion, manualRefreshTick, retryTick) {
         val trigger = HistoryReloadPlanner.classifyTrigger(
             isInitialLoad = !initialLoadCompleted,
