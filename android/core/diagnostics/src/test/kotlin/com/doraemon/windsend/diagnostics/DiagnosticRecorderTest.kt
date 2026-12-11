@@ -155,4 +155,29 @@ class DiagnosticRecorderTest {
         assertTrue(formatted.contains("device=dev-1"))
         assertTrue(formatted.contains("errorKind=TIMEOUT"))
     }
+
+    @Test
+    fun `filters events by sessionId for continuous clipboard sync diagnostics`() {
+        val recorder = DiagnosticRecorder()
+        recorder.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.CLIPBOARD,
+            event = "sync.attach.active",
+            opId = "op-100",
+            sessionId = "sync-deadbeef1234",
+            deviceId = "dev-desktop",
+        )
+        recorder.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.CLIPBOARD,
+            event = "sync.attach.active",
+            opId = "op-200",
+            sessionId = "sync-other9999999",
+            deviceId = "dev-laptop",
+        )
+
+        val matched = recorder.recentEvents(query = "sync-deadbeef")
+        assertEquals(1, matched.size)
+        assertEquals("sync-deadbeef1234", matched.single().sessionId)
+    }
 }

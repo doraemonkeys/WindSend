@@ -37,6 +37,8 @@ import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.ShareShortcutPublisher
+import com.doraemon.windsend.sync.ClipboardSyncController
+import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferCompletionRouter
@@ -268,6 +270,29 @@ class AppGraph(
         )
     }
     val transferCoordinator: TransferCoordinator by transferCoordinatorDelegate
+    private val clipboardSyncStoreDelegate = lazy {
+        ClipboardSyncStore(
+            scope = backgroundScope,
+            clipboardBridge = clipboardBridge,
+            client = client,
+            actionExecutor = actionExecutor,
+            resolveDevice = { deviceId -> deviceRepository.findById(deviceId) },
+            onIpDiscovered = { profile, newIp ->
+                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
+            },
+            localDeviceNameProvider = { settings.value.localDeviceName },
+            awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
+            saveImageHandler = { fileName, pngBytes ->
+                downloadStorageStore.saveClipboardImage(
+                    rawFileName = fileName,
+                    pngBytes = pngBytes,
+                )
+            },
+            historyRecorder = transferHistory,
+            diagnostics = diagnostics,
+        )
+    }
+    val clipboardSyncStore: ClipboardSyncStore by clipboardSyncStoreDelegate
     val deviceOperations: DeviceOperations by lazy {
         DeviceOperations(
             backgroundScope = backgroundScope,
@@ -284,6 +309,16 @@ class AppGraph(
             shareShortcuts = shareShortcuts,
             historyRecorder = transferHistory,
             awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
+            onDeviceUpdated = { updated ->
+                if (clipboardSyncStoreDelegate.isInitialized()) {
+                    clipboardSyncStore.updateDeviceIfActive(updated)
+                }
+            },
+            onDeviceDeleted = { deviceId ->
+                if (clipboardSyncStoreDelegate.isInitialized()) {
+                    clipboardSyncStore.closeForDevice(deviceId)
+                }
+            },
         )
     }
     val lanPrewarmCoordinator: LanPrewarmCoordinator by lazy {
@@ -536,6 +571,16 @@ class AppGraph(
     fun cancelAllTransfers() {
         if (transferCoordinatorDelegate.isInitialized()) {
             transferCoordinator.cancelAllTransfers()
+        }
+    }
+
+    fun acquireClipboardSync(deviceId: String): ClipboardSyncController? {
+        return clipboardSyncStore.acquire(deviceId)
+    }
+
+    fun releaseClipboardSync(deviceId: String) {
+        if (clipboardSyncStoreDelegate.isInitialized()) {
+            clipboardSyncStore.release(deviceId)
         }
     }
 

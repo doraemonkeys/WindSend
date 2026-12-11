@@ -98,6 +98,7 @@ fun HomeScreen(
     onOpenDeviceSort: () -> Unit,
     onOpenDeviceSettings: (String) -> Unit,
     onOpenTextComposer: (String) -> Unit,
+    onOpenClipboardSync: (String) -> Unit,
     onDiscoverDevice: suspend () -> MatchOutcome,
     onPairDeviceAt: suspend (DeviceEndpoint) -> MatchOutcome,
     onCreateFromMatch: (
@@ -427,6 +428,7 @@ fun HomeScreen(
                                             }
                                         },
                                         onSyncClipboard = { triggerSync(device, fromPullRefresh = false) },
+                                        onOpenClipboardSync = { onOpenClipboardSync(device.id) },
                                         onEdit = { onOpenDeviceSettings(device.id) },
                                         onDelete = { deletingDevice = device },
                                     )

@@ -540,6 +540,7 @@ private fun DiagnosticEventCard(
             )
             val metaLine = buildList {
                 event.opId?.let { add("op=$it") }
+                event.sessionId?.let { add("session=$it") }
                 event.deviceId?.let { add("dev=$it") }
                 event.durationMs?.let { add("${it}ms") }
                 event.errorKind?.let { add("err=${it.name}") }
@@ -568,6 +569,23 @@ private fun DiagnosticEventCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val eventSessionId = event.sessionId
+                    if (!eventSessionId.isNullOrBlank() &&
+                        !activeSearchQuery.trim().equals(eventSessionId, ignoreCase = true)
+                    ) {
+                        TextButton(
+                            onClick = { onFilterByOpId(eventSessionId) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.diagnostics_filter_session_id))
+                        }
+                    }
                     val eventOpId = event.opId
                     if (!eventOpId.isNullOrBlank() &&
                         !activeSearchQuery.trim().equals(eventOpId, ignoreCase = true)

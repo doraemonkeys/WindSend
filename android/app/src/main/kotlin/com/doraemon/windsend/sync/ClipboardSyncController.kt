@@ -1,0 +1,648 @@
+package com.doraemon.windsend.sync
+
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.io.SavedMediaHandle
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
+import com.doraemon.windsend.protocol.sync.ClipboardPayload
+import com.doraemon.windsend.protocol.sync.ClipboardSnapshot
+import com.doraemon.windsend.protocol.sync.ClipboardSyncSession
+import com.doraemon.windsend.protocol.sync.ClipboardSyncSessionConfig
+import com.doraemon.windsend.protocol.sync.ClipboardSyncSessionState
+import com.doraemon.windsend.protocol.sync.ClipboardSyncStatus
+import com.doraemon.windsend.protocol.sync.ClipboardSyncTransportConnector
+import com.doraemon.windsend.protocol.sync.InboundSyncEvent
+import com.doraemon.windsend.protocol.sync.SyncCapabilities
+import com.doraemon.windsend.protocol.sync.SyncCloseCode
+import com.doraemon.windsend.protocol.sync.SyncProtocolConstants
+import com.doraemon.windsend.protocol.sync.SyncQueueEnqueueResult
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Coordinates one live continuous clipboard sync session for a single paired device.
+ *
+ * Phase 1 zero-permission strategy:
+ * - Observes `ClipboardManager.OnPrimaryClipChangedListener` strictly while the sync screen is
+ *   resumed in foreground (zero background polling, zero Shizuku/overlay permission friction).
+ * - Primes the clipboard baseline on open without silently pushing stale pre-existing clipboard
+ *   contents; returning from another app triggers foreground catch-up for changes made away.
+ * - Automatically recovers with a fresh session if the server's 120s detached TTL expired while
+ *   backgrounded, while keeping fatal auth/TLS/protocol errors stopped with a Diagnostics link.
+ */
+class ClipboardSyncController(
+    initialDevice: DeviceProfile,
+    parentScope: CoroutineScope,
+    private val localAdapter: ClipboardSyncLocalAdapter,
+    private val transportConnectorFactory: () -> ClipboardSyncTransportConnector,
+    private val historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
+    private val saveImageHandler: suspend (fileName: String, pngBytes: ByteArray) -> SavedMediaHandle? = { _, _ -> null },
+    private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
+    private val sessionConfig: ClipboardSyncSessionConfig = ClipboardSyncSessionConfig(),
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val nowEpochMs: () -> Long = System::currentTimeMillis,
+) {
+    private val controllerScope = CoroutineScope(SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.Default)
+    private val lifecycleMutex = Mutex()
+    private val captureMutex = Mutex()
+    private val disposed = AtomicBoolean(false)
+    private val itemSeq = AtomicLong(0L)
+
+    @Volatile private var currentDevice: DeviceProfile = initialDevice
+    @Volatile private var isScreenForeground: Boolean = false
+    @Volatile private var needsCatchUpOnResume: Boolean = false
+    @Volatile private var isPausedByUser: Boolean = false
+    @Volatile private var activeSession: ClipboardSyncSession? = null
+    private var stateCollectJob: Job? = null
+    private var unsubscribeForegroundWatcher: (() -> Unit)? = null
+    private var lastObservedSessionStatus: ClipboardSyncStatus? = null
+
+    private val _uiState = MutableStateFlow(
+        ClipboardSyncUiState(
+            deviceId = initialDevice.id,
+            deviceName = initialDevice.name,
+            deviceAuthority = initialDevice.displayAuthority,
+        ),
+    )
+    val uiState: StateFlow<ClipboardSyncUiState> = _uiState.asStateFlow()
+
+    fun startIfNeeded() {
+        if (disposed.get()) return
+        controllerScope.launch {
+            lifecycleMutex.withLock {
+                if (disposed.get() || activeSession != null || isPausedByUser) return@withLock
+                // Prime baseline without emitting pre-existing clipboard content (privacy + least surprise).
+                localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
+                appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
+                spawnSessionLocked()
+                if (isScreenForeground) {
+                    attachForegroundWatcherLocked()
+                }
+            }
+        }
+    }
+
+    fun updateDevice(device: DeviceProfile) {
+        if (device.id != currentDevice.id) return
+        currentDevice = device
+        _uiState.update {
+            it.copy(
+                deviceName = device.name,
+                deviceAuthority = device.displayAuthority,
+            )
+        }
+    }
+
+    fun onScreenResumed() {
+        if (disposed.get()) return
+        isScreenForeground = true
+        controllerScope.launch {
+            var shouldCatchUp = false
+            lifecycleMutex.withLock {
+                if (disposed.get()) return@withLock
+                if (!isPausedByUser) {
+                    val current = activeSession
+                    val currentState = current?.state?.value
+                    if (current == null) {
+                        localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
+                        appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
+                        spawnSessionLocked()
+                    } else if (currentState != null &&
+                        currentState.status == ClipboardSyncStatus.CLOSED &&
+                        currentState.closeCode?.allowsFreshSessionRecovery == true
+                    ) {
+                        appendStatusNotice(
+                            kind = SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING,
+                            closeCode = currentState.closeCode,
+                        )
+                        spawnSessionLocked()
+                    }
+                    attachForegroundWatcherLocked()
+                    shouldCatchUp = needsCatchUpOnResume
+                    needsCatchUpOnResume = false
+                }
+            }
+            if (shouldCatchUp) {
+                runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_CATCH_UP)
+            }
+        }
+    }
+
+    fun onScreenPaused() {
+        isScreenForeground = false
+        controllerScope.launch {
+            lifecycleMutex.withLock {
+                detachForegroundWatcherLocked()
+                if (!isPausedByUser && !disposed.get()) {
+                    needsCatchUpOnResume = true
+                }
+            }
+        }
+    }
+
+    fun toggleRunning(shouldRun: Boolean) {
+        if (disposed.get()) return
+        controllerScope.launch {
+            lifecycleMutex.withLock {
+                if (disposed.get()) return@withLock
+                if (shouldRun) {
+                    isPausedByUser = false
+                    needsCatchUpOnResume = false
+                    localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
+                    appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
+                    spawnSessionLocked()
+                    if (isScreenForeground) {
+                        attachForegroundWatcherLocked()
+                    }
+                } else {
+                    isPausedByUser = true
+                    needsCatchUpOnResume = false
+                    detachForegroundWatcherLocked()
+                    closeActiveSessionLocked(SyncCloseCode.USER_STOPPED)
+                    appendStatusNotice(SyncStatusNoticeKind.SESSION_PAUSED)
+                    _uiState.update {
+                        it.copy(
+                            phase = ClipboardSyncUiPhase.PAUSED,
+                            isPausedByUser = true,
+                            closeCode = SyncCloseCode.USER_STOPPED,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun reconnectNow() {
+        if (disposed.get()) return
+        controllerScope.launch {
+            lifecycleMutex.withLock {
+                if (disposed.get() || isPausedByUser) return@withLock
+                val session = activeSession
+                if (session == null || session.state.value.status == ClipboardSyncStatus.CLOSED) {
+                    appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
+                    spawnSessionLocked()
+                    if (isScreenForeground) {
+                        attachForegroundWatcherLocked()
+                    }
+                } else {
+                    session.reconnectNow()
+                }
+            }
+        }
+    }
+
+    suspend fun sendManualText(rawText: String): Boolean {
+        val text = rawText.trim()
+        if (text.isEmpty() || disposed.get() || isPausedByUser) return false
+        val session = activeSession ?: return false
+        if (session.state.value.status == ClipboardSyncStatus.CLOSED) return false
+        val snapshot = localAdapter.writeManualTextAndCapture(text) ?: return false
+        return enqueueAndRecordOutgoing(session, snapshot) is SyncQueueEnqueueResult.Accepted
+    }
+
+    suspend fun sendCurrentClipboard(): ManualClipboardPushOutcome {
+        if (disposed.get() || isPausedByUser) return ManualClipboardPushOutcome.SessionNotRunning
+        val session = activeSession ?: return ManualClipboardPushOutcome.SessionNotRunning
+        if (session.state.value.status == ClipboardSyncStatus.CLOSED) {
+            return ManualClipboardPushOutcome.SessionNotRunning
+        }
+
+        return captureMutex.withLock {
+            when (
+                val captured = localAdapter.captureLocalChange(
+                    source = ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH,
+                    maxImageBytes = effectiveMaxImageBytes(),
+                    bypassUnchangedCheck = true,
+                )
+            ) {
+                is LocalClipboardCapture.Captured -> {
+                    when (val result = enqueueAndRecordOutgoing(session, captured.snapshot)) {
+                        is SyncQueueEnqueueResult.Accepted -> {
+                            when (captured.snapshot.payload) {
+                                is ClipboardPayload.Text -> ManualClipboardPushOutcome.SentText
+                                is ClipboardPayload.ImagePng -> ManualClipboardPushOutcome.SentImage
+                            }
+                        }
+
+                        is SyncQueueEnqueueResult.Rejected -> {
+                            ManualClipboardPushOutcome.Rejected(result.kind)
+                        }
+                    }
+                }
+
+                LocalClipboardCapture.Empty -> ManualClipboardPushOutcome.Empty
+                LocalClipboardCapture.Unsupported -> ManualClipboardPushOutcome.UnsupportedContent
+                LocalClipboardCapture.SuppressedOrUnchanged -> ManualClipboardPushOutcome.Empty
+                is LocalClipboardCapture.TooLarge -> ManualClipboardPushOutcome.ImageTooLarge(captured.maxBytes)
+                is LocalClipboardCapture.Failed -> ManualClipboardPushOutcome.Failed(captured.message)
+            }
+        }
+    }
+
+    suspend fun copyTimelineItem(item: ClipboardSyncTimelineItem.EventItem): Boolean {
+        val payload = item.payload ?: return false
+        return localAdapter.copyTimelinePayloadSuppressed(payload)
+    }
+
+    suspend fun saveImageItem(item: ClipboardSyncTimelineItem.EventItem): SavedMediaHandle? {
+        val image = item.payload as? ClipboardPayload.ImagePng ?: return null
+        val fileName = "windsend_sync_${item.createdAtEpochMs}.png"
+        return runCatching { saveImageHandler(fileName, image.bytes) }.getOrNull()
+    }
+
+    fun removeTimelineItem(itemId: String) {
+        _uiState.update { state ->
+            state.copy(timeline = state.timeline.filterNot { it.id == itemId })
+        }
+    }
+
+    fun dispose() {
+        if (!disposed.compareAndSet(false, true)) return
+        controllerScope.launch {
+            lifecycleMutex.withLock {
+                detachForegroundWatcherLocked()
+                closeActiveSessionLocked(SyncCloseCode.NORMAL)
+                localAdapter.clearEchoState()
+            }
+            controllerScope.cancel()
+        }
+    }
+
+    private suspend fun spawnSessionLocked() {
+        closeActiveSessionLocked(SyncCloseCode.NORMAL)
+        lastObservedSessionStatus = null
+
+        val session = ClipboardSyncSession(
+            deviceId = currentDevice.id,
+            scope = controllerScope,
+            transportConnector = transportConnectorFactory(),
+            onInboundEvent = ::handleInboundEvent,
+            localCapabilities = SyncCapabilities.defaultV1(),
+            config = sessionConfig,
+            diagnostics = diagnostics,
+        )
+        activeSession = session
+        _uiState.update {
+            it.copy(
+                sessionId = session.sessionId,
+                phase = ClipboardSyncUiPhase.CONNECTING,
+                isPausedByUser = false,
+                closeCode = null,
+                lastErrorKind = null,
+                lastErrorMessage = null,
+            )
+        }
+        stateCollectJob = controllerScope.launch {
+            session.state.collect { sessionState ->
+                if (activeSession === session) {
+                    applySessionState(sessionState)
+                }
+            }
+        }
+        session.start()
+    }
+
+    private suspend fun closeActiveSessionLocked(closeCode: SyncCloseCode) {
+        val existing = activeSession
+        activeSession = null
+        stateCollectJob?.cancel()
+        stateCollectJob = null
+        if (existing != null) {
+            runCatching { existing.close(closeCode = closeCode) }
+        }
+    }
+
+    private suspend fun attachForegroundWatcherLocked() {
+        if (unsubscribeForegroundWatcher != null || isPausedByUser || disposed.get()) return
+        val unsub = withContext(mainDispatcher) {
+            localAdapter.observeForegroundChanges {
+                if (!disposed.get() && isScreenForeground && !isPausedByUser) {
+                    controllerScope.launch {
+                        runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_WATCHER)
+                    }
+                }
+            }
+        }
+        unsubscribeForegroundWatcher = unsub
+    }
+
+    private suspend fun detachForegroundWatcherLocked() {
+        val unsub = unsubscribeForegroundWatcher ?: return
+        unsubscribeForegroundWatcher = null
+        withContext(mainDispatcher) {
+            runCatching { unsub() }
+        }
+    }
+
+    private suspend fun runLocalClipboardCapture(source: ClipboardObservationSource) {
+        if (disposed.get() || isPausedByUser) return
+        val session = activeSession ?: return
+        if (session.state.value.status == ClipboardSyncStatus.CLOSED) return
+
+        captureMutex.withLock {
+            when (
+                val captured = localAdapter.captureLocalChange(
+                    source = source,
+                    maxImageBytes = effectiveMaxImageBytes(),
+                    bypassUnchangedCheck = false,
+                )
+            ) {
+                is LocalClipboardCapture.Captured -> {
+                    val result = enqueueAndRecordOutgoing(session, captured.snapshot)
+                    if (result is SyncQueueEnqueueResult.Accepted &&
+                        source == ClipboardObservationSource.FOREGROUND_CATCH_UP
+                    ) {
+                        appendStatusNotice(SyncStatusNoticeKind.FOREGROUND_CATCH_UP_CAPTURED)
+                    }
+                }
+
+                is LocalClipboardCapture.TooLarge -> {
+                    appendStatusNotice(
+                        kind = SyncStatusNoticeKind.OUTBOUND_REJECTED,
+                        rejectionKind = com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind.PAYLOAD_TOO_LARGE,
+                    )
+                }
+
+                LocalClipboardCapture.Empty,
+                LocalClipboardCapture.SuppressedOrUnchanged,
+                LocalClipboardCapture.Unsupported,
+                is LocalClipboardCapture.Failed,
+                -> Unit
+            }
+        }
+    }
+
+    private fun enqueueAndRecordOutgoing(
+        session: ClipboardSyncSession,
+        snapshot: ClipboardSnapshot,
+    ): SyncQueueEnqueueResult {
+        val result = session.enqueueLocalSnapshot(snapshot)
+        when (result) {
+            is SyncQueueEnqueueResult.Accepted -> {
+                val entry = result.entry
+                val payload = snapshot.payload
+                val eventItem = when (payload) {
+                    is ClipboardPayload.Text -> ClipboardSyncTimelineItem.EventItem(
+                        id = "out-${itemSeq.incrementAndGet()}",
+                        createdAtEpochMs = entry.createdAtEpochMs,
+                        direction = SyncEventDirection.OUTGOING,
+                        payload = payload,
+                        previewPlainText = payload.bundle.plainText,
+                        hasHtml = !payload.bundle.html.isNullOrBlank(),
+                        isImage = false,
+                        byteSize = entry.bodyLength,
+                        source = snapshot.source,
+                        eventId = entry.eventId,
+                    )
+
+                    is ClipboardPayload.ImagePng -> ClipboardSyncTimelineItem.EventItem(
+                        id = "out-${itemSeq.incrementAndGet()}",
+                        createdAtEpochMs = entry.createdAtEpochMs,
+                        direction = SyncEventDirection.OUTGOING,
+                        payload = payload,
+                        isImage = true,
+                        byteSize = payload.byteSize,
+                        source = snapshot.source,
+                        eventId = entry.eventId,
+                    )
+                }
+                appendTimelineItem(eventItem)
+                recordHistoryForPayload(
+                    direction = HistoryDirection.OUTGOING,
+                    payload = payload,
+                    imageUriString = null,
+                    diagnosticOpId = null,
+                )
+            }
+
+            is SyncQueueEnqueueResult.Rejected -> {
+                appendStatusNotice(
+                    kind = SyncStatusNoticeKind.OUTBOUND_REJECTED,
+                    rejectionKind = result.kind,
+                    detail = result.message,
+                )
+            }
+        }
+        return result
+    }
+
+    private suspend fun handleInboundEvent(event: InboundSyncEvent) {
+        val applyOutcome = localAdapter.applyRemotePayload(
+            payload = event.payload,
+            htmlMode = event.negotiatedHtmlMode,
+        )
+        val applyFailed = applyOutcome is RemoteClipboardApplyOutcome.Failed
+        val applyError = (applyOutcome as? RemoteClipboardApplyOutcome.Failed)?.message
+        val appliedImageUri = (applyOutcome as? RemoteClipboardApplyOutcome.Applied)?.imageUriString
+
+        val item = when (val payload = event.payload) {
+            is ClipboardPayload.Text -> ClipboardSyncTimelineItem.EventItem(
+                id = "in-${event.eventId}-${itemSeq.incrementAndGet()}",
+                createdAtEpochMs = event.receivedAtEpochMs,
+                direction = SyncEventDirection.INCOMING,
+                payload = payload,
+                previewPlainText = payload.bundle.plainText,
+                hasHtml = !payload.bundle.html.isNullOrBlank(),
+                isImage = false,
+                byteSize = payload.bundle.plainText.toByteArray().size,
+                eventId = event.eventId,
+                applyFailed = applyFailed,
+                applyErrorMessage = applyError,
+            )
+
+            is ClipboardPayload.ImagePng -> ClipboardSyncTimelineItem.EventItem(
+                id = "in-${event.eventId}-${itemSeq.incrementAndGet()}",
+                createdAtEpochMs = event.receivedAtEpochMs,
+                direction = SyncEventDirection.INCOMING,
+                payload = payload,
+                isImage = true,
+                byteSize = payload.byteSize,
+                eventId = event.eventId,
+                applyFailed = applyFailed,
+                applyErrorMessage = applyError,
+            )
+        }
+        appendTimelineItem(item)
+        if (!applyFailed) {
+            recordHistoryForPayload(
+                direction = HistoryDirection.INCOMING,
+                payload = event.payload,
+                imageUriString = appliedImageUri,
+                diagnosticOpId = event.diagnosticOpId,
+            )
+        }
+    }
+
+    private fun recordHistoryForPayload(
+        direction: HistoryDirection,
+        payload: ClipboardPayload,
+        imageUriString: String?,
+        diagnosticOpId: String?,
+    ) {
+        val device = currentDevice
+        when (payload) {
+            is ClipboardPayload.Text -> {
+                if (payload.bundle.plainText.isNotEmpty()) {
+                    historyRecorder.recordTextAsync(
+                        direction = direction,
+                        peerDeviceId = device.id,
+                        peerDeviceName = device.name,
+                        text = payload.bundle.plainText,
+                        diagnosticOpId = diagnosticOpId,
+                    )
+                }
+            }
+
+            is ClipboardPayload.ImagePng -> {
+                historyRecorder.recordClipboardImageAsync(
+                    direction = direction,
+                    peerDeviceId = device.id,
+                    peerDeviceName = device.name,
+                    fileName = "clipboard_sync.png",
+                    sizeBytes = payload.byteSize.toLong(),
+                    mimeType = "image/png",
+                    locationUri = imageUriString,
+                    uriAccess = if (imageUriString != null) HistoryUriAccess.TEMPORARY else HistoryUriAccess.UNAVAILABLE,
+                    diagnosticOpId = diagnosticOpId,
+                )
+            }
+        }
+    }
+
+    private fun applySessionState(next: ClipboardSyncSessionState) {
+        val prevStatus = lastObservedSessionStatus
+        lastObservedSessionStatus = next.status
+
+        val uiPhase = if (isPausedByUser) {
+            ClipboardSyncUiPhase.PAUSED
+        } else {
+            when (next.status) {
+                ClipboardSyncStatus.CONNECTING -> ClipboardSyncUiPhase.CONNECTING
+                ClipboardSyncStatus.SUBSCRIBING -> ClipboardSyncUiPhase.SUBSCRIBING
+                ClipboardSyncStatus.ACTIVE -> ClipboardSyncUiPhase.ACTIVE
+                ClipboardSyncStatus.RECONNECTING -> ClipboardSyncUiPhase.RECONNECTING
+                ClipboardSyncStatus.CLOSING -> ClipboardSyncUiPhase.CLOSING
+                ClipboardSyncStatus.CLOSED -> ClipboardSyncUiPhase.CLOSED
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                sessionId = next.sessionId,
+                phase = uiPhase,
+                transportMode = next.transportMode,
+                isPausedByUser = isPausedByUser,
+                outboundAckUpTo = next.outboundAckUpTo,
+                inboundAckUpTo = next.inboundAckUpTo,
+                pendingOutboundCount = next.pendingOutboundCount,
+                reconnectAttempt = next.reconnectAttempt,
+                closeCode = next.closeCode,
+                lastErrorKind = next.lastErrorKind,
+                lastErrorMessage = next.lastErrorMessage,
+                lastDiagnosticOpId = next.lastDiagnosticOpId ?: state.lastDiagnosticOpId,
+            )
+        }
+
+        if (prevStatus != next.status && !isPausedByUser) {
+            when (next.status) {
+                ClipboardSyncStatus.ACTIVE -> {
+                    val notice = if (next.transportMode == ConnectionMode.RELAY) {
+                        SyncStatusNoticeKind.SESSION_ACTIVE_RELAY
+                    } else {
+                        SyncStatusNoticeKind.SESSION_ACTIVE_DIRECT
+                    }
+                    appendStatusNotice(notice)
+                }
+
+                ClipboardSyncStatus.RECONNECTING -> {
+                    appendStatusNotice(
+                        kind = SyncStatusNoticeKind.SESSION_RECONNECTING,
+                        closeCode = next.closeCode,
+                        errorKind = next.lastErrorKind,
+                        diagnosticOpId = next.lastDiagnosticOpId,
+                    )
+                }
+
+                ClipboardSyncStatus.CLOSED -> {
+                    appendStatusNotice(
+                        kind = SyncStatusNoticeKind.SESSION_CLOSED,
+                        closeCode = next.closeCode,
+                        errorKind = next.lastErrorKind,
+                        detail = next.lastErrorMessage,
+                        diagnosticOpId = next.lastDiagnosticOpId,
+                    )
+                    diagnostics.record(
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.CLIPBOARD,
+                        event = "sync.ui.session_closed",
+                        opId = next.lastDiagnosticOpId,
+                        sessionId = next.sessionId,
+                        deviceId = currentDevice.id,
+                        errorKind = next.lastErrorKind,
+                    )
+                }
+
+                ClipboardSyncStatus.CONNECTING,
+                ClipboardSyncStatus.SUBSCRIBING,
+                ClipboardSyncStatus.CLOSING,
+                -> Unit
+            }
+        }
+    }
+
+    private fun appendStatusNotice(
+        kind: SyncStatusNoticeKind,
+        closeCode: SyncCloseCode? = null,
+        errorKind: com.doraemon.windsend.diagnostics.DiagnosticErrorKind? = null,
+        rejectionKind: com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind? = null,
+        detail: String? = null,
+        diagnosticOpId: String? = null,
+    ) {
+        appendTimelineItem(
+            ClipboardSyncTimelineItem.StatusItem(
+                id = "status-${itemSeq.incrementAndGet()}",
+                createdAtEpochMs = nowEpochMs(),
+                kind = kind,
+                closeCode = closeCode,
+                errorKind = errorKind,
+                rejectionKind = rejectionKind,
+                detail = detail,
+                diagnosticOpId = diagnosticOpId,
+            ),
+        )
+    }
+
+    private fun appendTimelineItem(item: ClipboardSyncTimelineItem) {
+        _uiState.update { state ->
+            state.copy(
+                timeline = ClipboardSyncTimelinePolicy.appendBounded(state.timeline, item),
+            )
+        }
+    }
+
+    private fun effectiveMaxImageBytes(): Int {
+        return activeSession?.state?.value?.negotiatedCapabilities?.maxBodyBytes
+            ?: SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES
+    }
+}

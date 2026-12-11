@@ -65,6 +65,7 @@ internal class MockWindSendTlsServer(
     val dropConnectionOnFilePart = AtomicBoolean(false)
     val dropConnectionOnDownload = AtomicBoolean(false)
     val truncateDownloadBytes = AtomicLong(0L)
+    val clipboardSyncTakeOverHandler = AtomicReference<((java.io.InputStream, java.io.OutputStream) -> Unit)?>(null)
 
     class ReceivedUploadedFile(
         val fileId: Long,
@@ -212,6 +213,32 @@ internal class MockWindSendTlsServer(
                         RouteAction.END_CONNECTION -> {
                             endConnectionCount.incrementAndGet()
                             break
+                        }
+
+                        RouteAction.SUBSCRIBE_CLIPBOARD -> {
+                            val handler = clipboardSyncTakeOverHandler.get()
+                            if (handler == null) {
+                                WireFrameCodec.writeResponseFrame(
+                                    output = output,
+                                    head = RouteResponseHead(
+                                        code = RouteResponseHead.HTTP_BAD_REQUEST,
+                                        msg = "unknown action: \"subscribeClipboard\"",
+                                    ),
+                                )
+                            } else {
+                                // Mirror `windSend-rs/src/route/sync_session.rs::prepare_subscription_take_over`
+                                WireFrameCodec.writeResponseFrame(
+                                    output = output,
+                                    head = RouteResponseHead(
+                                        code = RouteResponseHead.HTTP_OK,
+                                        msg = "",
+                                        dataType = RouteDataType.TEXT,
+                                        dataLen = 0L,
+                                    ),
+                                )
+                                handler(input, output)
+                                break
+                            }
                         }
 
                         else -> {

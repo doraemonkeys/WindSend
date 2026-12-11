@@ -53,6 +53,7 @@ import com.doraemon.windsend.ui.home.FeedbackShareTarget
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.settings.SettingsScreen
+import com.doraemon.windsend.ui.sync.ClipboardSyncScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
 
 /**
@@ -106,13 +107,38 @@ internal fun MainAppContent(
         graph.acknowledgeForegroundTransferCompletion(nextEvent.transferId)
     }
 
+    fun navigateBack(fromRoute: AppRoute) {
+        if (fromRoute is AppRoute.ClipboardSync) {
+            graph.releaseClipboardSync(fromRoute.deviceId)
+        }
+        onRouteChange(fromRoute.parent())
+    }
+
+    var trackedSyncDeviceId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(route) {
+        val activeDeviceId = when (route) {
+            is AppRoute.ClipboardSync -> route.deviceId
+            is AppRoute.Diagnostics -> (route.returnRoute as? AppRoute.ClipboardSync)?.deviceId
+            else -> null
+        }
+        val previous = trackedSyncDeviceId
+        if (previous != null && previous != activeDeviceId) {
+            graph.releaseClipboardSync(previous)
+        }
+        trackedSyncDeviceId = activeDeviceId
+    }
+
     BackHandler(enabled = route != AppRoute.Home) {
-        onRouteChange(route.parent())
+        navigateBack(route)
     }
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val feedbackBottomClearance by animateDpAsState(
-        targetValue = if (route == AppRoute.Home) HOME_FAB_FEEDBACK_CLEARANCE_DP else 0.dp,
+        targetValue = when (route) {
+            AppRoute.Home -> HOME_FAB_FEEDBACK_CLEARANCE_DP
+            is AppRoute.ClipboardSync -> SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP
+            else -> 0.dp
+        },
         animationSpec = tween(durationMillis = ROUTE_TRANSITION_MS),
         label = "feedbackBottomClearance",
     )
@@ -167,6 +193,7 @@ internal fun MainAppContent(
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
                         onOpenTextComposer = { deviceId -> onRouteChange(AppRoute.TextComposer(deviceId)) },
+                        onOpenClipboardSync = { deviceId -> onRouteChange(AppRoute.ClipboardSync(deviceId)) },
                         onDiscoverDevice = { graph.deviceOperations.discoverDevice() },
                         onPairDeviceAt = { endpoint -> graph.deviceOperations.pairDeviceAt(endpoint) },
                         onCreateFromMatch = { outcome, autoSelect, customName, existing ->
@@ -357,6 +384,26 @@ internal fun MainAppContent(
                             graph.deviceOperations.sendTextToDevice(deviceId, text)
                         },
                     )
+
+                    is AppRoute.ClipboardSync -> {
+                        val hasDevice = devices.any { it.id == current.deviceId }
+                        val controller = remember(current.deviceId, hasDevice) {
+                            if (hasDevice) graph.acquireClipboardSync(current.deviceId) else null
+                        }
+                        ClipboardSyncScreen(
+                            controller = controller,
+                            onBack = { navigateBack(current) },
+                            onOpenDiagnostics = { query ->
+                                onRouteChange(
+                                    AppRoute.Diagnostics(
+                                        initialQuery = query,
+                                        returnRoute = AppRoute.ClipboardSync(current.deviceId),
+                                    ),
+                                )
+                            },
+                            onPostFeedback = ::postFeedback,
+                        )
+                    }
                 }
             }
         }
@@ -462,3 +509,4 @@ private fun recordUiFailure(
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160
 private val HOME_FAB_FEEDBACK_CLEARANCE_DP = 76.dp
+private val SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP = 76.dp

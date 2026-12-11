@@ -20,6 +20,7 @@ import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.relay.RelayTransportConnector
+import com.doraemon.windsend.protocol.sync.ClipboardSyncTransport
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
@@ -374,6 +375,74 @@ class WindSendClient(
             ),
         ) { opened, _ ->
             opened.session.setRelayServer(request = request, readTimeoutMs = timeouts.readMs)
+        }
+    }
+
+    /**
+     * Opens a pinned TLS or relayed session via the LAN-first [TransportRouter] and upgrades it
+     * to a full-duplex `subscribeClipboard` [ClipboardSyncTransport].
+     */
+    suspend fun openClipboardSyncTransport(
+        profile: DeviceProfile,
+        localDeviceName: String,
+        preference: ConnectionPreference = ConnectionPreference.AUTO,
+        timeouts: ClientTimeouts = ClientTimeouts(),
+    ): ClipboardSyncTransport {
+        val trace = diagnostics.startOperation(
+            stage = DiagnosticStage.PROTOCOL,
+            event = "rpc.subscribeClipboard.start",
+            opId = currentDiagnosticOpId(),
+            deviceId = profile.id,
+            fields = mapOf("endpoint" to profile.displayAuthority),
+        )
+        return withContext(DiagnosticOperationContext(trace.opId)) {
+            var opened: OpenedSession? = null
+            var upgraded = false
+            try {
+                val session = router.openSession(
+                    profile = profile,
+                    localDeviceName = localDeviceName,
+                    preference = preference,
+                    timeouts = timeouts,
+                    onKdfCacheUpdated = onRelayKdfCacheUpdated,
+                    onDirectFallbackToRelay = onDirectFallbackToRelay,
+                )
+                opened = session
+                trace.milestone(
+                    event = "rpc.subscribeClipboard.connected",
+                    fields = mapOf(
+                        "mode" to session.mode.wireTag,
+                        "sni" to (session.session.sniHost ?: "none"),
+                    ),
+                )
+                val transport = session.session.upgradeToClipboardSync(
+                    mode = session.mode,
+                    readTimeoutMs = timeouts.readMs,
+                )
+                upgraded = true
+                trace.complete(
+                    event = "rpc.subscribeClipboard.upgraded",
+                    fields = mapOf("mode" to session.mode.wireTag),
+                )
+                transport
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
+                trace.fail(
+                    errorKind = protocolErr.errorKind,
+                    event = "rpc.subscribeClipboard.failed",
+                    throwable = protocolErr,
+                    fields = mapOf("endpoint" to profile.displayAuthority),
+                )
+                throw protocolErr
+            } finally {
+                if (!upgraded && opened != null) {
+                    withContext(NonCancellable + ioDispatcher) {
+                        runCatching { opened.session.close() }
+                    }
+                }
+            }
         }
     }
 

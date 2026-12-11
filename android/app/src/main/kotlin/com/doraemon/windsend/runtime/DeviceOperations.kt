@@ -99,6 +99,8 @@ class DeviceOperations(
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
     private val historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
     private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit = {},
+    private val onDeviceUpdated: (DeviceProfile) -> Unit = {},
+    private val onDeviceDeleted: (String) -> Unit = {},
 ) {
     private val localDeviceName: String
         get() = settingsStore.settings.value.localDeviceName
@@ -149,6 +151,7 @@ class DeviceOperations(
         val saved = deviceRepository.upsert(profile)
         // Reset cached direct/relay reachability so newly edited host/port/relay settings apply immediately.
         runtimeRegistry.resetDevice(saved.id)
+        onDeviceUpdated(saved)
         shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
         return saved
     }
@@ -170,6 +173,7 @@ class DeviceOperations(
         backgroundScope.launch {
             val updated = deviceRepository.updateById(deviceId, transform) ?: return@launch
             runtimeRegistry.resetDevice(updated.id)
+            onDeviceUpdated(updated)
             shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
         }
     }
@@ -186,6 +190,7 @@ class DeviceOperations(
     }
 
     suspend fun deleteDevice(deviceId: String) {
+        onDeviceDeleted(deviceId)
         transferCoordinator.cancelDeviceTransfer(deviceId)
         deviceRepository.delete(deviceId)
         runtimeRegistry.remove(deviceId)

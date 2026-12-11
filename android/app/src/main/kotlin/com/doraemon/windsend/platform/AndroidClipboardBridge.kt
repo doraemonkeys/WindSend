@@ -27,7 +27,10 @@ import kotlin.math.sqrt
 sealed interface LocalClipboardContent {
     data object Empty : LocalClipboardContent
 
-    data class Text(val text: String) : LocalClipboardContent
+    data class Text(
+        val text: String,
+        val html: String? = null,
+    ) : LocalClipboardContent
 
     data class Image(
         val uri: Uri,
@@ -72,7 +75,26 @@ interface ClipboardBridge {
 
     suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage
 
+    suspend fun readImagePng(
+        uri: Uri,
+        mimeType: String,
+        maxBytes: Int = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
+    ): ByteArray = readImagePayload(uri, mimeType).bytes
+
     fun writeText(label: String, text: String)
+
+    fun writeTextWithHtml(label: String, text: String, html: String?) {
+        writeText(label, text)
+    }
+
+    fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit = {}
+
+    /**
+     * Reads `ClipDescription.getTimestamp()` without accessing clip payload data, avoiding
+     * Android 12+'s "pasted from your clipboard" toast when nothing has changed. Returns `null`
+     * when unavailable or unsupported (`<= 0`).
+     */
+    fun readPrimaryClipTimestamp(): Long? = null
 
     suspend fun writeImageBytes(
         fileName: String,
@@ -138,13 +160,14 @@ class AndroidClipboardBridge(
         val firstItem = clip.getItemAt(0) ?: return LocalClipboardContent.Empty
         // Avoid coerceToText when an item carries a URI (already handled above) so content:// URIs
         // are never pushed as literal URI strings.
+        val htmlText = firstItem.htmlText?.takeIf { it.isNotBlank() }
         val directText = firstItem.text?.toString()
         if (!directText.isNullOrEmpty()) {
-            return LocalClipboardContent.Text(directText)
+            return LocalClipboardContent.Text(text = directText, html = htmlText)
         }
         val coerced = runCatching { firstItem.coerceToText(context)?.toString() }.getOrNull()
         return if (!coerced.isNullOrEmpty()) {
-            LocalClipboardContent.Text(coerced)
+            LocalClipboardContent.Text(text = coerced, html = htmlText)
         } else {
             LocalClipboardContent.Empty
         }
@@ -189,9 +212,59 @@ class AndroidClipboardBridge(
             )
         }
 
+    override suspend fun readImagePng(uri: Uri, mimeType: String, maxBytes: Int): ByteArray =
+        withContext(ioDispatcher) {
+            val normalizedMime = normalizeMime(mimeType)
+            val effectiveMime = if (normalizedMime == MIME_PNG) {
+                MIME_PNG
+            } else {
+                sniffUriImageMime(uri) ?: normalizedMime
+            }
+            if (effectiveMime == MIME_PNG) {
+                return@withContext readBoundedStream(uri, maxBytes)
+            }
+            val pngBytes = transcodeUriToPng(uri)
+            if (pngBytes.size > maxBytes) {
+                throw ClipboardImageTooLargeException(
+                    actualBytes = pngBytes.size.toLong(),
+                    maxBytes = maxBytes,
+                )
+            }
+            pngBytes
+        }
+
     override fun writeText(label: String, text: String) {
         val manager = clipboardManager ?: return
         manager.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    override fun writeTextWithHtml(label: String, text: String, html: String?) {
+        val manager = clipboardManager ?: return
+        val clip = if (!html.isNullOrBlank()) {
+            ClipData.newHtmlText(label, text, html)
+        } else {
+            ClipData.newPlainText(label, text)
+        }
+        manager.setPrimaryClip(clip)
+    }
+
+    override fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit {
+        val manager = clipboardManager ?: return {}
+        val platformListener = ClipboardManager.OnPrimaryClipChangedListener { listener() }
+        manager.addPrimaryClipChangedListener(platformListener)
+        var removed = false
+        return {
+            if (!removed) {
+                removed = true
+                runCatching { manager.removePrimaryClipChangedListener(platformListener) }
+            }
+        }
+    }
+
+    override fun readPrimaryClipTimestamp(): Long? {
+        val manager = clipboardManager ?: return null
+        val ts = runCatching { manager.primaryClipDescription?.timestamp }.getOrNull() ?: return null
+        return ts.takeIf { it > 0L }
     }
 
     override suspend fun writeImageBytes(

@@ -50,6 +50,7 @@ internal fun DeviceActionsDialog(
     onTransferFolder: () -> Unit,
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
+    onOpenClipboardSync: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -129,6 +130,15 @@ internal fun DeviceActionsDialog(
                     onClick = {
                         onDismiss()
                         onSyncClipboard()
+                    },
+                )
+                DeviceActionDialogRow(
+                    iconRes = R.drawable.ic_sync_alt,
+                    label = stringResource(R.string.device_menu_live_clipboard_sync),
+                    enabled = true,
+                    onClick = {
+                        onDismiss()
+                        onOpenClipboardSync()
                     },
                 )
                 DeviceActionDialogVectorRow(

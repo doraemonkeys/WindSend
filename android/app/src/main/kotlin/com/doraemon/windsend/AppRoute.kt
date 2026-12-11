@@ -20,10 +20,11 @@ internal sealed interface AppRoute {
     data class DeviceSettings(val deviceId: String) : AppRoute
     data class CertificateDetail(val deviceId: String) : AppRoute
     data class TextComposer(val deviceId: String) : AppRoute
+    data class ClipboardSync(val deviceId: String) : AppRoute
 
     fun parent(): AppRoute = when (this) {
         Home -> Home
-        Settings, DeviceSort, is DeviceSettings, is TextComposer -> Home
+        Settings, DeviceSort, is DeviceSettings, is TextComposer, is ClipboardSync -> Home
         is TransferHistory -> returnRoute
         is Diagnostics -> returnRoute
         is CertificateDetail -> DeviceSettings(deviceId)
@@ -31,7 +32,7 @@ internal sealed interface AppRoute {
 
     fun depth(): Int = when (this) {
         Home -> 0
-        Settings, DeviceSort, is DeviceSettings, is TextComposer -> 1
+        Settings, DeviceSort, is DeviceSettings, is TextComposer, is ClipboardSync -> 1
         is TransferHistory -> returnRoute.depth() + 1
         is CertificateDetail -> 2
         is Diagnostics -> returnRoute.depth() + 1
@@ -45,6 +46,7 @@ internal sealed interface AppRoute {
         is DeviceSettings -> "device_settings:$deviceId"
         is CertificateDetail -> "cert_detail:$deviceId"
         is TextComposer -> "text_composer:$deviceId"
+        is ClipboardSync -> "clipboard_sync:$deviceId"
         is Diagnostics -> "diagnostics"
     }
 
@@ -57,6 +59,7 @@ internal sealed interface AppRoute {
             is DeviceSettings -> listOf("device_settings", route.deviceId)
             is CertificateDetail -> listOf("cert_detail", route.deviceId)
             is TextComposer -> listOf("text_composer", route.deviceId)
+            is ClipboardSync -> listOf("clipboard_sync", route.deviceId)
             is Diagnostics -> listOf("settings")
         }
 
@@ -70,6 +73,7 @@ internal sealed interface AppRoute {
             "device_settings" -> tokens.getOrNull(1)?.let(::DeviceSettings) ?: Home
             "cert_detail" -> tokens.getOrNull(1)?.let(::CertificateDetail) ?: Home
             "text_composer" -> tokens.getOrNull(1)?.let(::TextComposer) ?: Home
+            "clipboard_sync" -> tokens.getOrNull(1)?.let(::ClipboardSync) ?: Home
             else -> Home
         }
 

@@ -15,7 +15,10 @@ import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.io.PositionedByteSink
 import com.doraemon.windsend.protocol.io.PositionedByteSource
+import com.doraemon.windsend.protocol.sync.ClipboardSyncTransport
+import com.doraemon.windsend.protocol.sync.StreamClipboardSyncTransport
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -363,6 +366,46 @@ class WindSendSession(
             maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
         )
         ensureOk(response.head)
+    }
+
+    /**
+     * Upgrades this authenticated WindSend router connection into a full-duplex
+     * `subscribeClipboard` v1 frame transport (`windSend-rs/src/route/sync_session.rs`).
+     *
+     * On success, ownership of the underlying TLS [TransportConnection] transfers to the returned
+     * [ClipboardSyncTransport] and this [WindSendSession] is marked closed without closing the
+     * socket.
+     */
+    suspend fun upgradeToClipboardSync(
+        mode: ConnectionMode,
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ): ClipboardSyncTransport {
+        val auth = authGenerator.generate(targetIp)
+        val request = RouteRequestHead(
+            action = RouteAction.SUBSCRIBE_CLIPBOARD,
+            deviceName = localDeviceName,
+            timeIp = auth.encryptedTimeIpHex,
+            aad = auth.aad,
+            dataLen = 0L,
+        )
+        val response = exchange(
+            request = request,
+            body = EMPTY_BYTES,
+            readTimeoutMs = readTimeoutMs,
+            maxResponseBodyBytes = WireFrameCodec.MAX_CONTROL_BODY_BYTES,
+        )
+        ensureOk(response.head)
+        if (response.head.dataLen != 0L || response.body.isNotEmpty()) {
+            throw ProtocolException.Framing(
+                "subscribeClipboard transport upgrade must not include a response body (dataLen=${response.head.dataLen})",
+            )
+        }
+        closed.set(true)
+        return StreamClipboardSyncTransport(
+            connection = connection,
+            mode = mode,
+            ioDispatcher = ioDispatcher,
+        )
     }
 
     /**

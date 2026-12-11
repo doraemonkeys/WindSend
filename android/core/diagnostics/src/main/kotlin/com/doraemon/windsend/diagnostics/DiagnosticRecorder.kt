@@ -225,6 +225,7 @@ class DiagnosticRecorder(
                 if (trimmedQuery.isEmpty()) return@filter true
                 event.event.lowercase().contains(trimmedQuery) ||
                     (event.opId?.lowercase()?.contains(trimmedQuery) == true) ||
+                    (event.sessionId?.lowercase()?.contains(trimmedQuery) == true) ||
                     (event.deviceId?.lowercase()?.contains(trimmedQuery) == true) ||
                     (event.errorKind?.name?.lowercase()?.contains(trimmedQuery) == true) ||
                     event.fields.any { (k, v) ->

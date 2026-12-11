@@ -74,6 +74,7 @@ fun DeviceCard(
     onQuickText: () -> Unit,
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
+    onOpenClipboardSync: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -241,6 +242,7 @@ fun DeviceCard(
             onTransferFolder = onTransferFolder,
             onPing = onPing,
             onSyncClipboard = onSyncClipboard,
+            onOpenClipboardSync = onOpenClipboardSync,
             onEdit = onEdit,
             onDelete = onDelete,
             onDismiss = { showContextMenu = false },
