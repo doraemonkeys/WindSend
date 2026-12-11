@@ -1,0 +1,346 @@
+package com.doraemon.windsend.ui.diagnostics
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.DiagnosticStats
+import com.doraemon.windsend.runtime.StartupMetrics
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiagnosticsScreen(
+    recorder: DiagnosticRecorder,
+    startupMetrics: StartupMetrics,
+    onBack: () -> Unit,
+    onExportBundle: suspend () -> Result<Unit>,
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
+    var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
+    var showClearDialog by remember { mutableStateOf(false) }
+
+    val stats = remember(refreshTick) { recorder.stats() }
+    val events = remember(refreshTick, searchQuery, minLevelFilter, stageFilter) {
+        recorder.recentEvents(
+            minLevel = minLevelFilter,
+            stage = stageFilter,
+            query = searchQuery,
+        ).asReversed()
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Diagnostics") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            emitSelfCheckTrace(recorder)
+                            refreshTick++
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Self-check trace recorded (secrets redacted)")
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Run diagnostic self-check")
+                    }
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh events")
+                    }
+                    IconButton(onClick = { showClearDialog = true }) {
+                        Icon(Icons.Outlined.Delete, contentDescription = "Clear logs")
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val result = onExportBundle()
+                                result.onFailure { err ->
+                                    snackbarHostState.showSnackbar("Export failed: ${err.message}")
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.Share, contentDescription = "Export diagnostic bundle")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatsSummaryCard(stats = stats, startupMetrics = startupMetrics)
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Filter by event, opId, device, or error") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DiagnosticLevel.entries.forEach { level ->
+                    FilterChip(
+                        selected = minLevelFilter == level,
+                        onClick = { minLevelFilter = level },
+                        label = { Text("${level.name}+") },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = stageFilter == null,
+                    onClick = { stageFilter = null },
+                    label = { Text("ALL STAGES") },
+                )
+                DiagnosticStage.entries.forEach { stage ->
+                    FilterChip(
+                        selected = stageFilter == stage,
+                        onClick = { stageFilter = if (stageFilter == stage) null else stage },
+                        label = { Text(stage.name) },
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(events) { index, event ->
+                    DiagnosticEventCard(event = event, keySeed = index)
+                }
+                item { Spacer(modifier = Modifier.height(16.dp)) }
+            }
+        }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear diagnostic logs?") },
+            text = { Text("Removes in-memory events and rotated JSONL log files on disk.") },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearDialog = false
+                        recorder.clear()
+                        refreshTick++
+                    },
+                ) {
+                    Text("Clear")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatsSummaryCard(
+    stats: DiagnosticStats,
+    startupMetrics: StartupMetrics,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val firstFrame = startupMetrics.firstFrameMillis?.let { "${it} ms" } ?: "—"
+            Text(
+                text = "Cold start first frame: $firstFrame",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = "Recorded: ${stats.totalRecorded} · Buffer: ${stats.inMemoryCount} · Dropped: ${stats.droppedCount}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "Disk JSONL: ${stats.diskFileCount} file(s) · ${formatByteCount(stats.diskTotalBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticEventCard(event: DiagnosticEvent, keySeed: Int) {
+    var expanded by remember(event.tsEpochMs, event.event, keySeed) { mutableStateOf(false) }
+    val levelColor = when (event.level) {
+        DiagnosticLevel.ERROR -> MaterialTheme.colorScheme.error
+        DiagnosticLevel.WARN -> MaterialTheme.colorScheme.tertiary
+        DiagnosticLevel.INFO -> MaterialTheme.colorScheme.primary
+        DiagnosticLevel.DEBUG, DiagnosticLevel.TRACE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${event.level.name} · ${event.stage.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = levelColor,
+                )
+                Text(
+                    text = formatTimestamp(event.tsEpochMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = event.event,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            val metaLine = buildList {
+                event.opId?.let { add("op=$it") }
+                event.deviceId?.let { add("dev=$it") }
+                event.durationMs?.let { add("${it}ms") }
+                event.errorKind?.let { add("err=${it.name}") }
+            }.joinToString(" · ")
+            if (metaLine.isNotEmpty()) {
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (expanded && event.fields.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                event.fields.forEach { (k, v) ->
+                    Text(
+                        text = "$k = $v",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun emitSelfCheckTrace(recorder: DiagnosticRecorder) {
+    val trace = recorder.startOperation(
+        stage = DiagnosticStage.PROTOCOL,
+        event = "self_check.start",
+        fields = mapOf(
+            "secretKeyHex" to "00112233445566778899aabbccddeeff",
+            "mode" to "diagnostics_probe",
+        ),
+    )
+    trace.complete(
+        event = "self_check.complete",
+        fields = mapOf("result" to "ok"),
+    )
+}
+
+private val TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+
+private fun formatTimestamp(epochMs: Long): String =
+    TIME_FORMATTER.format(Instant.ofEpochMilli(epochMs))
+
+private fun formatByteCount(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+    else -> String.format("%.2f MB", bytes.toDouble() / (1024.0 * 1024.0))
+}

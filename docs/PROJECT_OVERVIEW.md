@@ -8,6 +8,23 @@ Cross-platform clipboard sync and file transfer application with encrypted commu
 
 ---
 
+## android/
+
+Native Kotlin + Jetpack Compose Android client rewrite (`applicationId`: `com.doraemon.windsend`, coexisting alongside Flutter's `com.doraemon.wind_send` with zero data migration).
+
+**Architecture:**
+- Hot/cold path separation: non-blocking cold start (zero synchronous disk I/O in `Application.onCreate`), structured diagnostics tucked under Settings, and zero-copy `FileChannel` byte-source boundary for `content://` URIs.
+- Toolchain: Gradle 9.5, AGP 9.3, Kotlin 2.4, Jetpack Compose Material 3 (`minSdk = 26`, `compileSdk = 36`).
+
+**Key Modules:**
+| Module | Purpose |
+|--------|---------|
+| `:core:diagnostics` | Pure-JVM structured event recorder, automatic secret/payload redaction, bounded ring buffer, async rolling JSONL sink with drop-oldest backpressure, WindSend error taxonomy |
+| `:core:protocol` | Pure-JVM wire protocol models/framing (`windSend-rs` contract), AES-GCM / PBKDF2 / auth header crypto, typed `ProtocolException`, zero-copy `PositionedByteSource` |
+| `:app` | Native Compose Material 3 UI shell, settings, diagnostics viewer/exporter (`FileProvider`), Android `ContentUriByteSource` adapter |
+
+---
+
 ## flutter/wind_send/
 
 Flutter app for secure clipboard sync and file transfer between devices.

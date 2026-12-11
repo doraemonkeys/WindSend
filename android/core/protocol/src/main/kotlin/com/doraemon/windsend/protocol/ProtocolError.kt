@@ -1,0 +1,53 @@
+package com.doraemon.windsend.protocol
+
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+
+/**
+ * Typed protocol and transport errors mapped directly to [DiagnosticErrorKind] so retry and LAN
+ * rediscovery policies stay explicit and testable without inspecting raw exception messages.
+ */
+sealed class ProtocolException(
+    val errorKind: DiagnosticErrorKind,
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause) {
+    class NetworkUnreachable(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.NETWORK_UNREACHABLE, message, cause)
+
+    class Timeout(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.TIMEOUT, message, cause)
+
+    class TlsHandshake(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.TLS_HANDSHAKE, message, cause)
+
+    class Unauthorized(message: String) :
+        ProtocolException(DiagnosticErrorKind.AUTH_UNAUTHORIZED, message)
+
+    class RelayDeviceBusy(message: String) :
+        ProtocolException(DiagnosticErrorKind.RELAY_DEVICE_BUSY, message)
+
+    class RelayDeviceOffline(message: String) :
+        ProtocolException(DiagnosticErrorKind.RELAY_DEVICE_OFFLINE, message)
+
+    class RelayAuthFailed(message: String) :
+        ProtocolException(DiagnosticErrorKind.RELAY_AUTH_FAILED, message)
+
+    class RelaySaltMismatch(val newSaltB64: String, message: String) :
+        ProtocolException(DiagnosticErrorKind.RELAY_SALT_MISMATCH, message)
+
+    class Framing(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.PROTOCOL_FRAMING, message, cause)
+
+    class Crypto(message: String, cause: Throwable? = null) :
+        ProtocolException(DiagnosticErrorKind.CRYPTO_FAILURE, message, cause)
+
+    class RequestRejected(val statusCode: Int, message: String) :
+        ProtocolException(
+            errorKind = if (statusCode == RouteResponseHead.HTTP_UNAUTHORIZED) {
+                DiagnosticErrorKind.AUTH_UNAUTHORIZED
+            } else {
+                DiagnosticErrorKind.UNKNOWN
+            },
+            message = message,
+        )
+}
