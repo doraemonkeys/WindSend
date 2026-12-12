@@ -2,7 +2,6 @@ package com.doraemon.windsend.protocol.io
 
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.WritableByteChannel
@@ -198,106 +197,4 @@ class ByteArrayByteSource(
     }
 
     override fun close() = Unit
-}
-
-/**
- * Sequential-only [PositionedByteSource] for non-seekable streams (such as Android virtual pipe
- * `content://` URIs whose byte length is known from metadata).
- *
- * Streams straight from [input] without writing a temporary file; callers must check
- * [supportsRandomAccess] and read monotonically from offset `0` in a single chunk.
- */
-class SequentialStreamByteSource(
-    private val input: InputStream,
-    override val sizeBytes: Long,
-    private val owner: Closeable? = null,
-) : PositionedByteSource {
-    init {
-        require(sizeBytes >= 0L) { "sizeBytes must be non-negative, got $sizeBytes" }
-    }
-
-    private var cursor: Long = 0L
-
-    override val supportsRandomAccess: Boolean = false
-
-    override fun readAt(position: Long, destination: ByteBuffer): Int {
-        require(position >= 0L) { "Read position must be non-negative, got $position" }
-        check(position == cursor) {
-            "SequentialStreamByteSource requires monotonic reads (expected $cursor, got $position)"
-        }
-        val toRead = destination.remaining()
-        if (toRead == 0) return 0
-        val read = if (destination.hasArray()) {
-            val offset = destination.arrayOffset() + destination.position()
-            val n = input.read(destination.array(), offset, toRead)
-            if (n > 0) {
-                destination.position(destination.position() + n)
-            }
-            n
-        } else {
-            val scratch = ByteArray(toRead)
-            val n = input.read(scratch, 0, toRead)
-            if (n > 0) {
-                destination.put(scratch, 0, n)
-            }
-            n
-        }
-        if (read > 0) {
-            cursor += read
-        }
-        return read
-    }
-
-    override fun transferRangeTo(
-        position: Long,
-        count: Long,
-        target: WritableByteChannel,
-        scratchBufferSize: Int,
-    ): Long {
-        require(position >= 0L) { "Transfer position must be non-negative, got $position" }
-        require(count >= 0L) { "Transfer count must be non-negative, got $count" }
-        if (count == 0L) return 0L
-        val buf = ByteBuffer.allocate(minOf(count, scratchBufferSize.toLong()).toInt())
-        var current = position
-        var remaining = count
-        var total = 0L
-        while (remaining > 0L) {
-            buf.clear()
-            if (remaining < buf.capacity()) {
-                buf.limit(remaining.toInt())
-            }
-            val read = readAt(current, buf)
-            if (read <= 0) break
-            buf.flip()
-            while (buf.hasRemaining()) {
-                val written = target.write(buf)
-                if (written <= 0) {
-                    throw IOException("WritableByteChannel accepted 0 bytes during transfer")
-                }
-            }
-            current += read
-            remaining -= read
-            total += read
-        }
-        return total
-    }
-
-    override fun close() {
-        var firstError: Throwable? = null
-        try {
-            input.close()
-        } catch (err: Throwable) {
-            firstError = err
-        }
-        if (owner != null) {
-            try {
-                owner.close()
-            } catch (err: Throwable) {
-                if (firstError == null) firstError = err else firstError.addSuppressed(err)
-            }
-        }
-        if (firstError != null) {
-            throw firstError
-        }
-    }
 }

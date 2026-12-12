@@ -276,7 +276,9 @@ class WindSendSession(
             opID = opId,
         )
 
-        val response = runCancellableIo(readTimeoutMs) { checkActive ->
+        // Closing TLS cannot unblock a provider pipe. Shared channels must outlive all their workers.
+        val exclusiveSource = source.takeUnless { it.supportsRandomAccess }
+        val response = runCancellableIo(readTimeoutMs, closeOnCancel = exclusiveSource) { checkActive ->
             WireFrameCodec.writeRequestHeadAndStreamRange(
                 output = connection.output,
                 head = request,
@@ -457,13 +459,17 @@ class WindSendSession(
 
     private suspend fun <T> runCancellableIo(
         timeoutMs: Int,
+        closeOnCancel: Closeable? = null,
         block: (checkActive: () -> Unit) -> T,
     ): T {
         return runCancellableBlockingIo(
             connection = connection,
             timeoutMs = timeoutMs,
             ioDispatcher = ioDispatcher,
-            onCancelledClose = { closed.set(true) },
+            onCancelledClose = {
+                closed.set(true)
+                runCatching { closeOnCancel?.close() }
+            },
             block = block,
         )
     }

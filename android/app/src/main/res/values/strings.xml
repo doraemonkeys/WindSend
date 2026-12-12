@@ -463,6 +463,8 @@
     <string name="err_upload_folder_not_ready">The folder or its files are still loading. Nothing was sent. Try again later.</string>
     <string name="err_upload_folder_unreadable">Couldn’t read the entire folder. Nothing was sent. Check the folder and try again.</string>
     <string name="err_upload_folder_permission">Folder access denied. Select the folder again to grant read access.</string>
+    <string name="err_upload_size_mismatch">The file size differs from what the source app reported. Save a local copy and send it again.</string>
+    <string name="err_upload_eof_timeout">Timed out verifying the file size. Save a local copy and send it again.</string>
     <string name="err_no_files_to_download">Desktop returned no downloadable files</string>
     <string name="err_clipboard_image_too_large">Clipboard image exceeds the %1$d MiB limit</string>
     <string name="err_network_unreachable">Unable to connect to device. Check network and make sure desktop WindSend is running.</string>

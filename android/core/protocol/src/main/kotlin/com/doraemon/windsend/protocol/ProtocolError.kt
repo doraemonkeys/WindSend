@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.protocol.io.StreamLengthException
 
 /**
  * Typed protocol and transport errors mapped directly to [DiagnosticErrorKind] so retry and LAN
@@ -47,8 +48,11 @@ sealed class ProtocolException(
     class StoragePermission(message: String, cause: Throwable? = null) :
         ProtocolException(DiagnosticErrorKind.STORAGE_PERMISSION, message, cause)
 
-    class IoSource(message: String, cause: Throwable? = null) :
+    open class IoSource(message: String, cause: Throwable? = null) :
         ProtocolException(DiagnosticErrorKind.IO_SOURCE, message, cause)
+
+    class UploadLength(val fileId: Long, val failure: StreamLengthException) :
+        IoSource("Invalid upload stream for file $fileId: ${failure.message}", failure)
 
     class RequestRejected(val statusCode: Int, message: String) :
         ProtocolException(

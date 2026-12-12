@@ -60,6 +60,8 @@ object UserErrorMessageMapper {
             TransferFailureKind.FOLDER_NOT_READY -> resources.getString(R.string.err_upload_folder_not_ready)
             TransferFailureKind.FOLDER_UNREADABLE -> resources.getString(R.string.err_upload_folder_unreadable)
             TransferFailureKind.FOLDER_PERMISSION_DENIED -> resources.getString(R.string.err_upload_folder_permission)
+            TransferFailureKind.SOURCE_LENGTH_MISMATCH -> resources.getString(R.string.err_upload_size_mismatch)
+            TransferFailureKind.SOURCE_EOF_TIMEOUT -> resources.getString(R.string.err_upload_eof_timeout)
             TransferFailureKind.SERVER_REJECTED -> formatServerRejected(
                 resources = resources,
                 statusCode = outcome.serverStatusCode,

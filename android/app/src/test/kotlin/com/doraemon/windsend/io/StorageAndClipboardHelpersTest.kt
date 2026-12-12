@@ -134,11 +134,11 @@ class StorageAndClipboardHelpersTest {
 
     @Test
     fun rejectsZeroCursorSizeForNonSeekableUploadsAndAppendsVirtualExportExtension() {
-        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(0L, isVirtualDocument = false))
-        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(-1L, isVirtualDocument = false))
-        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(null, isVirtualDocument = false))
-        assertFalse(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(1024L, isVirtualDocument = true))
-        assertTrue(ContentUriUploadResolver.shouldTrustNonSeekableCursorSize(1024L, isVirtualDocument = false))
+        assertNull(ContentUriUploadResolver.sequentialSizeHint(0L, isVirtualDocument = false))
+        assertNull(ContentUriUploadResolver.sequentialSizeHint(-1L, isVirtualDocument = false))
+        assertNull(ContentUriUploadResolver.sequentialSizeHint(null, isVirtualDocument = false))
+        assertNull(ContentUriUploadResolver.sequentialSizeHint(1024L, isVirtualDocument = true))
+        assertEquals(1024L, ContentUriUploadResolver.sequentialSizeHint(1024L, isVirtualDocument = false))
 
         assertEquals(
             "Quarterly Plan.pdf" to "Docs/Quarterly Plan.pdf",

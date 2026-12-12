@@ -26,6 +26,8 @@ import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSink
+import com.doraemon.windsend.protocol.io.SequentialStreamByteSource
+import com.doraemon.windsend.protocol.io.StreamLengthException
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
@@ -348,6 +350,81 @@ class TransferCoordinatorTest {
             assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, missing.failureKind)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun incorrectOrUnconfirmedStreamLengthsFailWithCorrelatedSourceDiagnostics() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverPool = Executors.newCachedThreadPool()
+        val diagnostics = DiagnosticRecorder()
+        val dev = sampleProfile("dev-stream", "Desktop")
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+                    val session = WindSendSession(
+                        connection = createInMemoryAutoAckTransport(serverPool),
+                        localDeviceName = "Pixel-Unit",
+                        targetIp = "127.0.0.1",
+                        cipher = cipher,
+                        authGenerator = AuthHeaderGenerator(cipher),
+                    )
+                    OpenedSession(session, ConnectionMode.DIRECT)
+                },
+                diagnostics = diagnostics,
+            )
+
+            for ((content, reason) in listOf(
+                "ABC" to StreamLengthException.Reason.EARLY_EOF,
+                "ABCDEF" to StreamLengthException.Reason.EXTRA_DATA,
+                "ABCD" to StreamLengthException.Reason.EOF_TIMEOUT,
+            )) {
+                val opId = "op-stream-$reason"
+                val input = PipedInputStream()
+                val writer = PipedOutputStream(input)
+                writer.write(content.toByteArray())
+                val stall = reason == StreamLengthException.Reason.EOF_TIMEOUT
+                if (!stall) writer.close()
+                val entry = UploadSourceEntry(
+                    relativePath = "folder/item.bin",
+                    displayName = "item.bin",
+                    sizeBytes = 4,
+                    // A folder entry may only reveal its pipe when the source is opened.
+                    readMode = UploadReadMode.FILE_CHANNEL,
+                    openSource = { SequentialStreamByteSource(input, 4, eofTimeoutMs = if (stall) 100 else 5_000) },
+                )
+                val result = writer.use {
+                    coordinator.startUpload(
+                        deviceId = dev.id,
+                        opId = opId,
+                        resolveBatch = { ResolvedUploadBatch(UploadPlan(listOf(entry))) },
+                    ).awaitOutcome()
+                } as TransferOutcome.Failed
+                val expected = if (stall) {
+                    TransferFailureKind.SOURCE_EOF_TIMEOUT
+                } else {
+                    TransferFailureKind.SOURCE_LENGTH_MISMATCH
+                }
+                assertEquals(expected, result.failureKind)
+                assertEquals(DiagnosticErrorKind.IO_SOURCE, result.errorKind)
+                assertEquals(opId, result.diagnosticOpId)
+                val events = diagnostics.recentEvents().filter { it.opId == opId }
+                val failure = events.single { it.event == "transfer.upload.failed" }
+                assertEquals(reason.name, failure.fields["lengthFailure"])
+                assertEquals("4", failure.fields["declaredBytes"])
+                assertEquals(minOf(4, content.length).toString(), failure.fields["failureOffset"])
+                assertTrue(failure.fields.getValue("fileId").toLong() > 0)
+                val start = events.single { it.event == "transfer.upload.start" }
+                assertEquals(start.fields.getValue("protocolOpId"), failure.fields["protocolOpId"])
+                assertFalse(events.any { it.event == "transfer.upload.complete" })
+                assertTrue(coordinator.activeTransfers.value.isEmpty())
+            }
+        } finally {
+            scope.cancel()
+            serverPool.shutdownNow()
         }
     }
 

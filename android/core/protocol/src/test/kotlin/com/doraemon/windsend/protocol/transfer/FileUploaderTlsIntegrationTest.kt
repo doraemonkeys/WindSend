@@ -19,10 +19,13 @@ import com.doraemon.windsend.protocol.io.SequentialStreamByteSource
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -39,6 +42,7 @@ import java.nio.channels.WritableByteChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
@@ -212,6 +216,60 @@ class FileUploaderTlsIntegrationTest {
             val pipeUploaded = byPath.getValue("Folder/pipe.bin")
             assertEquals(1, pipeUploaded.ranges.size, "Sequential stream must stay single-chunk")
             assertArrayEquals(pipeData, pipeUploaded.bytes)
+        }
+    }
+
+    @Test
+    fun `cancelling a stalled EOF check releases the pipe without sending the final bytes`() = runBlocking {
+        val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "peer-upload.internal")
+        MockWindSendTlsServer(certPair).use { server ->
+            val diagnostics = DiagnosticRecorder()
+            val client = WindSendClient(JvmTlsSocketConnector(), diagnostics)
+            val profile = createProfile(certPair.caPem, server.port)
+            val probing = CompletableDeferred<Unit>()
+            val released = CountDownLatch(1)
+            val closes = AtomicInteger()
+            val input = object : ByteArrayInputStream("ABCD".toByteArray()) {
+                override fun read(): Int {
+                    probing.complete(Unit)
+                    released.await()
+                    return -1
+                }
+
+                override fun close() {
+                    closes.incrementAndGet()
+                    released.countDown()
+                }
+            }
+            val entry = UploadSourceEntry(
+                relativePath = "pipe.bin",
+                displayName = "pipe.bin",
+                sizeBytes = 4,
+                // Exercise the multipart planner when an apparently seekable file opens as a pipe.
+                readMode = UploadReadMode.FILE_CHANNEL,
+                openSource = { SequentialStreamByteSource(input, 4, eofTimeoutMs = 30_000) },
+            )
+            val job = launch(Dispatchers.Default) {
+                FileUploader(diagnostics, minPartBytes = 2, streamBufferBytes = 2).upload(
+                    plan = UploadPlan(listOf(entry)),
+                    deviceId = profile.id,
+                    connector = client.sessionConnector(profile, "Pixel-9"),
+                    maxConcurrency = 2,
+                )
+            }
+            try {
+                withTimeout(5_000) { probing.await() }
+                withTimeout(2_000) { job.cancelAndJoin() }
+                assertEquals(1, closes.get())
+                assertTrue(server.receivedUploads.isEmpty())
+                val events = diagnostics.recentEvents()
+                val cancelled = events.single { it.event == "transfer.upload.cancelled" }
+                assertEquals(DiagnosticErrorKind.CANCELLED, cancelled.errorKind)
+                assertEquals("2", cancelled.fields["transferredBytes"])
+                assertFalse(events.any { it.event == "transfer.upload.failed" || it.event == "transfer.upload.complete" })
+            } finally {
+                released.countDown()
+            }
         }
     }
 

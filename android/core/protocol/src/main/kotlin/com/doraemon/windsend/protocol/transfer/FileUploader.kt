@@ -307,11 +307,17 @@ class FileUploader(
                     errorKind = errorKind,
                     event = "transfer.upload.failed",
                     throwable = err,
-                    fields = mapOf(
-                        "protocolOpId" to opId.toString(),
-                        "transferredBytes" to transferredBytes.get().toString(),
-                        "totalBytes" to effectiveTotalBytes.get().toString(),
-                    ),
+                    fields = buildMap {
+                        put("protocolOpId", opId.toString())
+                        put("transferredBytes", transferredBytes.get().toString())
+                        put("totalBytes", effectiveTotalBytes.get().toString())
+                        if (err is ProtocolException.UploadLength) {
+                            put("fileId", err.fileId.toString())
+                            put("lengthFailure", err.failure.reason.name)
+                            put("declaredBytes", err.failure.declaredBytes.toString())
+                            put("failureOffset", err.failure.failureOffset.toString())
+                        }
+                    },
                 )
                 throw err
             } finally {

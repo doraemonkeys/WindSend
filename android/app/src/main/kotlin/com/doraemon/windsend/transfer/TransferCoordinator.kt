@@ -15,6 +15,7 @@ import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.client.TransportRouter
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.io.StreamLengthException
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
@@ -601,6 +602,12 @@ class TransferCoordinator(
                     -> TransferFailureKind.FOLDER_NOT_READY
                     FolderScanException.Reason.PERMISSION_DENIED -> TransferFailureKind.FOLDER_PERMISSION_DENIED
                     else -> TransferFailureKind.FOLDER_UNREADABLE
+                }
+                err is ProtocolException.UploadLength -> when (err.failure.reason) {
+                    StreamLengthException.Reason.EARLY_EOF,
+                    StreamLengthException.Reason.EXTRA_DATA,
+                    -> TransferFailureKind.SOURCE_LENGTH_MISMATCH
+                    StreamLengthException.Reason.EOF_TIMEOUT -> TransferFailureKind.SOURCE_EOF_TIMEOUT
                 }
                 rejected != null -> TransferFailureKind.SERVER_REJECTED
                 else -> TransferFailureKind.PROTOCOL_OR_IO

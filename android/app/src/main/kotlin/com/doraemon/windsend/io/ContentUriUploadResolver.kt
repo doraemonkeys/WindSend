@@ -359,14 +359,13 @@ class ContentUriUploadResolver(
         // path so high-frequency MediaStore/FileProvider shares pay zero extra IPC and never pass
         // unsupported Document columns to MediaProvider.
         val effectiveVirtual = isVirtualDocument ?: queryIsVirtualDocument(uri)
-        if (shouldTrustNonSeekableCursorSize(cursorSize, isVirtualDocument = effectiveVirtual)) {
-            val knownSize = cursorSize!!
+        sequentialSizeHint(cursorSize, isVirtualDocument = effectiveVirtual)?.let { declaredSize ->
             return UploadSourceEntry(
                 relativePath = relativePath,
                 displayName = displayName,
-                sizeBytes = knownSize,
+                sizeBytes = declaredSize,
                 readMode = UploadReadMode.SEQUENTIAL_STREAM,
-                openSource = { ContentUriByteSource.openSequential(contentResolver, uri, knownSize) },
+                openSource = { ContentUriByteSource.openSequential(contentResolver, uri, declaredSize) },
             )
         }
 
@@ -542,13 +541,13 @@ class ContentUriUploadResolver(
         private const val IMAGE_MAGIC_HEADER_BYTES: Int = 16
 
         /**
-         * Many non-seekable Android ContentProviders report `OpenableColumns.SIZE = 0` when length
-         * is unknown; trusting `0L` on a non-seekable stream would silently upload an empty file.
+         * Providers often use zero for unknown lengths. Positive hints let us skip spooling,
+         * but the opened stream must still confirm the declared boundary at EOF.
          */
-        internal fun shouldTrustNonSeekableCursorSize(
+        internal fun sequentialSizeHint(
             cursorSize: Long?,
             isVirtualDocument: Boolean,
-        ): Boolean = !isVirtualDocument && cursorSize != null && cursorSize > 0L
+        ): Long? = cursorSize?.takeIf { !isVirtualDocument && it > 0L }
 
         internal fun resolveVirtualExportName(
             displayName: String,

@@ -2,6 +2,7 @@ package com.doraemon.windsend.protocol
 
 import com.doraemon.windsend.protocol.io.PositionedByteSink
 import com.doraemon.windsend.protocol.io.PositionedByteSource
+import com.doraemon.windsend.protocol.io.StreamLengthException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.EOFException
@@ -99,22 +100,37 @@ object WireFrameCodec {
             )
         }
 
+        fun readSource(position: Long, count: Int): Int {
+            return try {
+                source.readAt(position, ByteBuffer.wrap(buffer, 0, count))
+            } catch (err: StreamLengthException) {
+                throw ProtocolException.UploadLength(head.fileID, err)
+            } catch (err: IOException) {
+                throw ProtocolException.IoSource(
+                    "Failed reading source at offset $position/$end: ${err.message ?: err::class.java.simpleName}",
+                    err,
+                )
+            }
+        }
+
         checkActive()
+        if (!source.supportsRandomAccess) {
+            require(start == 0L && end == source.sizeBytes) { "Sequential uploads require the entire stream" }
+            // For an empty file the header alone commits the upload, with no body read to verify EOF.
+            if (end == 0L) {
+                if (readSource(0L, 1) != -1) {
+                    throw ProtocolException.IoSource("Expected an empty upload stream")
+                }
+                checkActive()
+            }
+        }
         output.write(encodeRequestHead(head))
 
         var cursor = start
         while (cursor < end) {
             checkActive()
             val toRead = minOf(buffer.size.toLong(), end - cursor).toInt()
-            val slice = ByteBuffer.wrap(buffer, 0, toRead)
-            val bytesRead = try {
-                source.readAt(cursor, slice)
-            } catch (err: IOException) {
-                throw ProtocolException.IoSource(
-                    "Failed reading source at offset $cursor/$end: ${err.message ?: err::class.java.simpleName}",
-                    err,
-                )
-            }
+            val bytesRead = readSource(cursor, toRead)
             if (bytesRead <= 0) {
                 throw ProtocolException.IoSource(
                     "Unexpected EOF reading source at offset $cursor (expected $end bytes)",
