@@ -101,15 +101,21 @@ class DeviceOperations(
     private val client: WindSendClient,
     private val discoveryService: LanDiscoveryService,
     private val actionExecutor: DeviceActionExecutor,
-    private val uploadResolver: ContentUriUploadResolver,
-    private val downloadStorageStore: DownloadStorageStore,
-    private val transferCoordinator: TransferCoordinator,
+    uploadResolver: Lazy<ContentUriUploadResolver>,
+    downloadStorageStore: Lazy<DownloadStorageStore>,
+    transferCoordinator: Lazy<TransferCoordinator>,
+    historyRecorder: Lazy<TransferHistoryRecorder>,
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
-    private val historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
     private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit = {},
     private val onDeviceUpdated: (DeviceProfile) -> Unit = {},
     private val onDeviceDeleted: (String) -> Unit = {},
 ) {
+    // A text request should reach the peer before paying for file engines or history storage.
+    private val uploadResolver by uploadResolver
+    private val downloadStorageStore by downloadStorageStore
+    private val transferCoordinator by transferCoordinator
+    private val historyRecorder by historyRecorder
+
     private val localDeviceName: String
         get() = settingsStore.settings.value.localDeviceName
 

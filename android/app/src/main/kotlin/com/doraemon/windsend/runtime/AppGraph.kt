@@ -236,14 +236,15 @@ class AppGraph(
             networkEnvironment = networkMonitor,
         )
     }
-    val uploadResolver: ContentUriUploadResolver by lazy {
+    private val uploadResolverDelegate = lazy {
         ContentUriUploadResolver(
             context = applicationContext,
             spoolRootDir = spoolDir,
             diagnostics = diagnostics,
         )
     }
-    val downloadStorageStore: DownloadStorageStore by lazy {
+    val uploadResolver: ContentUriUploadResolver by uploadResolverDelegate
+    private val downloadStorageDelegate = lazy {
         DownloadStorageStore(
             context = applicationContext,
             diagnostics = diagnostics,
@@ -256,6 +257,7 @@ class AppGraph(
             },
         )
     }
+    val downloadStorageStore: DownloadStorageStore by downloadStorageDelegate
     val fileUploader: FileUploader by lazy { FileUploader(diagnostics = diagnostics) }
     val fileDownloader: FileDownloader by lazy { FileDownloader(diagnostics = diagnostics) }
     val shareShortcuts: ShareShortcutPublisher by lazy {
@@ -352,7 +354,7 @@ class AppGraph(
         )
     }
     val clipboardSyncStore: ClipboardSyncStore by clipboardSyncStoreDelegate
-    val deviceOperations: DeviceOperations by lazy {
+    private val deviceOperationsDelegate = lazy {
         DeviceOperations(
             backgroundScope = backgroundScope,
             settingsStore = settingsStore,
@@ -362,11 +364,11 @@ class AppGraph(
             client = client,
             discoveryService = discoveryService,
             actionExecutor = actionExecutor,
-            uploadResolver = uploadResolver,
-            downloadStorageStore = downloadStorageStore,
-            transferCoordinator = transferCoordinator,
+            uploadResolver = uploadResolverDelegate,
+            downloadStorageStore = downloadStorageDelegate,
+            transferCoordinator = transferCoordinatorDelegate,
             shareShortcuts = shareShortcuts,
-            historyRecorder = transferHistory,
+            historyRecorder = transferHistoryDelegate,
             awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
             onDeviceUpdated = { updated ->
                 if (clipboardSyncStoreDelegate.isInitialized()) {
@@ -380,6 +382,24 @@ class AppGraph(
             },
         )
     }
+    val deviceOperations: DeviceOperations by deviceOperationsDelegate
+
+    // Only a visible paired Home benefits from warming the action graph. No clipboard read,
+    // disk access, network probe or readiness gate is part of this preparation.
+    internal fun prepareHomeActions() {
+        if (deviceOperationsDelegate.isInitialized()) return
+        backgroundScope.launch {
+            val start = SystemClock.elapsedRealtime()
+            deviceOperationsDelegate.value
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.STARTUP,
+                event = "home.actions.prepared",
+                durationMs = SystemClock.elapsedRealtime() - start,
+            )
+        }
+    }
+
     val lanPrewarmCoordinator: LanPrewarmCoordinator by lazy {
         LanPrewarmCoordinator(
             scope = backgroundScope,

@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     if (launch.onPreDraw(homeCards) && contentView.viewTreeObserver.isAlive) {
                         contentView.viewTreeObserver.removeOnPreDrawListener(this)
                     }
+                    if (homeCards == HomeCards.AVAILABLE) graph.prepareHomeActions()
                     if (reported) return true
                     reported = true
                     if (!splashGate.initialWasHydrated) {
