@@ -98,7 +98,6 @@
     <string name="transfer_result_channel_name">传输结果通知</string>
     <string name="transfer_result_channel_desc">在后台上传或下载完成或失败时发送结果提醒</string>
     <string name="transfer_result_upload_done_title">上传完成</string>
-    <string name="transfer_result_upload_partial_title">上传到 %1$s 完成（附带文本失败）</string>
     <string name="transfer_result_download_done_title">下载完成</string>
     <string name="transfer_result_upload_failed_title">上传到 %1$s 失败</string>
     <string name="transfer_result_download_failed_title">从 %1$s 下载失败</string>
@@ -122,9 +121,11 @@
     <string name="share_sent_to">已发送到 %1$s</string>
     <string name="share_failed_title">发送到 %1$s 失败</string>
     <string name="share_failed_toast">发送到 %1$s 失败：%2$s</string>
-    <string name="share_companion_text_failed_title">文件已发送到 %1$s（附带文本失败）</string>
-    <string name="share_companion_text_failed_body">文件已发送成功，但附带文本未能送达：%1$s</string>
-    <string name="share_companion_text_failed_toast">文件已发送到 %1$s，但附带文本发送失败：%2$s</string>
+    <string name="share_unconfirmed_title">未收到 %1$s 的确认</string>
+    <string name="share_files_sent_title">文件已发送到 %1$s</string>
+    <string name="share_companion_text_status">附带文本 · %1$s</string>
+    <string name="share_companion_text_toast">文件已发送到 %1$s。附带文本 · %2$s</string>
+    <string name="share_resend_text">重发文本</string>
     <string name="share_retry_text">仅重试文本</string>
     <string name="share_continue_background">后台继续</string>
     <string name="share_continuing_in_background">已转入后台继续上传到 %1$s</string>
@@ -460,6 +461,8 @@
     <string name="err_no_files_to_download">桌面端没有可下载的文件</string>
     <string name="err_clipboard_image_too_large">剪贴板图片超过 %1$d MiB 限制</string>
     <string name="err_network_unreachable">无法连接到设备，请检查网络并确认桌面端 WindSend 正在运行</string>
+    <string name="err_swap_unconfirmed">交换结果未确认，请先检查对方剪贴板</string>
+    <string name="err_text_delivery_unconfirmed">文本可能已送达，请先检查对方剪贴板</string>
     <string name="err_timeout">连接超时，请检查网络后重试</string>
     <string name="err_tls_handshake">TLS 证书校验失败，请重新配对或检查受信任 CA 证书</string>
     <string name="err_auth_unauthorized">身份认证失败，请检查设备密钥与系统时间</string>

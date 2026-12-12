@@ -203,8 +203,8 @@ object TransferNotificationManager {
                 is CompletedTransfer.Uploaded -> {
                     if (!companionTextError.isNullOrBlank()) {
                         Triple(
-                            context.getString(R.string.transfer_result_upload_partial_title, outcome.deviceName),
-                            context.getString(R.string.share_companion_text_failed_body, companionTextError),
+                            context.getString(R.string.share_files_sent_title, outcome.deviceName),
+                            context.getString(R.string.share_companion_text_status, companionTextError),
                             createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
                         )
                     } else {

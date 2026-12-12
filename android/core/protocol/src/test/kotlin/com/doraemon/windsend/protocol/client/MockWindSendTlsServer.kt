@@ -62,6 +62,7 @@ internal class MockWindSendTlsServer(
     val lastSetRelayServerRequest = AtomicReference<SetRelayServerRequest?>(null)
     val filePartDelayMs = AtomicLong(0L)
     val pingDelayMs = AtomicLong(0L)
+    val beforeNextClipboardReply = AtomicReference<(() -> Unit)?>(null)
     val dropConnectionOnFilePart = AtomicBoolean(false)
     val dropConnectionOnDownload = AtomicBoolean(false)
     val truncateDownloadBytes = AtomicLong(0L)
@@ -168,12 +169,16 @@ internal class MockWindSendTlsServer(
                             )
                         }
 
-                        RouteAction.COPY -> handleCopy(output)
+                        RouteAction.COPY -> {
+                            beforeNextClipboardReply.getAndSet(null)?.invoke()
+                            handleCopy(output)
+                        }
 
                         RouteAction.PASTE_TEXT -> {
                             val body = WireFrameCodec.readExactBytes(input, head.dataLen.toInt())
                             clipboardText.set(String(body, StandardCharsets.UTF_8))
                             clipboardImage.set(null)
+                            beforeNextClipboardReply.getAndSet(null)?.invoke()
                             WireFrameCodec.writeResponseFrame(
                                 output = output,
                                 head = RouteResponseHead(
@@ -351,6 +356,7 @@ internal class MockWindSendTlsServer(
             clipboardImage.set(null)
         }
 
+        beforeNextClipboardReply.getAndSet(null)?.invoke()
         if (prevImage != null) {
             WireFrameCodec.writeResponseFrame(
                 output = output,

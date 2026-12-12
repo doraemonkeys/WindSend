@@ -379,7 +379,7 @@ class FileUploaderTlsIntegrationTest {
                 localDeviceName = "Pixel-9",
                 resolveProfile = { activeProfile },
                 onIpDiscovered = { p, newIp -> p.withUpdatedIp(newIp).also { activeProfile = it } },
-                shouldRediscover = { err -> !opAccepted && err.errorKind.triggersLanRediscovery },
+                canRestart = { !opAccepted },
             ) { current ->
                 opAccepted = false
                 uploader.upload(
@@ -411,7 +411,7 @@ class FileUploaderTlsIntegrationTest {
                     localDeviceName = "Pixel-9",
                     resolveProfile = { activeProfile },
                     onIpDiscovered = { p, newIp -> p.withUpdatedIp(newIp) },
-                    shouldRediscover = { err -> !acceptedSecond && err.errorKind.triggersLanRediscovery },
+                    canRestart = { !acceptedSecond },
                 ) { current ->
                     acceptedSecond = false
                     uploader.upload(

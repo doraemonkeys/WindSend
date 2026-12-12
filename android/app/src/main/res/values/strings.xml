@@ -100,7 +100,6 @@
     <string name="transfer_result_channel_name">Transfer results</string>
     <string name="transfer_result_channel_desc">Notifies when a background upload or download finishes or fails</string>
     <string name="transfer_result_upload_done_title">Upload complete</string>
-    <string name="transfer_result_upload_partial_title">Upload to %1$s finished (text failed)</string>
     <string name="transfer_result_download_done_title">Download complete</string>
     <string name="transfer_result_upload_failed_title">Upload to %1$s failed</string>
     <string name="transfer_result_download_failed_title">Download from %1$s failed</string>
@@ -126,9 +125,11 @@
     <string name="share_sent_to">Sent to %1$s</string>
     <string name="share_failed_title">Failed to send to %1$s</string>
     <string name="share_failed_toast">Failed to send to %1$s: %2$s</string>
-    <string name="share_companion_text_failed_title">Files sent to %1$s (text failed)</string>
-    <string name="share_companion_text_failed_body">Files were delivered, but the accompanying text could not be sent: %1$s</string>
-    <string name="share_companion_text_failed_toast">Files sent to %1$s, but accompanying text failed: %2$s</string>
+    <string name="share_unconfirmed_title">No confirmation from %1$s</string>
+    <string name="share_files_sent_title">Files sent to %1$s</string>
+    <string name="share_companion_text_status">Accompanying text · %1$s</string>
+    <string name="share_companion_text_toast">Files sent to %1$s. Accompanying text · %2$s</string>
+    <string name="share_resend_text">Resend text</string>
     <string name="share_retry_text">Retry text</string>
     <string name="share_continue_background">Background</string>
     <string name="share_continuing_in_background">Continuing upload to %1$s in background</string>
@@ -480,6 +481,8 @@
     <string name="err_no_files_to_download">Desktop returned no downloadable files</string>
     <string name="err_clipboard_image_too_large">Clipboard image exceeds the %1$d MiB limit</string>
     <string name="err_network_unreachable">Unable to connect to device. Check network and make sure desktop WindSend is running.</string>
+    <string name="err_swap_unconfirmed">Swap unconfirmed. Check the other device’s clipboard before retrying.</string>
+    <string name="err_text_delivery_unconfirmed">Text may have arrived. Check the other device’s clipboard before resending.</string>
     <string name="err_timeout">Connection timed out. Check network and try again.</string>
     <string name="err_tls_handshake">TLS certificate verification failed. Re-pair or check the trusted CA certificate.</string>
     <string name="err_auth_unauthorized">Authentication failed. Check the secret key and device clock.</string>

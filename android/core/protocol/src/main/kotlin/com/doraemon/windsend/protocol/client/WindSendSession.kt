@@ -1,6 +1,7 @@
 package com.doraemon.windsend.protocol.client
 
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.ProtocolException.UnconfirmedClipboardWrite
 import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteRequestHead
@@ -459,9 +460,21 @@ class WindSendSession(
         readTimeoutMs: Int,
         maxResponseBodyBytes: Int,
     ): WireResponseFrame {
-        return runCancellableIo(readTimeoutMs) {
-            WireFrameCodec.writeRequestFrame(connection.output, request, body)
-            WireFrameCodec.readResponseFrame(connection.input, maxResponseBodyBytes)
+        return runCancellableIo(readTimeoutMs) { checkActive ->
+            val frame = WireFrameCodec.RequestFrame(request, body)
+            val output = connection.output
+            checkActive()
+            // A failed TLS write or flush cannot tell us how many bytes reached the peer.
+            // A complete rejection (including 401) is handled separately by ensureOk.
+            var phase = UnconfirmedClipboardWrite.Phase.WRITE
+            try {
+                frame.writeTo(output)
+                phase = UnconfirmedClipboardWrite.Phase.RESPONSE
+                WireFrameCodec.readResponseFrame(connection.input, maxResponseBodyBytes)
+            } catch (err: Exception) {
+                val operation = request.clipboardWrite() ?: throw err
+                throw UnconfirmedClipboardWrite(operation, phase, mapSessionIoError(err))
+            }
         }
     }
 
@@ -507,6 +520,13 @@ class WindSendSession(
     }
 }
 
+private fun RouteRequestHead.clipboardWrite(): UnconfirmedClipboardWrite.Operation? = when (action) {
+    RouteAction.PASTE_TEXT -> UnconfirmedClipboardWrite.Operation.PUSH_TEXT
+    // The desktop only returns a snapshot when there is no swap payload.
+    RouteAction.SYNC_TEXT -> if (dataLen > 0) UnconfirmedClipboardWrite.Operation.SWAP else null
+    else -> null
+}
+
 internal suspend fun <T> runCancellableBlockingIo(
     connection: TransportConnection,
     timeoutMs: Int,
@@ -543,7 +563,6 @@ internal suspend fun <T> runCancellableBlockingIo(
                 result
             } catch (err: Throwable) {
                 currentCoroutineContext().ensureActive()
-                if (err is CancellationException || err is ProtocolException) throw err
                 throw mapSessionIoError(err)
             } finally {
                 completed.set(true)
@@ -555,6 +574,8 @@ internal suspend fun <T> runCancellableBlockingIo(
 
 internal fun mapSessionIoError(err: Throwable): ProtocolException {
     return when (err) {
+        is CancellationException -> throw err
+        is ProtocolException -> err
         is SocketTimeoutException -> ProtocolException.Timeout(
             "Timed out waiting for WindSend response",
             err,
@@ -578,9 +599,8 @@ internal fun mapSessionIoError(err: Throwable): ProtocolException {
             err,
         )
 
-        else -> ProtocolException.NetworkUnreachable(
-            "Unexpected I/O failure (${err::class.java.name}: ${err.message ?: "no message"})",
-            err,
-        )
+        // A local failure after receiving a reply is not evidence of a stale address.
+        is Exception -> ProtocolException.UnexpectedSessionFailure(err)
+        else -> throw err
     }
 }

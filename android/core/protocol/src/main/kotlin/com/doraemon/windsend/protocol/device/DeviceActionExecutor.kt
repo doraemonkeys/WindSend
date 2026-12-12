@@ -13,17 +13,9 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * Unified high-frequency action execution engine mirroring WindSend's single-retry LAN rediscovery
- * policy without coupling business retries to UI widgets.
- *
- * Policy:
- * - Executes [block] directly against the device's current profile (zero pre-flight overhead).
- * - On the first failure only, if `profile.autoSelect` is enabled, the device is not relay-only,
- *   the phone has a LAN transport, and `error.errorKind` triggers LAN rediscovery
- *   (`NETWORK_UNREACHABLE`, `TIMEOUT`, `AUTH_UNAUTHORIZED`), runs a deduplicated single-flight
- *   `findServer()`, persists the discovered IP via [onIpDiscovered], and retries once.
- * - Also exposes [tryBackgroundRediscovery] so a direct-to-relay fallback on Wi-Fi can self-heal
- *   a DHCP IP change asynchronously without delaying the user's current tap.
+ * Start with the cached address so a healthy LAN costs no extra round trip. Rediscovery
+ * re-executes the whole action once, so both the failed RPC and any earlier transfer steps
+ * must be safe to repeat. Callers can veto a restart but cannot override the wire outcome.
  */
 class DeviceActionExecutor(
     private val discoveryService: DeviceDiscoveryService,
@@ -37,7 +29,7 @@ class DeviceActionExecutor(
         localDeviceName: String,
         resolveProfile: () -> DeviceProfile?,
         onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
-        shouldRediscover: (ProtocolException) -> Boolean = { it.errorKind.triggersLanRediscovery },
+        canRestart: () -> Boolean = { true },
         block: suspend (DeviceProfile) -> T,
     ): T {
         var profile = resolveProfile()
@@ -75,20 +67,27 @@ class DeviceActionExecutor(
                     throw err
                 } catch (err: ProtocolException) {
                     val canRediscover = attempt == 0 &&
+                        err !is ProtocolException.UnconfirmedClipboardWrite &&
+                        err.errorKind.triggersLanRediscovery &&
+                        canRestart() &&
                         profile.autoSelect &&
                         !profile.isRelayOnly &&
-                        networkEnvironment.snapshot().hasLanTransport &&
-                        shouldRediscover(err)
+                        networkEnvironment.snapshot().hasLanTransport
 
                     if (!canRediscover) {
                         trace.fail(
                             errorKind = err.errorKind,
                             event = "device_action.$actionName.failed",
                             throwable = err,
-                            fields = mapOf(
-                                "attempts" to (attempt + 1).toString(),
-                                "rediscovered" to (attempt > 0).toString(),
-                            ),
+                            fields = buildMap {
+                                put("attempts", (attempt + 1).toString())
+                                put("rediscovered", (attempt > 0).toString())
+                                if (err is ProtocolException.UnconfirmedClipboardWrite) {
+                                    put("writeKind", err.operation.name)
+                                    put("phase", err.phase.name)
+                                    put("retrySkipped", "unconfirmed_write")
+                                }
+                            },
                         )
                         throw err
                     }

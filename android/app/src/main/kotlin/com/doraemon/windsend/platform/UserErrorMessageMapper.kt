@@ -101,6 +101,13 @@ object UserErrorMessageMapper {
                 err.endpoint.authority,
             )
 
+            is ProtocolException.UnconfirmedClipboardWrite -> when (err.operation) {
+                ProtocolException.UnconfirmedClipboardWrite.Operation.SWAP ->
+                    resources.getString(R.string.err_swap_unconfirmed)
+                ProtocolException.UnconfirmedClipboardWrite.Operation.PUSH_TEXT ->
+                    resources.getString(R.string.err_text_delivery_unconfirmed)
+            }
+
             is ProtocolException.RequestRejected -> {
                 if (err.errorKind == DiagnosticErrorKind.AUTH_UNAUTHORIZED) {
                     formatErrorKind(resources, DiagnosticErrorKind.AUTH_UNAUTHORIZED)

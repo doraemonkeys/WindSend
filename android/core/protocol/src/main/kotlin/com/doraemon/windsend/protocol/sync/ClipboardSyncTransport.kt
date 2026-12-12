@@ -87,9 +87,7 @@ class StreamClipboardSyncTransport(
                 onClosedBeforeStart = {
                     throw ProtocolException.NetworkUnreachable("Clipboard sync transport is already closed")
                 },
-                onErrorAfterClose = { err ->
-                    if (err is ProtocolException) throw err else throw mapSessionIoError(err)
-                },
+                onErrorAfterClose = { err -> throw mapSessionIoError(err) },
             ) {
                 SyncFrameCodec.writeFrame(connection.output, frame)
             }
@@ -127,7 +125,6 @@ class StreamClipboardSyncTransport(
                     currentCoroutineContext().ensureActive()
                     if (err is CancellationException) throw err
                     if (closed.get()) return@coroutineScope onErrorAfterClose(err)
-                    if (err is ProtocolException) throw err
                     throw mapSessionIoError(err)
                 } finally {
                     completed.set(true)

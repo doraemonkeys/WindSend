@@ -142,7 +142,7 @@ class WindSendClient(
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
-            val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
+            val protocolErr = mapSessionIoError(err)
             trace?.fail(
                 errorKind = protocolErr.errorKind,
                 event = "rpc.match.failed",
@@ -430,7 +430,7 @@ class WindSendClient(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
+                val protocolErr = mapSessionIoError(err)
                 trace.fail(
                     errorKind = protocolErr.errorKind,
                     event = "rpc.subscribeClipboard.failed",
@@ -509,7 +509,7 @@ class WindSendClient(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                val protocolErr = err as? ProtocolException ?: mapSessionIoError(err)
+                val protocolErr = mapSessionIoError(err)
                 trace?.fail(
                     errorKind = protocolErr.errorKind,
                     event = "rpc.$actionName.failed",

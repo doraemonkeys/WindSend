@@ -388,7 +388,7 @@ class TransferCoordinator(
                     onIpDiscovered = onIpDiscovered,
                     // Skip LAN rediscovery if the peer already accepted uploadInfo on this IP;
                     // mid-stream socket drops mean the link broke, not that the host changed IP.
-                    shouldRediscover = { err -> !opAccepted && err.errorKind.triggersLanRediscovery },
+                    canRestart = { !opAccepted },
                 ) { currentProfile ->
                     opAccepted = false
                     uploader.upload(
@@ -505,7 +505,7 @@ class TransferCoordinator(
                 localDeviceName = localName,
                 resolveProfile = { resolveProfile(deviceId) },
                 onIpDiscovered = onIpDiscovered,
-                shouldRediscover = { err -> !firstResponseAccepted && err.errorKind.triggersLanRediscovery },
+                canRestart = { !firstResponseAccepted },
             ) { currentProfile ->
                 firstResponseAccepted = false
                 downloader.download(

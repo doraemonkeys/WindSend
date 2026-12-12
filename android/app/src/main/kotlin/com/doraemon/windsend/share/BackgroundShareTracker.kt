@@ -77,7 +77,7 @@ internal class BackgroundShareTracker(
                         if (companionErrorText != null) {
                             showToast(
                                 applicationContext.getString(
-                                    R.string.share_companion_text_failed_toast,
+                                    R.string.share_companion_text_toast,
                                     deviceName,
                                     companionErrorText,
                                 ),

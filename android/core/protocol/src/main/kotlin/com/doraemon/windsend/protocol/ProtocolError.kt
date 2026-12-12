@@ -12,6 +12,20 @@ sealed class ProtocolException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause) {
+    // A timeout can mean either a stale address or a lost reply after the peer already
+    // changed its clipboard. Preserve the underlying failure for transport diagnostics.
+    class UnconfirmedClipboardWrite(
+        val operation: Operation,
+        val phase: Phase,
+        cause: ProtocolException,
+    ) : ProtocolException(cause.errorKind, "Clipboard write unconfirmed ($operation, $phase)", cause) {
+        enum class Operation { SWAP, PUSH_TEXT }
+        enum class Phase { WRITE, RESPONSE }
+    }
+
+    class UnexpectedSessionFailure(cause: Exception) :
+        ProtocolException(DiagnosticErrorKind.UNKNOWN, "Unexpected session failure", cause)
+
     class NetworkUnreachable(message: String, cause: Throwable? = null) :
         ProtocolException(DiagnosticErrorKind.NETWORK_UNREACHABLE, message, cause)
 

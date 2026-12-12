@@ -63,16 +63,27 @@ object WireFrameCodec {
         head: RouteRequestHead,
         body: ByteArray = EMPTY_BYTES,
     ) {
-        if (head.dataLen != body.size.toLong()) {
-            throw ProtocolException.Framing(
-                "Request head dataLen (${head.dataLen}) does not match body size (${body.size})",
-            )
+        RequestFrame(head, body).writeTo(output)
+    }
+
+    // Finish local validation and encoding before the first potentially irreversible write.
+    // Keep the caller's payload separate so a large clipboard image needs no extra copy.
+    internal class RequestFrame(head: RouteRequestHead, private val body: ByteArray) {
+        init {
+            if (head.dataLen != body.size.toLong()) {
+                throw ProtocolException.Framing(
+                    "Request head dataLen (${head.dataLen}) does not match body size (${body.size})",
+                )
+            }
         }
-        output.write(encodeRequestHead(head))
-        if (body.isNotEmpty()) {
-            output.write(body)
+
+        private val header = encodeRequestHead(head)
+
+        fun writeTo(output: OutputStream) {
+            output.write(header)
+            if (body.isNotEmpty()) output.write(body)
+            output.flush()
         }
-        output.flush()
     }
 
     /**
