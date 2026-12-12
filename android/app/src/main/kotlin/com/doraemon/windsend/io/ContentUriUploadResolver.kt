@@ -69,7 +69,7 @@ interface UploadBatchResolver {
  *
  * Performance note:
  * - SAF folder traversal queries `DocumentsContract.buildChildDocumentsUriUsingTree` directly with
- *   a single 5-column projection (1 Binder IPC per directory), avoiding `DocumentFile.listFiles()`
+ *   a single 5-column query per directory, avoiding `DocumentFile.listFiles()`
  *   which issues 4-6 IPCs per file.
  * - Unknown-size pipe/virtual URIs (the <1% cloud-provider edge case) spill explicitly to a
  *   cleaned-up temp file only because `windSend-rs` requires upfront `fileSize`/`dataLen`.
@@ -270,151 +270,55 @@ class ContentUriUploadResolver(
         return "$base.$fallbackExtension"
     }
 
-    override suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch = withContext(ioDispatcher) {
-        val opId = currentDiagnosticOpId()
-        val startNanos = System.nanoTime()
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val rootName = queryRootTreeName(treeUri, rootDocId)
-        val entries = mutableListOf<UploadSourceEntry>()
-        val historyItems = mutableListOf<HistoryFileItem>()
-        val emptyDirs = mutableListOf<String>()
+    override suspend fun resolveFolder(treeUri: Uri): ResolvedUploadBatch {
+        // Keep ownership until withContext actually delivers the batch. Cancellation on the
+        // return dispatch can discard a finished scan, including any virtual exports it owns.
         val tempFiles = mutableListOf<File>()
-        val deduplicator = BatchPathDeduplicator()
-        var duplicateRenamedCount = 0
-
-        deduplicator.reserveDirectoryPath(rootName)
-        val queue = ArrayDeque<DirWork>()
-        queue.addLast(DirWork(documentId = rootDocId, relativeDirPath = rootName))
-
-        try {
-            while (queue.isNotEmpty()) {
-                coroutineContext.ensureActive()
-                val current = queue.removeFirst()
-                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    treeUri,
-                    current.documentId,
+        return try {
+            withContext(ioDispatcher) {
+                val opId = currentDiagnosticOpId()
+                val startNanos = System.nanoTime()
+                val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+                val scanner = SafTreeScanner(
+                    queryChildren = { AndroidSafDirectoryCursor.query(contentResolver, treeUri, it) },
+                    resolveFile = { file, parentPath, index ->
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, file.documentId)
+                        val name = resolveDisplayName(file.displayName, null, file.mimeType, index)
+                        val entry = buildEntryForUri(
+                            uri = uri,
+                            // Both parts are already sanitized. Reprocessing the full ancestor
+                            // path for every child is costly in large, deeply nested trees.
+                            relativePath = "$parentPath/$name",
+                            displayName = name,
+                            cursorSize = file.sizeBytes,
+                            mimeType = file.mimeType,
+                            isVirtualDocument = file.isVirtual,
+                            probeSeekable = file.needsProbe,
+                            tempFiles = tempFiles,
+                            opId = opId,
+                        )
+                        ResolvedSafFile(entry, uri.toString())
+                    },
                 )
-                var childCount = 0
-                contentResolver.query(childrenUri, TREE_CHILD_PROJECTION, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
-
-                    while (cursor.moveToNext()) {
-                        coroutineContext.ensureActive()
-                        if (idIdx < 0) continue
-                        val childDocId = cursor.getString(idIdx) ?: continue
-                        val rawName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                        val mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else null
-                        val flags = if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) cursor.getInt(flagsIdx) else 0
-
-                        childCount++
-                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            val dirName = TransferPathSanitizer.sanitizeFileName(
-                                rawName,
-                                fallback = "folder_$childCount",
-                            )
-                            val childRelativeDir = TransferPathSanitizer.joinRelativePath(
-                                current.relativeDirPath,
-                                dirName,
-                            )
-                            val reservedDir = deduplicator.reserveDirectoryPath(childRelativeDir)
-                            if (reservedDir.wasRenamed) {
-                                duplicateRenamedCount++
-                            }
-                            queue.addLast(DirWork(documentId = childDocId, relativeDirPath = reservedDir.relativePath))
-                        } else {
-                            val displayName = resolveDisplayName(
-                                rawName = rawName,
-                                uri = null,
-                                mimeType = mimeType,
-                                fallbackIndex = entries.size + 1,
-                            )
-                            val relativePath = TransferPathSanitizer.joinRelativePath(
-                                current.relativeDirPath,
-                                displayName,
-                            )
-                            val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
-                            val isVirtual = (flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0
-                            // Avoid per-file openFileDescriptor Binder IPCs inside large folders when
-                            // SAF already reports a non-virtual file with a positive byte size.
-                            // Probe 0-byte entries because some cloud/pipe providers use SIZE = 0 to
-                            // signal unknown length rather than a genuinely empty file.
-                            val needsProbe = isVirtual || size == null || size <= 0L
-                            val rawEntry = buildEntryForUri(
-                                uri = childUri,
-                                relativePath = relativePath,
-                                displayName = displayName,
-                                cursorSize = size,
-                                mimeType = mimeType,
-                                isVirtualDocument = isVirtual,
-                                probeSeekable = needsProbe,
-                                tempFiles = tempFiles,
-                                opId = opId,
-                            )
-                            val reservedFile = deduplicator.reserveFilePath(rawEntry.relativePath)
-                            val entry = if (reservedFile.wasRenamed) {
-                                duplicateRenamedCount++
-                                rawEntry.copy(
-                                    relativePath = reservedFile.relativePath,
-                                    displayName = reservedFile.displayName,
-                                )
-                            } else {
-                                rawEntry
-                            }
-                            entries.add(entry)
-                            historyItems.add(
-                                HistoryFileItem(
-                                    name = entry.displayName,
-                                    relativePath = entry.relativePath,
-                                    sizeBytes = entry.sizeBytes,
-                                    isDirectory = false,
-                                    mimeType = mimeType,
-                                    locationUri = childUri.toString(),
-                                    uriAccess = HistoryUriAccess.TEMPORARY,
-                                ),
-                            )
-                        }
-                    }
-                }
-                if (childCount == 0) {
-                    emptyDirs.add(current.relativeDirPath)
-                    historyItems.add(
-                        HistoryFileItem(
-                            name = current.relativeDirPath.substringAfterLast('/'),
-                            relativePath = current.relativeDirPath,
-                            sizeBytes = 0L,
-                            isDirectory = true,
-                            uriAccess = HistoryUriAccess.UNAVAILABLE,
-                        ),
-                    )
-                }
+                val folder = scanner.scan(rootId, queryRootTreeName(treeUri, rootId))
+                recordResolveComplete(
+                    sourceType = "folder",
+                    plan = folder.plan,
+                    startNanos = startNanos,
+                    opId = opId,
+                    duplicateRenamedCount = folder.duplicateRenamedCount,
+                )
+                ResolvedUploadBatch(
+                    plan = folder.plan,
+                    historyItems = folder.historyItems,
+                    tempSpoolFiles = tempFiles,
+                    onReleaseTempFile = spoolStore::markReleased,
+                )
             }
-        } catch (err: SecurityException) {
-            spoolStore.releaseAll(tempFiles)
-            throw ProtocolException.StoragePermission("Read permission denied while scanning folder", err)
         } catch (err: Throwable) {
             spoolStore.releaseAll(tempFiles)
             throw err
         }
-
-        val plan = UploadPlan(files = entries, emptyDirs = emptyDirs)
-        recordResolveComplete(
-            sourceType = "folder",
-            plan = plan,
-            startNanos = startNanos,
-            opId = opId,
-            duplicateRenamedCount = duplicateRenamedCount,
-        )
-        ResolvedUploadBatch(
-            plan = plan,
-            historyItems = historyItems,
-            tempSpoolFiles = tempFiles,
-            onReleaseTempFile = spoolStore::markReleased,
-        )
     }
 
     private suspend fun buildEntryForUri(
@@ -581,7 +485,7 @@ class ContentUriUploadResolver(
             }
         }.getOrNull()
         val fallback = rootDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Folder" }
-        return TransferPathSanitizer.sanitizeFileName(rawName ?: fallback, fallback = "Folder")
+        return rawName ?: fallback
     }
 
     private fun resolveDisplayName(
@@ -632,7 +536,6 @@ class ContentUriUploadResolver(
         )
     }
 
-    private data class DirWork(val documentId: String, val relativeDirPath: String)
     private data class QueriedFileMeta(val displayName: String, val sizeBytes: Long?, val mimeType: String?)
 
     companion object {
@@ -683,14 +586,6 @@ class ContentUriUploadResolver(
         )
 
         private val VIRTUAL_FLAG_PROJECTION = arrayOf(
-            DocumentsContract.Document.COLUMN_FLAGS,
-        )
-
-        private val TREE_CHILD_PROJECTION = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_FLAGS,
         )
     }

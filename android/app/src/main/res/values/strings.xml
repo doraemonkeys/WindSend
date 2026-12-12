@@ -460,6 +460,9 @@
     <string name="err_device_not_found">Device no longer exists</string>
     <string name="err_device_transfer_busy">Another transfer is already running for %1$s</string>
     <string name="err_no_files_to_upload">No files or folders available to upload</string>
+    <string name="err_upload_folder_not_ready">The folder or its files are still loading. Nothing was sent. Try again later.</string>
+    <string name="err_upload_folder_unreadable">Couldn’t read the entire folder. Nothing was sent. Check the folder and try again.</string>
+    <string name="err_upload_folder_permission">Folder access denied. Select the folder again to grant read access.</string>
     <string name="err_no_files_to_download">Desktop returned no downloadable files</string>
     <string name="err_clipboard_image_too_large">Clipboard image exceeds the %1$d MiB limit</string>
     <string name="err_network_unreachable">Unable to connect to device. Check network and make sure desktop WindSend is running.</string>

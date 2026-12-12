@@ -3,6 +3,7 @@ package com.doraemon.windsend.platform
 import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.discovery.DiscoveryException
 import com.doraemon.windsend.transfer.TransferFailureKind
@@ -28,6 +29,11 @@ object UserErrorMessageMapper {
             is CancellationException -> DiagnosticErrorKind.CANCELLED
             is ProtocolException -> err.errorKind
             is DiscoveryException -> err.errorKind
+            is FolderScanException -> if (err.reason == FolderScanException.Reason.PERMISSION_DENIED) {
+                DiagnosticErrorKind.STORAGE_PERMISSION
+            } else {
+                DiagnosticErrorKind.IO_SOURCE
+            }
             is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
             is SocketTimeoutException -> DiagnosticErrorKind.TIMEOUT
             is SSLHandshakeException, is SSLPeerUnverifiedException -> DiagnosticErrorKind.TLS_HANDSHAKE
@@ -51,6 +57,9 @@ object UserErrorMessageMapper {
 
             TransferFailureKind.NO_FILES_TO_UPLOAD -> resources.getString(R.string.err_no_files_to_upload)
             TransferFailureKind.NO_FILES_TO_DOWNLOAD -> resources.getString(R.string.err_no_files_to_download)
+            TransferFailureKind.FOLDER_NOT_READY -> resources.getString(R.string.err_upload_folder_not_ready)
+            TransferFailureKind.FOLDER_UNREADABLE -> resources.getString(R.string.err_upload_folder_unreadable)
+            TransferFailureKind.FOLDER_PERMISSION_DENIED -> resources.getString(R.string.err_upload_folder_permission)
             TransferFailureKind.SERVER_REJECTED -> formatServerRejected(
                 resources = resources,
                 statusCode = outcome.serverStatusCode,

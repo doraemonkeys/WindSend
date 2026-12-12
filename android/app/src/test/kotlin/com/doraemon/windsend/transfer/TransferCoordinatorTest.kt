@@ -7,6 +7,7 @@ import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.ProtocolException
@@ -345,6 +346,57 @@ class TransferCoordinatorTest {
                 resolveBatch = { ResolvedUploadBatch(UploadPlan(emptyList())) },
             ).awaitOutcome() as TransferOutcome.Failed
             assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, missing.failureKind)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun incompleteFolderScansNeverStartAnUploadAndReportTheScanContext() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val diagnostics = DiagnosticRecorder()
+        val dev = sampleProfile("dev-folder", "Desktop")
+        val connections = AtomicInteger()
+        try {
+            val coordinator = createCoordinator(
+                scope = scope,
+                profiles = mapOf(dev.id to dev),
+                connector = SessionConnector {
+                    connections.incrementAndGet()
+                    error("Incomplete scans cannot be uploaded")
+                },
+                diagnostics = diagnostics,
+            )
+            for ((reason, expected) in listOf(
+                FolderScanException.Reason.LOADING to TransferFailureKind.FOLDER_NOT_READY,
+                FolderScanException.Reason.PARTIAL_DOCUMENT to TransferFailureKind.FOLDER_NOT_READY,
+                FolderScanException.Reason.PROVIDER_ERROR to TransferFailureKind.FOLDER_UNREADABLE,
+                FolderScanException.Reason.PERMISSION_DENIED to TransferFailureKind.FOLDER_PERMISSION_DENIED,
+            )) {
+                val opId = "folder-${reason.name}"
+                val result = coordinator.startUpload(
+                    deviceId = dev.id,
+                    startKind = TransferStartKind.FOLDER_UPLOAD,
+                    opId = opId,
+                    resolveBatch = { throw FolderScanException(reason, directoryIndex = 3, rowsRead = 2) },
+                ).awaitOutcome() as TransferOutcome.Failed
+                assertEquals(expected, result.failureKind)
+                val kind = if (expected == TransferFailureKind.FOLDER_PERMISSION_DENIED) {
+                    DiagnosticErrorKind.STORAGE_PERMISSION
+                } else {
+                    DiagnosticErrorKind.IO_SOURCE
+                }
+                assertEquals(kind, result.errorKind)
+                assertEquals(opId, result.diagnosticOpId)
+                val failure = diagnostics.recentEvents().single {
+                    it.opId == opId && it.event == "transfer.upload.prepare_failed"
+                }
+                assertEquals(reason.name, failure.fields["scanReason"])
+                assertEquals("3", failure.fields["directoryIndex"])
+                assertEquals("2", failure.fields["rowsRead"])
+                assertTrue(coordinator.activeTransfers.value.isEmpty())
+            }
+            assertEquals(0, connections.get())
         } finally {
             scope.cancel()
         }

@@ -440,6 +440,9 @@
     <string name="err_device_not_found">设备已不存在</string>
     <string name="err_device_transfer_busy">%1$s 当前已有进行中的传输</string>
     <string name="err_no_files_to_upload">没有可上传的文件或文件夹</string>
+    <string name="err_upload_folder_not_ready">文件夹或其中的文件仍在加载，尚未发送，请稍后重试</string>
+    <string name="err_upload_folder_unreadable">未能完整读取文件夹，尚未发送，请检查后重试</string>
+    <string name="err_upload_folder_permission">没有读取权限，请重新选择文件夹并授权</string>
     <string name="err_no_files_to_download">桌面端没有可下载的文件</string>
     <string name="err_clipboard_image_too_large">剪贴板图片超过 %1$d MiB 限制</string>
     <string name="err_network_unreachable">无法连接到设备，请检查网络并确认桌面端 WindSend 正在运行</string>

@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
@@ -575,10 +576,16 @@ class TransferCoordinator(
                 opId = diagnosticOpId,
                 deviceId = deviceId,
                 errorKind = errorKind,
-                fields = mapOf(
-                    "errorType" to err::class.java.simpleName,
-                    "errorMessage" to (err.message ?: "no message"),
-                ),
+                fields = buildMap {
+                    put("errorType", err::class.java.simpleName)
+                    put("errorMessage", err.message ?: "no message")
+                    if (err is FolderScanException) {
+                        put("scanReason", err.reason.name)
+                        put("directoryIndex", err.directoryIndex.toString())
+                        put("rowsRead", err.rowsRead.toString())
+                        err.cause?.let { put("causeType", it::class.java.simpleName) }
+                    }
+                },
             )
         }
         val rejected = (err as? ProtocolException.RequestRejected)
@@ -587,10 +594,16 @@ class TransferCoordinator(
             deviceId = deviceId,
             deviceName = deviceName,
             direction = direction,
-            failureKind = if (rejected != null) {
-                TransferFailureKind.SERVER_REJECTED
-            } else {
-                TransferFailureKind.PROTOCOL_OR_IO
+            failureKind = when {
+                err is FolderScanException -> when (err.reason) {
+                    FolderScanException.Reason.LOADING,
+                    FolderScanException.Reason.PARTIAL_DOCUMENT,
+                    -> TransferFailureKind.FOLDER_NOT_READY
+                    FolderScanException.Reason.PERMISSION_DENIED -> TransferFailureKind.FOLDER_PERMISSION_DENIED
+                    else -> TransferFailureKind.FOLDER_UNREADABLE
+                }
+                rejected != null -> TransferFailureKind.SERVER_REJECTED
+                else -> TransferFailureKind.PROTOCOL_OR_IO
             },
             errorKind = errorKind,
             diagnosticOpId = diagnosticOpId,
