@@ -26,7 +26,7 @@ class DownloadClipTest {
             val mime = if (text.startsWith('<')) "TEXT/HTML; charset=utf-8" else "text/plain"
             val bytes = ("\uFEFF" + text).encodeToByteArray()
             val item = sample.copy(sizeBytes = bytes.size.toLong(), mimeType = mime)
-            assertEquals(DownloadClip.Text(text), prepareDownloadClip(item, bytes.inputStream()))
+            assertEquals(RemoteClip.Text(text), prepareDownloadClip(item, bytes.inputStream()))
         }
     }
 
@@ -64,23 +64,26 @@ class DownloadClipTest {
     @Test
     fun onlyDeniedFileGrantsUseTheBoundedMirror() = runBlocking {
         val file = fileClip(sample.copy(mimeType = "application/pdf"))
-        val attempts = mutableListOf<DownloadClip>()
-        val result = file.publish(write = {
+        val attempts = mutableListOf<RemoteClip>()
+        val result = file.publish(ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES, write = {
             attempts.add(it)
-            if (it == file) DownloadClipboardResult.FAILED else DownloadClipboardResult.FILE
+            if (it == file) ClipboardWriteResult.FAILED else ClipboardWriteResult.WRITTEN
         }) { "content://local/1" }
-        assertEquals(DownloadClipboardResult.FILE, result)
+        assertEquals(ClipboardWriteResult.WRITTEN, result)
         assertEquals(listOf(file, file.copy(uri = "content://local/1")), attempts)
 
         val large = file.copy(sizeBytes = ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES + 1)
         for ((clip, outcome) in listOf(
-            file to DownloadClipboardResult.FILE,
-            file to DownloadClipboardResult.NEWER_CLIP,
-            file to DownloadClipboardResult.UNVERIFIED_CLIP,
-            large to DownloadClipboardResult.FAILED,
-            DownloadClip.Text("hello") to DownloadClipboardResult.FAILED,
+            file to ClipboardWriteResult.WRITTEN,
+            file to ClipboardWriteResult.NEWER_CLIP,
+            file to ClipboardWriteResult.UNVERIFIED_CLIP,
+            large to ClipboardWriteResult.FAILED,
+            RemoteClip.Text("hello") to ClipboardWriteResult.FAILED,
         )) {
-            assertEquals(outcome, clip.publish(write = { outcome }) { error("unexpected mirror") })
+            val actual = clip.publish(ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES, write = { outcome }) {
+                error("unexpected mirror")
+            }
+            assertEquals(outcome, actual)
         }
     }
 
@@ -89,7 +92,7 @@ class DownloadClipTest {
         val clip = fileClip(sample.copy(mimeType = "application/pdf"))
         var focused = true
         var writes = 0
-        val result = clip.publish(write = {
+        val result = clip.publish(ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES, write = {
             val metadata = readPrimaryClipMetadata(
                 descriptionTimestamp = { null },
                 focusAllowsRead = { focused },
@@ -98,16 +101,29 @@ class DownloadClipTest {
             )
             metadata.publishIfCurrent(requestedAtMillis = 1234L) {
                 writes++
-                DownloadClipboardResult.FAILED
+                false
             }
         }) {
             focused = false
             "content://local/1"
         }
         assertEquals(1, writes)
-        assertEquals(DownloadClipboardResult.UNVERIFIED_CLIP, result)
+        assertEquals(ClipboardWriteResult.UNVERIFIED_CLIP, result)
+    }
+
+    @Test
+    fun onlySuccessfulWritesClaimToHaveCopiedThePreparedType() {
+        val file = fileClip(sample)
+        val text = RemoteClip.Text("hello")
+        assertEquals(DownloadClipboardResult.FILE, file.downloadResult(ClipboardWriteResult.WRITTEN))
+        assertEquals(DownloadClipboardResult.TEXT, text.downloadResult(ClipboardWriteResult.WRITTEN))
+        for (clip in listOf(file, text)) {
+            assertEquals(DownloadClipboardResult.NEWER_CLIP, clip.downloadResult(ClipboardWriteResult.NEWER_CLIP))
+            assertEquals(DownloadClipboardResult.UNVERIFIED_CLIP, clip.downloadResult(ClipboardWriteResult.UNVERIFIED_CLIP))
+            assertEquals(DownloadClipboardResult.FAILED, clip.downloadResult(ClipboardWriteResult.FAILED))
+        }
     }
 
     private fun fileClip(item: SavedDownloadItem) =
-        DownloadClip.File(item.locationUri, item.mimeType, item.sizeBytes)
+        RemoteClip.File(item.locationUri, item.mimeType, item.displayName, item.sizeBytes)
 }

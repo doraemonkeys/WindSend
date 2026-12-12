@@ -134,7 +134,7 @@ class AndroidClipboardBridge(
     private val diagnostics: DiagnosticRecorder? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-) : ClipboardBridge, DownloadClipboard {
+) : ClipboardBridge, RemoteClipboard, DownloadClipboard {
     private val clipboardManager: ClipboardManager?
         get() = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
@@ -321,37 +321,72 @@ class AndroidClipboardBridge(
             context.contentResolver.openInputStream(uri)?.use { prepareDownloadClip(item, it) }
         } ?: return DownloadClipboardResult.FAILED
 
-        return clip.publish(write = { writeDownloadClip(it, requestedAtMillis) }) {
-            mirrorFile(uri, item.displayName, item.mimeType, ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES)
-                ?.toString()
-        }
+        val result = publishWithMirror(clip, requestedAtMillis, ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES)
+        return clip.downloadResult(result)
     }
 
-    private suspend fun writeDownloadClip(
-        clip: DownloadClip,
+    override suspend fun publish(clip: RemoteClip, requestedAtMillis: Long): ClipboardWriteResult {
+        // Received images already have a durable URI. Only a denied grant warrants a second
+        // disk copy, bounded by the same limit as the original in-memory protocol response.
+        return publishWithMirror(clip, requestedAtMillis, WireFrameCodec.DEFAULT_MAX_BODY_BYTES.toLong())
+    }
+
+    private suspend fun publishWithMirror(
+        clip: RemoteClip,
         requestedAtMillis: Long,
-    ): DownloadClipboardResult = withContext(mainDispatcher) {
-        val manager = clipboardManager ?: return@withContext DownloadClipboardResult.UNVERIFIED_CLIP
+        mirrorLimit: Long,
+    ): ClipboardWriteResult {
         val opId = currentDiagnosticOpId()
-        // Check immediately before each write, including after a slow FileProvider fallback.
+        val kind = if (clip is RemoteClip.Text) "text" else "file_uri"
+        var failure: Exception? = null
+        var fallback = false
+        val result = try {
+            clip.publish(mirrorLimit, write = { writeRemoteClip(it, requestedAtMillis, opId) }) { file ->
+                fallback = true
+                mirrorFile(file.uri.toUri(), file.displayName, file.mimeType, mirrorLimit)?.toString()
+            }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            // Storage and the peer exchange have committed. Never repeat them for a clipboard error.
+            failure = err
+            ClipboardWriteResult.FAILED
+        }
+        diagnostics?.record(
+            level = if (result == ClipboardWriteResult.FAILED) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
+            stage = DiagnosticStage.CLIPBOARD,
+            event = "clipboard.remote.publish",
+            opId = opId,
+            fields = buildMap {
+                put("kind", kind)
+                put("outcome", result.name)
+                put("mirror", fallback.toString())
+                failure?.let { put("errorType", it.javaClass.simpleName) }
+            },
+        )
+        return result
+    }
+
+    private suspend fun writeRemoteClip(
+        clip: RemoteClip,
+        requestedAtMillis: Long,
+        opId: String?,
+    ): ClipboardWriteResult = withContext(mainDispatcher) {
+        val manager = clipboardManager ?: return@withContext ClipboardWriteResult.UNVERIFIED_CLIP
         val metadata = context.readPrimaryClipMetadata(manager)
         if (metadata is PrimaryClipMetadata.Unavailable) {
             diagnostics?.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.CLIPBOARD,
-                event = "clipboard.download.unverified",
+                event = "clipboard.remote.unverified",
                 opId = opId,
                 fields = mapOf("reason" to metadata.name),
             )
         }
         metadata.publishIfCurrent(requestedAtMillis) {
             when (clip) {
-                is DownloadClip.Text -> if (manager.setTextClip(CLIP_LABEL, clip.value, opId)) {
-                    DownloadClipboardResult.TEXT
-                } else DownloadClipboardResult.FAILED
-                is DownloadClip.File -> if (manager.setUriClip(clip.uri.toUri(), clip.mimeType, opId)) {
-                    DownloadClipboardResult.FILE
-                } else DownloadClipboardResult.FAILED
+                is RemoteClip.Text -> manager.setTextClip(CLIP_LABEL, clip.value, opId)
+                is RemoteClip.File -> manager.setUriClip(clip.uri.toUri(), clip.mimeType, opId)
             }
         }
     }

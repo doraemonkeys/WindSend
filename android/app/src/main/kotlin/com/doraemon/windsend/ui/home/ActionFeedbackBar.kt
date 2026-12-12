@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.ButtonDefaults
@@ -50,7 +51,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.delay
 
@@ -69,6 +76,14 @@ sealed interface FeedbackShareTarget {
     data class Files(val uris: List<Uri>, val mimeType: String) : FeedbackShareTarget
 }
 
+data class FeedbackCopyTarget(val clip: RemoteClip, val opId: String)
+
+internal fun ClipboardReceipt.Received.recoveryTarget(opId: String): FeedbackCopyTarget? =
+    when (write) {
+        ClipboardWriteResult.NEWER_CLIP, ClipboardWriteResult.UNVERIFIED_CLIP -> FeedbackCopyTarget(clip, opId)
+        ClipboardWriteResult.WRITTEN, ClipboardWriteResult.FAILED -> null
+    }
+
 data class ActionFeedback(
     val id: Long,
     val message: String,
@@ -76,14 +91,17 @@ data class ActionFeedback(
     val openTarget: FeedbackOpenTarget? = null,
     val shareTarget: FeedbackShareTarget? = null,
     val diagnosticOpId: String? = null,
+    val copyTarget: FeedbackCopyTarget? = null,
 ) {
     fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean {
         // A clipboard error does not invalidate the saved file's Open and Share targets.
-        return openTarget != null || shareTarget != null || (diagnosticOpId != null && canOpenDiagnostics)
+        return copyTarget != null || openTarget != null || shareTarget != null ||
+            (diagnosticOpId != null && canOpenDiagnostics)
     }
 }
 
 internal class FeedbackActions(
+    val onCopy: (FeedbackCopyTarget) -> Unit,
     val onOpen: (FeedbackOpenTarget) -> Boolean,
     val onShare: (FeedbackShareTarget) -> Boolean,
     val onOpenDiagnostics: ((String) -> Unit)?,
@@ -92,12 +110,22 @@ internal class FeedbackActions(
 
 @Composable
 internal fun FeedbackTimeout(feedback: ActionFeedback?, actions: FeedbackActions) {
-    val actionable = feedback?.hasVisibleActions(actions.onOpenDiagnostics != null) == true
+    if (feedback == null) return
+    val actionable = feedback.hasVisibleActions(actions.onOpenDiagnostics != null)
     val dismiss by rememberUpdatedState(actions.onDismiss)
-    LaunchedEffect(feedback?.id, actionable) {
-        if (feedback == null) return@LaunchedEffect
-        delay(if (actionable) ACTIONABLE_DURATION_MS else SIMPLE_DURATION_MS)
-        dismiss()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(feedback.id, actionable, lifecycle) {
+        if (feedback.copyTarget != null) {
+            // The reply can arrive while another app owns the clipboard. Give the user
+            // the full recovery window on return without ever applying the reply silently.
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(ACTIONABLE_DURATION_MS)
+                dismiss()
+            }
+        } else {
+            delay(if (actionable) ACTIONABLE_DURATION_MS else SIMPLE_DURATION_MS)
+            dismiss()
+        }
     }
 }
 
@@ -232,7 +260,11 @@ private fun FeedbackRow(
     ) {
         if (!compact) {
             Icon(
-                imageVector = if (feedback.isError) Icons.Outlined.Warning else Icons.Outlined.Check,
+                imageVector = when {
+                    feedback.isError -> Icons.Outlined.Warning
+                    feedback.copyTarget != null -> Icons.Outlined.Info
+                    else -> Icons.Outlined.Check
+                },
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
                 tint = if (feedback.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.inversePrimary,
@@ -281,6 +313,11 @@ private fun FeedbackButtons(
         }
     }
 
+    feedback.copyTarget?.let { target ->
+        Action(stringResource(R.string.history_action_copy), onClick = { actions.onCopy(target) }) { label ->
+            Icon(painterResource(R.drawable.ic_content_copy), label, Modifier.size(20.dp), tint = color)
+        }
+    }
     feedback.openTarget?.let { target ->
         Action(stringResource(R.string.feedback_action_open), onClick = {
             if (actions.onOpen(target)) actions.onDismiss()

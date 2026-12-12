@@ -52,17 +52,20 @@
     <string name="device_delete_message">Remove %1$s from this phone? You can pair it again anytime.</string>
     <string name="device_ping_success">Connected to %1$s</string>
     <string name="device_copy_text_success">Copied: %1$s</string>
-    <string name="device_copy_text_clipboard_failed">Text is too large for Android clipboard (saved to Transfer History)</string>
-    <string name="device_copy_empty_text">Copied empty text</string>
+    <string name="device_copy_text_clipboard_failed">Copy failed · Text in transfer history</string>
+    <string name="received_text_newer_clip">Kept newer clipboard · Text in history</string>
+    <string name="received_text_unverified_clip">Clipboard unavailable · Text in history</string>
+    <string name="device_copy_empty">Remote clipboard is empty</string>
     <string name="device_copy_image_saved">Saved image %1$s &amp; copied to clipboard</string>
-    <string name="device_copy_image_saved_only">Saved image %1$s</string>
+    <string name="received_image_newer_clip">Kept newer clipboard · Image saved</string>
+    <string name="received_image_unverified_clip">Clipboard unavailable · Image saved</string>
+    <string name="received_image_clipboard_failed">Copy failed · Image saved</string>
     <string name="device_push_success">Pushed to %1$s</string>
     <string name="device_push_empty_clipboard">Local clipboard is empty</string>
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>
-    <string name="device_sync_text_clipboard_failed">Swapped with %1$s, but text is too large for clipboard (saved to Transfer History)</string>
-    <string name="device_sync_success_empty">Swapped clipboard with %1$s</string>
+    <string name="device_sync_same_text">Same text sent and received · %1$s</string>
+    <string name="device_sync_success_empty">%1$s returned no content · Clipboard unchanged</string>
     <string name="device_sync_image_saved_copied">Swapped with %1$s · saved %2$s &amp; copied to clipboard</string>
-    <string name="device_sync_image_saved">Swapped with %1$s · saved image %2$s</string>
     <string name="feedback_action_open">Open</string>
     <string name="feedback_action_share">Share</string>
     <string name="feedback_action_diagnostics">Diagnostics</string>
@@ -362,6 +365,7 @@
         <item quantity="one">View all %1$d item</item>
         <item quantity="other">View all %1$d items</item>
     </plurals>
+    <string name="history_empty_text">Empty text</string>
     <string name="history_copied_text">Copied to clipboard</string>
     <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>

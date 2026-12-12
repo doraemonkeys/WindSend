@@ -67,9 +67,10 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.ClipboardRequest
 import com.doraemon.windsend.runtime.CopyActionResult
 import com.doraemon.windsend.runtime.PushActionResult
-import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -121,9 +122,9 @@ internal fun HomeScreen(
     onDeleteDevice: (String) -> Unit,
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
     onPingDevice: suspend (String) -> Unit,
-    onCopyFromDevice: suspend (String) -> CopyActionResult,
+    onCopyFromDevice: suspend (ClipboardRequest) -> CopyActionResult,
     onPushClipboardToDevice: suspend (String) -> PushActionResult,
-    onSyncClipboardWithDevice: suspend (String) -> SyncActionResult,
+    onSyncClipboardWithDevice: suspend (ClipboardRequest) -> ClipboardReceipt,
     onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
     onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
     onCancelDeviceTransfer: (String) -> Unit,
@@ -190,12 +191,13 @@ internal fun HomeScreen(
     }
 
     fun triggerSync(device: DeviceProfile, fromPullRefresh: Boolean) {
+        val request = ClipboardRequest(device.id)
         runDeviceTask(device, "syncClipboard", fromPullRefresh) { opId ->
-            HomeFeedbackMapper.fromSyncResult(
+            HomeFeedbackMapper.fromReceipt(
                 opId = opId,
                 resources = resources,
-                device = device,
-                result = onSyncClipboardWithDevice(device.id),
+                swapPeer = device.name,
+                result = onSyncClipboardWithDevice(request),
             )
         }
     }
@@ -413,11 +415,12 @@ internal fun HomeScreen(
                                         activeTransfer = activeTransfers[device.id],
                                         onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
                                         onCopy = {
+                                            val request = ClipboardRequest(device.id)
                                             runDeviceTask(device, "copy") { opId ->
                                                 HomeFeedbackMapper.fromCopyResult(
                                                     opId = opId,
                                                     resources = resources,
-                                                    result = onCopyFromDevice(device.id),
+                                                    result = onCopyFromDevice(request),
                                                 )
                                             }
                                         },

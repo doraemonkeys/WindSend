@@ -1,6 +1,5 @@
 package com.doraemon.windsend.runtime
 
-import androidx.core.net.toUri
 import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
@@ -11,8 +10,6 @@ import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.ContentUriUploadResolver
-import com.doraemon.windsend.io.DownloadStorageStore
-import com.doraemon.windsend.io.SavedMediaHandle
 import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.SetRelayServerRequest
@@ -32,29 +29,9 @@ import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
-
-sealed interface CopyActionResult {
-    data class TextCopied(
-        val text: String,
-        val copiedToClipboard: Boolean = true,
-    ) : CopyActionResult
-
-    data class ImageSaved(
-        val saved: SavedMediaHandle,
-        val copiedToClipboard: Boolean,
-    ) : CopyActionResult
-
-    data class DownloadStarted(
-        val fileCount: Int,
-        val directoryCount: Int,
-        val totalBytes: Long,
-    ) : CopyActionResult
-}
 
 sealed interface PushActionResult {
     data object EmptyClipboard : PushActionResult
@@ -65,26 +42,6 @@ sealed interface PushActionResult {
         val isImage: Boolean,
         val itemCount: Int,
     ) : PushActionResult
-}
-
-enum class SyncSentKind {
-    EMPTY,
-    TEXT,
-    IMAGE,
-}
-
-sealed interface SyncActionResult {
-    data class TextReceived(
-        val sentKind: SyncSentKind,
-        val receivedText: String,
-        val copiedToClipboard: Boolean = true,
-    ) : SyncActionResult
-
-    data class ImageReceived(
-        val sentKind: SyncSentKind,
-        val saved: SavedMediaHandle,
-        val copiedToClipboard: Boolean,
-    ) : SyncActionResult
 }
 
 /**
@@ -101,7 +58,7 @@ class DeviceOperations(
     private val discoveryService: LanDiscoveryService,
     private val actionExecutor: DeviceActionExecutor,
     uploadResolver: Lazy<ContentUriUploadResolver>,
-    downloadStorageStore: Lazy<DownloadStorageStore>,
+    private val clipboardReceiver: ClipboardReceiver,
     transferCoordinator: Lazy<TransferCoordinator>,
     historyRecorder: Lazy<TransferHistoryRecorder>,
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
@@ -111,7 +68,6 @@ class DeviceOperations(
 ) {
     // A text request should reach the peer before paying for file engines or history storage.
     private val uploadResolver by uploadResolver
-    private val downloadStorageStore by downloadStorageStore
     private val transferCoordinator by transferCoordinator
     private val historyRecorder by historyRecorder
 
@@ -304,8 +260,8 @@ class DeviceOperations(
         }
     }
 
-    suspend fun copyFromDevice(deviceId: String): CopyActionResult {
-        val requestedAtMillis = System.currentTimeMillis()
+    suspend fun copyFromDevice(request: ClipboardRequest): CopyActionResult {
+        val (deviceId, requestedAtMillis) = request
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         val opId = currentDiagnosticOpId()
@@ -322,50 +278,8 @@ class DeviceOperations(
         }
 
         return when (payload) {
-            is CopyPayload.Text -> {
-                // Record to Transfer History even if Android's ~1 MiB Binder limit rejects setPrimaryClip,
-                // because HistoryTextSpillStore persists multi-megabyte text safely on disk.
-                if (payload.text.isNotEmpty()) {
-                    historyRecorder.recordTextAsync(
-                        direction = HistoryDirection.INCOMING,
-                        peerDeviceId = deviceId,
-                        peerDeviceName = peerDeviceName,
-                        text = payload.text,
-                        diagnosticOpId = opId,
-                    )
-                }
-                val copied = withContext(Dispatchers.Main.immediate) {
-                    clipboardBridge.writeText("WindSend", payload.text, opId)
-                }
-                CopyActionResult.TextCopied(text = payload.text, copiedToClipboard = copied)
-            }
-
-            is CopyPayload.Image -> {
-                val saved = downloadStorageStore.saveClipboardImage(
-                    rawFileName = payload.fileName,
-                    pngBytes = payload.pngBytes,
-                )
-                val copiedToClipboard = runCatching {
-                    clipboardBridge.writeImageBytes(
-                        fileName = saved.displayName,
-                        bytes = payload.pngBytes,
-                        mimeType = saved.mimeType,
-                    ) != null
-                }.getOrDefault(false)
-                historyRecorder.recordClipboardImageAsync(
-                    direction = HistoryDirection.INCOMING,
-                    peerDeviceId = deviceId,
-                    peerDeviceName = peerDeviceName,
-                    fileName = saved.displayName,
-                    sizeBytes = saved.sizeBytes,
-                    mimeType = saved.mimeType,
-                    locationUri = saved.uri.toString(),
-                    uriAccess = HistoryUriAccess.PERSISTENT,
-                    diagnosticOpId = opId,
-                )
-                CopyActionResult.ImageSaved(saved = saved, copiedToClipboard = copiedToClipboard)
-            }
-
+            is CopyPayload.Text -> clipboardReceiver.text(request, peerDeviceName, payload.text)
+            is CopyPayload.Image -> clipboardReceiver.image(request, peerDeviceName, payload.fileName, payload.pngBytes)
             is CopyPayload.Files -> {
                 val plan = payload.plan
                 transferCoordinator.startDownload(
@@ -375,11 +289,7 @@ class DeviceOperations(
                     emitGlobalCompletionEvent = true,
                     operation = opId?.let { DiagnosticOperationContext(it) },
                 )
-                CopyActionResult.DownloadStarted(
-                    fileCount = plan.totalFiles,
-                    directoryCount = plan.directories.size,
-                    totalBytes = plan.totalBytes,
-                )
+                CopyActionResult.DownloadStarted
             }
         }
     }
@@ -464,10 +374,11 @@ class DeviceOperations(
      * Bidirectional clipboard swap (`RouteAction.SYNC_TEXT`) supporting both text and images in
      * either direction.
      */
-    suspend fun syncClipboardWithDevice(deviceId: String): SyncActionResult {
+    suspend fun syncClipboardWithDevice(request: ClipboardRequest): ClipboardReceipt {
+        val deviceId = request.deviceId
         val localContent = clipboardBridge.readContent()
         var sentImageMeta: SentImageHistoryMeta? = null
-        val (sentKind, syncInput, sentText) = when (localContent) {
+        val syncInput = when (localContent) {
             is LocalClipboardContent.Image -> {
                 val encoded = clipboardBridge.readImagePayload(localContent.uri, localContent.mimeType)
                 sentImageMeta = SentImageHistoryMeta(
@@ -476,16 +387,10 @@ class DeviceOperations(
                     sizeBytes = encoded.bytes.size.toLong(),
                     locationUri = localContent.uri.toString(),
                 )
-                Triple(SyncSentKind.IMAGE, SyncClipboardInput.Image(encoded.bytes), null)
+                SyncClipboardInput.Image(encoded.bytes)
             }
-
-            is LocalClipboardContent.Text -> {
-                Triple(SyncSentKind.TEXT, SyncClipboardInput.Text(localContent.text), localContent.text)
-            }
-
-            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> {
-                Triple(SyncSentKind.EMPTY, SyncClipboardInput.Text(""), "")
-            }
+            is LocalClipboardContent.Text -> SyncClipboardInput.Text(localContent.text)
+            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> SyncClipboardInput.Text("")
         }
 
         awaitEnvironmentForDevice(deviceId)
@@ -507,7 +412,8 @@ class DeviceOperations(
             )
         }
 
-        if (sentKind == SyncSentKind.TEXT && !sentText.isNullOrEmpty()) {
+        val sentText = (syncInput as? SyncClipboardInput.Text)?.text
+        if (!sentText.isNullOrEmpty()) {
             historyRecorder.recordTextAsync(
                 direction = HistoryDirection.OUTGOING,
                 peerDeviceId = deviceId,
@@ -515,7 +421,7 @@ class DeviceOperations(
                 text = sentText,
                 diagnosticOpId = opId,
             )
-        } else if (sentKind == SyncSentKind.IMAGE && sentImageMeta != null) {
+        } else if (sentImageMeta != null) {
             historyRecorder.recordClipboardImageAsync(
                 direction = HistoryDirection.OUTGOING,
                 peerDeviceId = deviceId,
@@ -530,60 +436,9 @@ class DeviceOperations(
         }
 
         return when (swapped) {
-            is SyncClipboardPayload.Text -> {
-                var copiedToClipboard = true
-                if (swapped.text.isNotEmpty() && swapped.text != sentText) {
-                    historyRecorder.recordTextAsync(
-                        direction = HistoryDirection.INCOMING,
-                        peerDeviceId = deviceId,
-                        peerDeviceName = peerDeviceName,
-                        text = swapped.text,
-                        diagnosticOpId = opId,
-                    )
-                    copiedToClipboard = withContext(Dispatchers.Main.immediate) {
-                        clipboardBridge.writeText("WindSend", swapped.text, opId)
-                    }
-                }
-                SyncActionResult.TextReceived(
-                    sentKind = sentKind,
-                    receivedText = swapped.text,
-                    copiedToClipboard = copiedToClipboard,
-                )
-            }
-
-            is SyncClipboardPayload.Image -> {
-                if (swapped.pngBytes.isEmpty()) {
-                    SyncActionResult.TextReceived(sentKind = sentKind, receivedText = "")
-                } else {
-                    val saved = downloadStorageStore.saveClipboardImage(
-                        rawFileName = swapped.fileName,
-                        pngBytes = swapped.pngBytes,
-                    )
-                    val copiedToClipboard = runCatching {
-                        clipboardBridge.writeImageBytes(
-                            fileName = saved.displayName,
-                            bytes = swapped.pngBytes,
-                            mimeType = saved.mimeType,
-                        ) != null
-                    }.getOrDefault(false)
-                    historyRecorder.recordClipboardImageAsync(
-                        direction = HistoryDirection.INCOMING,
-                        peerDeviceId = deviceId,
-                        peerDeviceName = peerDeviceName,
-                        fileName = saved.displayName,
-                        sizeBytes = saved.sizeBytes,
-                        mimeType = saved.mimeType,
-                        locationUri = saved.uri.toString(),
-                        uriAccess = HistoryUriAccess.PERSISTENT,
-                        diagnosticOpId = opId,
-                    )
-                    SyncActionResult.ImageReceived(
-                        sentKind = sentKind,
-                        saved = saved,
-                        copiedToClipboard = copiedToClipboard,
-                    )
-                }
-            }
+            is SyncClipboardPayload.Text -> clipboardReceiver.text(request, peerDeviceName, swapped.text, sentText)
+            is SyncClipboardPayload.Image ->
+                clipboardReceiver.image(request, peerDeviceName, swapped.fileName, swapped.pngBytes)
         }
     }
 

@@ -1,7 +1,6 @@
 package com.doraemon.windsend.platform
 
 import com.doraemon.windsend.platform.PrimaryClipMetadata.Unavailable
-import com.doraemon.windsend.transfer.DownloadClipboardResult
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -18,9 +17,9 @@ class PrimaryClipMetadataTest {
                 hasPrimaryClip = ::unexpectedProbe,
             )
             val expected = if (timestamp > REQUESTED_AT) {
-                DownloadClipboardResult.NEWER_CLIP
-            } else DownloadClipboardResult.TEXT
-            assertEquals(expected, metadata.publishIfCurrent(REQUESTED_AT) { DownloadClipboardResult.TEXT })
+                ClipboardWriteResult.NEWER_CLIP
+            } else ClipboardWriteResult.WRITTEN
+            assertEquals(expected, metadata.publishIfCurrent(REQUESTED_AT) { true })
         }
     }
 
@@ -28,8 +27,8 @@ class PrimaryClipMetadataTest {
     fun firstCopyWorksWhenFocusedAndEmpty() {
         val metadata = observe()
         assertEquals(PrimaryClipMetadata.Empty, metadata)
-        val result = metadata.publishIfCurrent(REQUESTED_AT) { DownloadClipboardResult.FILE }
-        assertEquals(DownloadClipboardResult.FILE, result)
+        val result = metadata.publishIfCurrent(REQUESTED_AT) { true }
+        assertEquals(ClipboardWriteResult.WRITTEN, result)
     }
 
     @Test
@@ -63,7 +62,7 @@ class PrimaryClipMetadataTest {
     private fun assertSkipped(reason: Unavailable, metadata: PrimaryClipMetadata) {
         assertEquals(reason, metadata)
         val result = metadata.publishIfCurrent(REQUESTED_AT) { error("unexpected clipboard write") }
-        assertEquals(DownloadClipboardResult.UNVERIFIED_CLIP, result)
+        assertEquals(ClipboardWriteResult.UNVERIFIED_CLIP, result)
     }
 
     private fun unexpectedProbe(): Boolean = throw AssertionError("unexpected clipboard probe")

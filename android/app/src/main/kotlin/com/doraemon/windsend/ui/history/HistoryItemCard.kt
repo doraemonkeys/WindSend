@@ -236,7 +236,7 @@ private fun TextCardBody(
             ),
         ) {
             Text(
-                text = entry.textPreview.orEmpty().ifBlank { stringResource(R.string.device_copy_empty_text) },
+                text = entry.textPreview.orEmpty().ifBlank { stringResource(R.string.history_empty_text) },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                 maxLines = 3,

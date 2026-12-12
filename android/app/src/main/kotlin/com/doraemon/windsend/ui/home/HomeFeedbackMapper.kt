@@ -3,12 +3,14 @@ package com.doraemon.windsend.ui.home
 import android.content.res.Resources
 import androidx.core.net.toUri
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.CopyActionResult
 import com.doraemon.windsend.runtime.PushActionResult
-import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
@@ -118,55 +120,12 @@ internal object HomeFeedbackMapper {
         }
     }
 
-    fun fromCopyResult(resources: Resources, result: CopyActionResult, opId: String): ActionFeedback? {
-        return when (result) {
-            is CopyActionResult.TextCopied -> when {
-                result.text.isEmpty() -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(R.string.device_copy_empty_text),
-                )
-
-                !result.copiedToClipboard -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(R.string.device_copy_text_clipboard_failed),
-                    diagnosticOpId = opId,
-                    isError = true,
-                )
-
-                else -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(
-                        R.string.device_copy_text_success,
-                        previewText(result.text),
-                    ),
-                    shareTarget = FeedbackShareTarget.Text(result.text),
-                )
-            }
-
-            is CopyActionResult.ImageSaved -> {
-                val msgRes = if (result.copiedToClipboard) {
-                    R.string.device_copy_image_saved
-                } else {
-                    R.string.device_copy_image_saved_only
-                }
-                ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(msgRes, result.saved.displayName),
-                    openTarget = FeedbackOpenTarget.SingleFile(
-                        uri = result.saved.uri,
-                        mimeType = result.saved.mimeType,
-                    ),
-                    shareTarget = FeedbackShareTarget.Files(
-                        uris = listOf(result.saved.uri),
-                        mimeType = result.saved.mimeType,
-                    ),
-                )
-            }
-
-            // Inline DeviceCard progress strip immediately surfaces the active download.
-            is CopyActionResult.DownloadStarted -> null
+    fun fromCopyResult(resources: Resources, result: CopyActionResult, opId: String): ActionFeedback? =
+        when (result) {
+            // The card's progress strip already surfaces an active download.
+            CopyActionResult.DownloadStarted -> null
+            is ClipboardReceipt -> fromReceipt(resources, result, opId)
         }
-    }
 
     fun fromPushResult(
         resources: Resources,
@@ -190,61 +149,72 @@ internal object HomeFeedbackMapper {
         }
     }
 
-    fun fromSyncResult(
+    fun fromReceipt(
         resources: Resources,
-        device: DeviceProfile,
-        result: SyncActionResult,
+        result: ClipboardReceipt,
         opId: String,
+        swapPeer: String? = null,
     ): ActionFeedback {
         return when (result) {
-            is SyncActionResult.TextReceived -> when {
-                result.receivedText.isEmpty() -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(R.string.device_sync_success_empty, device.name),
-                )
+            ClipboardReceipt.Empty -> ActionFeedback(
+                id = 0L,
+                message = if (swapPeer == null) resources.getString(R.string.device_copy_empty)
+                else resources.getString(R.string.device_sync_success_empty, swapPeer),
+            )
+            is ClipboardReceipt.Echo -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_sync_same_text, previewText(result.text)),
+                shareTarget = FeedbackShareTarget.Text(result.text),
+            )
+            is ClipboardReceipt.Received -> receivedFeedback(resources, result, opId, swapPeer)
+        }
+    }
 
-                !result.copiedToClipboard -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(R.string.device_sync_text_clipboard_failed, device.name),
-                    diagnosticOpId = opId,
-                    isError = true,
-                )
-
-                else -> ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(
-                        R.string.device_sync_success_with_text,
-                        device.name,
-                        previewText(result.receivedText),
-                    ),
-                    shareTarget = FeedbackShareTarget.Text(result.receivedText),
-                )
-            }
-
-            is SyncActionResult.ImageReceived -> {
-                val msgRes = if (result.copiedToClipboard) {
-                    R.string.device_sync_image_saved_copied
+    private fun receivedFeedback(
+        resources: Resources,
+        result: ClipboardReceipt.Received,
+        opId: String,
+        swapPeer: String?,
+    ): ActionFeedback {
+        val clip = result.clip
+        val failed = result.write == ClipboardWriteResult.FAILED
+        val message = when (clip) {
+            is RemoteClip.Text -> when (result.write) {
+                ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
+                    resources.getString(R.string.device_copy_text_success, previewText(clip.value))
                 } else {
-                    R.string.device_sync_image_saved
+                    resources.getString(R.string.device_sync_success_with_text, swapPeer, previewText(clip.value))
                 }
-                ActionFeedback(
-                    id = 0L,
-                    message = resources.getString(
-                        msgRes,
-                        device.name,
-                        result.saved.displayName,
-                    ),
-                    openTarget = FeedbackOpenTarget.SingleFile(
-                        uri = result.saved.uri,
-                        mimeType = result.saved.mimeType,
-                    ),
-                    shareTarget = FeedbackShareTarget.Files(
-                        uris = listOf(result.saved.uri),
-                        mimeType = result.saved.mimeType,
-                    ),
-                )
+                ClipboardWriteResult.NEWER_CLIP -> resources.getString(R.string.received_text_newer_clip)
+                ClipboardWriteResult.UNVERIFIED_CLIP -> resources.getString(R.string.received_text_unverified_clip)
+                ClipboardWriteResult.FAILED -> resources.getString(R.string.device_copy_text_clipboard_failed)
+            }
+            is RemoteClip.File -> when (result.write) {
+                ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
+                    resources.getString(R.string.device_copy_image_saved, clip.displayName)
+                } else {
+                    resources.getString(R.string.device_sync_image_saved_copied, swapPeer, clip.displayName)
+                }
+                ClipboardWriteResult.NEWER_CLIP -> resources.getString(R.string.received_image_newer_clip)
+                ClipboardWriteResult.UNVERIFIED_CLIP -> resources.getString(R.string.received_image_unverified_clip)
+                ClipboardWriteResult.FAILED -> resources.getString(R.string.received_image_clipboard_failed)
             }
         }
+        val image = (clip as? RemoteClip.File)?.let { FeedbackOpenTarget.SingleFile(it.uri.toUri(), it.mimeType) }
+        return ActionFeedback(
+            id = 0L,
+            message = message,
+            isError = failed,
+            diagnosticOpId = opId.takeIf { failed },
+            openTarget = image,
+            shareTarget = when {
+                image != null -> FeedbackShareTarget.Files(listOf(image.uri), image.mimeType)
+                // A rejected text parcel can exceed the share Intent limit as well.
+                clip is RemoteClip.Text && !failed -> FeedbackShareTarget.Text(clip.value)
+                else -> null
+            },
+            copyTarget = result.recoveryTarget(opId),
+        )
     }
 
     fun fromError(

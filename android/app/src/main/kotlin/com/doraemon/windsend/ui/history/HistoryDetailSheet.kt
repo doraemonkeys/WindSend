@@ -443,7 +443,7 @@ private fun DetailTextBody(
     ) {
         SelectionContainer {
             Text(
-                text = text.ifEmpty { stringResource(R.string.device_copy_empty_text) },
+                text = text.ifEmpty { stringResource(R.string.history_empty_text) },
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
             )

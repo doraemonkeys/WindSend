@@ -30,6 +30,7 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
 import com.doraemon.windsend.platform.ProcessForegroundTracker
+import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
@@ -354,7 +355,10 @@ class AppGraph(
             discoveryService = discoveryService,
             actionExecutor = actionExecutor,
             uploadResolver = uploadResolverDelegate,
-            downloadStorageStore = downloadStorageDelegate,
+            clipboardReceiver = ClipboardReceiver(clipboardBridge, transferHistoryDelegate, diagnostics) { name, bytes ->
+                val saved = downloadStorageStore.saveClipboardImage(name, bytes)
+                RemoteClip.File(saved.uri.toString(), saved.mimeType, saved.displayName, saved.sizeBytes)
+            },
             transferCoordinator = transferCoordinatorDelegate,
             shareShortcuts = shareShortcuts,
             historyRecorder = transferHistoryDelegate,
