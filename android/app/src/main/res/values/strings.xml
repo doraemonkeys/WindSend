@@ -129,6 +129,10 @@
     <string name="share_files_sent_title">Files sent to %1$s</string>
     <string name="share_companion_text_status">Accompanying text · %1$s</string>
     <string name="share_companion_text_toast">Files sent to %1$s. Accompanying text · %2$s</string>
+    <string name="share_files_already_sent">Files sent</string>
+    <string name="share_companion_target_unavailable">The original device is unavailable. Accompanying text cannot be resent.</string>
+    <string name="share_files_unconfirmed">Some files may have arrived. Check the other device before resending.</string>
+    <string name="share_resend_files">Resend files</string>
     <string name="share_resend_text">Resend text</string>
     <string name="share_retry_text">Retry text</string>
     <string name="share_continue_background">Background</string>

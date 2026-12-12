@@ -282,7 +282,7 @@ internal fun SendingSection(
 internal fun ShareFailureSection(
     title: String,
     errorMessage: String,
-    retryLabel: String,
+    retryLabel: String?,
     canSwitchDevice: Boolean,
     onRetry: () -> Unit,
     onSwitchDevice: () -> Unit,
@@ -346,14 +346,16 @@ internal fun ShareFailureSection(
                     Text(stringResource(R.string.share_switch_device))
                 }
             }
-            Button(onClick = onRetry) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(retryLabel)
+            if (retryLabel != null) {
+                Button(onClick = onRetry) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(retryLabel)
+                }
             }
         }
     }

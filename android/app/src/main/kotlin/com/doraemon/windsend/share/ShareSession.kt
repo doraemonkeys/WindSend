@@ -32,32 +32,54 @@ internal interface ShareTransport {
 }
 
 /**
- * One incoming intent, confined to the Activity's main scope. Closing is synchronous because the
+ * One incoming intent, confined to its retained owner's main scope. Closing is synchronous because the
  * sheet remains composed (and can still dispatch clicks) throughout its exit animation.
  */
 internal class ShareSession(
     private val scope: CoroutineScope,
     private val devices: StateFlow<DeviceStoreState>,
-    private val target: ShareTarget,
-    private val payload: SharedPayload,
+    private val start: ShareStart,
+    val payload: SharedPayload,
     private val transport: ShareTransport,
     private val diagnostics: DiagnosticRecorder,
-    private val shareOpId: String,
-    private val onFinished: (sentTo: DeviceProfile?) -> Unit,
     private val retryDeviceLoad: suspend () -> Unit,
     private val intentNanos: Long = System.nanoTime(),
 ) {
     private val mutableState = MutableStateFlow<ShareSessionState>(ShareSheetState.LoadingDevices)
     val state = mutableState.asStateFlow()
-    private var attemptCount = 0
-    private var attemptId = shareOpId
+    val shareOpId = start.shareOpId
+    private val restored = start as? ShareCheckpoint
+    private var attemptCount = restored?.attemptCount ?: 0
+    private var attemptId = restored?.attemptId ?: shareOpId
     private var selectedNanos: Long? = null
     private var sendJob: Job? = null
     private var loadingJob: Job?
 
     init {
+        if (restored != null) {
+            val recovery = restored.recovery
+            diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.SHARE,
+                event = "share.session.restored",
+                opId = attemptId,
+                deviceId = (recovery as? ShareRecovery.Review)?.deviceId,
+                fields = mapOf(
+                    "initialShareOpId" to shareOpId,
+                    "attempts" to attemptCount.toString(),
+                    "recovery" to when (recovery) {
+                        ShareRecovery.Closed -> "closed"
+                        is ShareRecovery.Pick -> "picker"
+                        is ShareRecovery.Review -> recovery.part.name
+                    },
+                ),
+            )
+        }
         // Resolve synchronously before the first composition on a warm process.
-        loadingJob = when (val current = devices.value) {
+        loadingJob = if (restored?.recovery == ShareRecovery.Closed) {
+            mutableState.value = ShareSessionState.Completed(null)
+            null
+        } else when (val current = devices.value) {
             is DeviceStoreState.Settled -> {
                 resolve(current)
                 null
@@ -65,6 +87,8 @@ internal class ShareSession(
             DeviceStoreState.Loading -> scope.launch { resolve(devices.awaitSettled()) }
         }
     }
+
+    fun checkpoint() = ShareCheckpoint(shareOpId, attemptId, attemptCount, state.value.recovery(start))
 
     private fun resolve(snapshot: DeviceStoreState.Settled) {
         if (state.value != ShareSheetState.LoadingDevices) return
@@ -80,6 +104,13 @@ internal class ShareSession(
             return
         }
         val available = snapshot.devices
+        val target = when (start) {
+            is ShareStart.Fresh -> start.target
+            is ShareCheckpoint -> {
+                mutableState.value = start.recovery.resolve(available, attemptId)
+                return
+            }
+        }
         val route = target.resolve(available)
         val missing = target != ShareTarget.Standard && route !is ShareSheetState.Sending
         diagnostics.record(
@@ -131,8 +162,14 @@ internal class ShareSession(
                 }
             }
             is ShareSheetState.Failed -> sendToCurrentDevice(failed.device.id)
-            is ShareSheetState.CompanionTextFailed ->
-                send(ShareSheetState.Sending(failed.device, ShareSendPhase.CompanionText))
+            is ShareSheetState.CompanionTextFailed -> {
+                val recipient = currentDevices().find { it.id == failed.device.id }
+                if (recipient == null) {
+                    mutableState.value = ShareSheetState.CompanionTargetUnavailable(failed.device.id, attemptId)
+                } else {
+                    send(ShareSheetState.Sending(recipient, ShareSendPhase.CompanionText))
+                }
+            }
             else -> return
         }
     }
@@ -172,6 +209,7 @@ internal class ShareSession(
             deviceId = when (sheet) {
                 is ShareSheetState.Failed -> sheet.device.id
                 is ShareSheetState.CompanionTextFailed -> sheet.device.id
+                is ShareSheetState.CompanionTargetUnavailable -> sheet.deviceId
                 else -> sending?.device?.id
             },
             fields = mapOf(
@@ -235,8 +273,7 @@ internal class ShareSession(
                     }
                 }
             } catch (cancelled: CancellationException) {
-                // The lifecycle can cancel this waiter before onDestroy. Uploads live in the app
-                // scope, so the current foreground owner must still cancel the handle.
+                // The app owns the upload job, so cancelling the session scope alone won't stop it.
                 if (scope.isActive) finish(null) else close(ShareCloseReason.DESTROYED)
                 throw cancelled
             } catch (err: Exception) {
@@ -296,10 +333,10 @@ internal class ShareSession(
             deviceId = device.id,
             errorKind = UserErrorMessageMapper.classifyErrorKind(error),
         )
-        mutableState.value = ShareSheetState.CompanionTextFailed(device, error, opId)
+        mutableState.value = ShareSheetState.CompanionTextFailed(device, ShareFailure.Error(error), opId)
     }
 
-    private fun fail(device: DeviceProfile, failure: ShareFailure, opId: String) {
+    private fun fail(device: DeviceProfile, failure: ShareFailure.Live, opId: String) {
         diagnostics.record(
             level = DiagnosticLevel.ERROR,
             stage = DiagnosticStage.SHARE,
@@ -325,7 +362,7 @@ internal class ShareSession(
 
     private fun finish(sentTo: DeviceProfile?) {
         val sending = state.value as? ShareSheetState.Sending ?: return
-        mutableState.value = ShareSessionState.Closed(sending)
+        mutableState.value = ShareSessionState.Completed(sentTo)
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.SHARE,
@@ -333,7 +370,6 @@ internal class ShareSession(
             opId = attemptId,
             deviceId = sending.device.id,
         )
-        onFinished(sentTo)
     }
 
     private fun nextAttemptId(device: DeviceProfile, textRetry: Boolean): String {

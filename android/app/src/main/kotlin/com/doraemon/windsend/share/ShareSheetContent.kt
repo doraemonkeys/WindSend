@@ -1,5 +1,6 @@
 package com.doraemon.windsend.share
 
+import android.content.res.Resources
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -42,7 +43,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.protocol.ProtocolException.UnconfirmedClipboardWrite
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
@@ -222,28 +222,21 @@ fun ShareSheetContent(
                         )
 
                         is ShareSheetState.Failed -> {
-                            val resources = LocalResources.current
-                            val unconfirmed = (state.failure as? ShareFailure.Error)?.throwable is UnconfirmedClipboardWrite
-                            val localizedMessage = when (val failure = state.failure) {
-                                is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(
-                                    resources = resources,
-                                    outcome = failure.outcome,
-                                )
-
-                                is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(
-                                    resources = resources,
-                                    err = failure.throwable,
-                                )
-                            }
+                            val files = payload is SharedPayload.Files
+                            val unconfirmed = state.failure.summary() == ShareFailure.Summary.Unconfirmed
                             val opId = state.diagnosticOpId
                             ShareFailureSection(
                                 title = stringResource(
                                     if (unconfirmed) R.string.share_unconfirmed_title else R.string.share_failed_title,
                                     state.device.name,
                                 ),
-                                errorMessage = localizedMessage,
+                                errorMessage = state.failure.message(LocalResources.current, files),
                                 retryLabel = stringResource(
-                                    if (unconfirmed) R.string.share_resend_text else R.string.share_retry,
+                                    when {
+                                        !unconfirmed -> R.string.share_retry
+                                        files -> R.string.share_resend_files
+                                        else -> R.string.share_resend_text
+                                    },
                                 ),
                                 canSwitchDevice = state.canSwitchDevice,
                                 onRetry = onRetry,
@@ -257,18 +250,25 @@ fun ShareSheetContent(
                             )
                         }
 
+                        is ShareSheetState.CompanionTargetUnavailable -> ShareFailureSection(
+                            title = stringResource(R.string.share_files_already_sent),
+                            errorMessage = stringResource(R.string.share_companion_target_unavailable),
+                            retryLabel = null,
+                            canSwitchDevice = false,
+                            onRetry = {},
+                            onSwitchDevice = {},
+                            onOpenDiagnostics = onOpenDiagnostics?.let { open -> { open(state.diagnosticOpId) } },
+                            onDismiss = onDismiss,
+                        )
+
                         is ShareSheetState.CompanionTextFailed -> {
-                            val resources = LocalResources.current
-                            val localizedError = UserErrorMessageMapper.formatThrowable(
-                                resources = resources,
-                                err = state.error,
-                            )
+                            val localizedError = state.failure.message(LocalResources.current, files = false)
                             val opId = state.diagnosticOpId
                             ShareFailureSection(
                                 title = stringResource(R.string.share_files_sent_title, state.device.name),
                                 errorMessage = stringResource(R.string.share_companion_text_status, localizedError),
                                 retryLabel = stringResource(
-                                    if (state.error is UnconfirmedClipboardWrite) {
+                                    if (state.failure.summary() == ShareFailure.Summary.Unconfirmed) {
                                         R.string.share_resend_text
                                     } else {
                                         R.string.share_retry_text
@@ -290,6 +290,15 @@ fun ShareSheetContent(
             }
         }
     }
+}
+
+private fun ShareFailure.message(resources: Resources, files: Boolean): String = when (this) {
+    is ShareFailure.Transfer -> UserErrorMessageMapper.formatTransferFailure(resources, outcome)
+    is ShareFailure.Error -> UserErrorMessageMapper.formatThrowable(resources, throwable)
+    is ShareFailure.Summary.Known -> UserErrorMessageMapper.formatErrorKind(resources, kind)
+    ShareFailure.Summary.Unconfirmed -> resources.getString(
+        if (files) R.string.share_files_unconfirmed else R.string.err_text_delivery_unconfirmed,
+    )
 }
 
 private const val SHARE_SHEET_ENTER_MS: Int = 180

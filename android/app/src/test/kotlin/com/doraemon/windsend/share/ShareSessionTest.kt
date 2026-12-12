@@ -1,10 +1,15 @@
 package com.doraemon.windsend.share
 
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.UploadResult
@@ -22,6 +27,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -34,13 +40,15 @@ class ShareSessionTest {
     private val devices = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Ready(listOf(a, b)))
     private val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
     private val transport = FakeTransport()
-    private val finished = mutableListOf<DeviceProfile?>()
 
     private fun CoroutineScope.session(
         target: ShareTarget = ShareTarget.Standard,
         payload: SharedPayload = text,
+        start: ShareStart = ShareStart.Fresh("share-id", target),
         retryDeviceLoad: suspend () -> Unit = {},
-    ) = ShareSession(this, devices, target, payload, transport, diagnostics, "share-id", finished::add, retryDeviceLoad)
+    ) = ShareSession(this, devices, start, payload, transport, diagnostics, retryDeviceLoad)
+
+    private fun ShareSession.saved() = ShareCheckpoint.restore(checkpoint().encode()) { error("Invalid checkpoint") }
 
     @Test
     fun failedReadEndsLoadingAndRetryPreservesTheExplicitTarget() = runBlocking {
@@ -66,7 +74,8 @@ class ShareSessionTest {
         val shortcut = session(ShareTarget.fromShortcut(ShareShortcutPlanner.shortcutIdForDevice(b.id)))
         assertEquals(ShareSheetState.Sending(b), shortcut.state.value)
         yield()
-        assertEquals(listOf(a, b), finished)
+        assertEquals(ShareSessionState.Completed(a), ordinary.state.value)
+        assertEquals(ShareSessionState.Completed(b), shortcut.state.value)
         assertEquals(listOf(a.id, b.id), transport.used)
         assertEquals(listOf(a.id to text.text, b.id to text.text), transport.sent)
     }
@@ -85,7 +94,7 @@ class ShareSessionTest {
         share.select(east)
         yield()
         assertEquals(listOf(west.id to text.text), transport.sent)
-        assertEquals(listOf(west), finished)
+        assertEquals(ShareSessionState.Completed(west), share.state.value)
     }
 
     @Test
@@ -119,7 +128,7 @@ class ShareSessionTest {
         share.select(b)
         yield()
         assertEquals(listOf(b.id to text.text), transport.sent)
-        assertEquals(listOf(b), finished)
+        assertEquals(ShareSessionState.Completed(b), share.state.value)
         val selection = diagnostics.recentEvents(query = "share.target.selected").single()
         assertEquals("share-id", selection.opId)
         assertEquals(b.id, selection.deviceId)
@@ -146,9 +155,9 @@ class ShareSessionTest {
         assertEquals(ShareSheetState.LoadingDevices, share.state.value)
         yield()
         devices.value = DeviceStoreState.Ready(listOf(b))
-        share.state.first { it is ShareSessionState.Closed }
+        share.state.first { it is ShareSessionState.Completed }
         assertEquals(listOf(b.id to text.text), transport.sent)
-        assertEquals(listOf(b), finished)
+        assertEquals(ShareSessionState.Completed(b), share.state.value)
     }
 
     @Test
@@ -169,7 +178,6 @@ class ShareSessionTest {
         }
         assertTrue(transport.used.isEmpty())
         assertTrue(transport.uploaded.isEmpty())
-        assertTrue(finished.isEmpty())
     }
 
     @Test
@@ -183,7 +191,7 @@ class ShareSessionTest {
         yield()
         assertTrue(transport.sent.isEmpty())
         assertTrue(transport.uploaded.isEmpty())
-        assertTrue(finished.isEmpty())
+        assertTrue(shares.all { it.state.value is ShareSessionState.Closed })
     }
 
     @Test
@@ -220,11 +228,11 @@ class ShareSessionTest {
         assertFalse(share.handoff { _, _, _ -> true })
         assertEquals(1, transport.cancelCount)
         assertEquals(1, diagnostics.recentEvents(query = "share.cancelled").size)
-        assertTrue(finished.isEmpty())
+        assertTrue(share.state.value is ShareSessionState.Closed)
     }
 
     @Test
-    fun losingTheActivityScopeCancelsAnUploadStillOwnedByTheSheet() = runBlocking {
+    fun clearingTheSessionScopeCancelsAnUploadStillOwnedByTheSheet() = runBlocking {
         val lifecycle = Job(coroutineContext[Job])
         val share = CoroutineScope(coroutineContext + lifecycle).session(ShareTarget.Direct(b.id), files)
         yield()
@@ -233,7 +241,7 @@ class ShareSessionTest {
         lifecycle.join()
         assertEquals(1, transport.cancelCount)
         assertFalse(share.close(ShareCloseReason.DISMISS))
-        assertTrue(finished.isEmpty())
+        assertTrue(share.state.value is ShareSessionState.Closed)
     }
 
     @Test
@@ -255,7 +263,7 @@ class ShareSessionTest {
         assertEquals(1, diagnostics.recentEvents(query = "share.background_handoff.accepted").size)
         assertTrue(diagnostics.recentEvents(query = "share.cancelled").isEmpty())
         assertTrue(transport.sent.isEmpty())
-        assertTrue(finished.isEmpty())
+        assertTrue(share.state.value is ShareSessionState.Closed)
     }
 
     @Test
@@ -278,7 +286,7 @@ class ShareSessionTest {
         assertEquals(listOf(b.id to "caption", b.id to "caption"), transport.sent)
         assertEquals("share-id", transport.opIds.first())
         assertNotEquals(transport.opIds.first(), transport.opIds.last())
-        assertEquals(listOf(b), finished)
+        assertEquals(ShareSessionState.Completed(b), share.state.value)
     }
 
     @Test
@@ -303,6 +311,161 @@ class ShareSessionTest {
         assertEquals("DIAGNOSTICS", close.fields["reason"])
     }
 
+    @Test
+    fun newWindowKeepsTheForegroundUploadUntilTheLastOwnerIsCleared() = runBlocking {
+        val store = ViewModelStore()
+        fun attachWindow(): ShareSession {
+            val factory = viewModelFactory {
+                initializer { ShareViewModel { session(ShareTarget.Direct(b.id), files) } }
+            }
+            return checkNotNull(ViewModelProvider.create(store, factory)[ShareViewModel::class].session)
+        }
+        val original = attachWindow()
+        yield()
+        val upload = original.state.value as ShareSheetState.Sending
+        assertTrue(upload.phase is ShareSendPhase.Uploading)
+        assertSame(original, attachWindow())
+        assertSame(upload, attachWindow().state.value)
+        yield()
+        assertEquals(listOf(b.id), transport.uploaded)
+        assertEquals(0, transport.cancelCount)
+        store.clear()
+        assertEquals(1, transport.cancelCount)
+        assertTrue(original.state.value is ShareSessionState.Closed)
+    }
+
+    @Test
+    fun processRestorePreservesPickedPeerAndUnconfirmedRetryWithoutReplayingIt() = runBlocking {
+        transport.textError = ProtocolException.UnconfirmedClipboardWrite(
+            ProtocolException.UnconfirmedClipboardWrite.Operation.PUSH_TEXT,
+            ProtocolException.UnconfirmedClipboardWrite.Phase.RESPONSE,
+            ProtocolException.Timeout("private detail"),
+        )
+        val original = session()
+        original.select(b)
+        yield()
+        original.retry()
+        yield()
+        val failed = original.state.value as ShareSheetState.Failed
+        val encoded = original.checkpoint().encode()
+        for (privateValue in listOf(text.text, b.secretKeyHex, b.name, "private detail")) {
+            assertFalse(encoded.contains(privateValue))
+        }
+        devices.value = DeviceStoreState.Loading
+        val restoring = session(start = original.saved())
+        val savedAgain = restoring.saved()
+        restoring.close(ShareCloseReason.DESTROYED)
+        val restored = session(start = savedAgain)
+        devices.value = DeviceStoreState.Failed
+        yield()
+        assertTrue(restored.state.value is ShareSheetState.DeviceLoadFailed)
+        devices.value = DeviceStoreState.Ready(listOf(b, a))
+        restored.retry()
+        yield()
+        val review = restored.state.value as ShareSheetState.Failed
+        assertEquals(b, review.device)
+        assertEquals(ShareFailure.Summary.Unconfirmed, review.failure)
+        assertEquals(failed.diagnosticOpId, review.diagnosticOpId)
+        assertEquals(2, transport.sent.size)
+        transport.textError = null
+        restored.retry()
+        restored.retry()
+        yield()
+        assertEquals(listOf(b.id, b.id, b.id), transport.sent.map { it.first })
+        assertEquals(3, transport.opIds.distinct().size)
+        assertEquals(3, restored.checkpoint().attemptCount)
+        assertEquals(ShareSessionState.Completed(b), restored.state.value)
+    }
+
+    @Test(timeout = 5000)
+    fun snapshotBeforeDispatchAndMissingStateCannotAuthorizeASendAfterProcessDeath() = runBlocking {
+        devices.value = DeviceStoreState.Loading
+        val cold = session(ShareTarget.Direct(a.id))
+        val early = cold.saved()
+        devices.value = DeviceStoreState.Ready(listOf(a))
+        cold.state.first { it is ShareSessionState.Completed }
+        assertEquals(1, transport.sent.size)
+        val missing = ShareCheckpoint.restore(null) { "missing" }
+        val invalid = ShareCheckpoint.restore("{") { "bad" }
+        for (checkpoint in listOf(early, missing, invalid)) {
+            val restored = session(start = checkpoint)
+            assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.ChooseDevice), restored.state.value)
+            restored.retry()
+        }
+        yield()
+        assertEquals(1, transport.sent.size)
+        assertEquals(ShareSessionState.Completed(null), session(start = cold.saved()).state.value)
+    }
+
+    @Test
+    fun restoringInFlightShortcutDoesNotRedirectOrAutoSendEvenWhenOneDeviceRemains() = runBlocking {
+        transport.ready = CompletableDeferred()
+        val original = session(ShareTarget.Direct(b.id))
+        val saved = original.saved()
+        original.close(ShareCloseReason.DESTROYED)
+        transport.ready.complete(Unit)
+        val review = session(start = saved)
+        assertEquals(b, (review.state.value as ShareSheetState.Failed).device)
+        devices.value = DeviceStoreState.Ready(listOf(a))
+        val missing = session(start = saved)
+        assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.TargetUnavailable), missing.state.value)
+        review.switchDevice()
+        val switched = session(start = review.saved())
+        assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.ChooseDevice), switched.state.value)
+        yield()
+        assertTrue(transport.sent.isEmpty())
+        switched.select(a)
+        yield()
+        assertEquals(listOf(a.id to text.text), transport.sent)
+    }
+
+    @Test
+    fun restoringUnfinishedFilesRequiresExplicitResendAndHandoffIsTerminal() = runBlocking {
+        devices.value = DeviceStoreState.Ready(listOf(a))
+        val original = session(payload = files)
+        yield()
+        val saved = original.saved()
+        original.close(ShareCloseReason.DESTROYED)
+        val restored = session(payload = files, start = saved)
+        yield()
+        assertEquals(ShareFailure.Summary.Unconfirmed, (restored.state.value as ShareSheetState.Failed).failure)
+        assertEquals(listOf(a.id), transport.uploaded)
+        restored.retry()
+        yield()
+        assertTrue(restored.handoff { _, _, _ -> true })
+        devices.value = DeviceStoreState.Loading
+        val closed = session(payload = files, start = restored.saved())
+        assertEquals(ShareSessionState.Completed(null), closed.state.value)
+        assertEquals(listOf(a.id, a.id), transport.uploaded)
+        assertEquals(1, transport.cancelCount)
+    }
+
+    @Test
+    fun restoringCaptionFailureNeverOffersTheFilesAgainEvenIfTheRecipientDisappears() = runBlocking {
+        transport.failText = true
+        transport.outcome.complete(success(b))
+        val original = session(ShareTarget.Direct(b.id), files)
+        yield()
+        val saved = original.saved()
+        val restored = session(payload = files, start = saved)
+        assertTrue(restored.state.value is ShareSheetState.CompanionTextFailed)
+        devices.value = DeviceStoreState.Ready(listOf(a))
+        restored.retry()
+        for (checkpoint in listOf(saved, restored.saved())) {
+            val missing = session(payload = files, start = checkpoint)
+            assertTrue(missing.state.value is ShareSheetState.CompanionTargetUnavailable)
+            missing.retry()
+            missing.switchDevice()
+            missing.select(a)
+        }
+        devices.value = DeviceStoreState.Ready(listOf(b))
+        transport.failText = false
+        session(payload = files, start = saved).retry()
+        yield()
+        assertEquals(listOf(b.id), transport.uploaded)
+        assertEquals(listOf(b.id to "caption", b.id to "caption"), transport.sent)
+    }
+
     private fun success(device: DeviceProfile) = TransferOutcome.Success(
         deviceId = device.id,
         deviceName = device.name,
@@ -321,6 +484,7 @@ class ShareSessionTest {
         val outcome = CompletableDeferred<TransferOutcome>()
         var cancelCount = 0
         var failText = false
+        var textError: Exception? = null
 
         override fun reportDeviceUsed(deviceId: String) {
             used.add(deviceId)
@@ -331,6 +495,7 @@ class ShareSessionTest {
         override suspend fun sendText(deviceId: String, text: String) {
             sent.add(deviceId to text)
             opIds.add(currentDiagnosticOpId())
+            textError?.let { throw it }
             if (failText) throw IOException("offline")
         }
 

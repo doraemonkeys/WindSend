@@ -16,12 +16,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
-import com.doraemon.windsend.diagnostics.DiagnosticLevel
-import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
@@ -30,6 +29,9 @@ import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
@@ -49,52 +51,22 @@ class ShareReceiverActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         graph = (application as WindSendApplication).appGraph
-        val shareOpId = graph.diagnostics.nextOperationId()
-        val launch = graph.launches.begin(EntryPoint.SHARE, startedMs, savedInstanceState != null, shareOpId)
+        val factory = shareViewModelFactory(graph, intent, savedInstanceState, intentNanos)
+        val owner = ViewModelProvider.create(this, factory)[ShareViewModel::class]
+        val launch = graph.launches.begin(EntryPoint.SHARE, startedMs, savedInstanceState != null, owner.session?.shareOpId)
         window.decorView.doOnPreDraw { launch.onPreDraw() }
-        val payload = ShareIntentParser.parse(intent)
-
-        if (payload == SharedPayload.Empty) {
-            graph.diagnostics.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.SHARE,
-                event = "share.intent.empty",
-                opId = shareOpId,
-                fields = mapOf("action" to (intent?.action ?: "null")),
-            )
+        session = owner.session ?: run {
             Toast.makeText(this, getString(R.string.share_empty_payload), Toast.LENGTH_SHORT).show()
-            finish()
+            finishImmediately()
             return
         }
-
-        val target = ShareIntentParser.target(intent)
-        val fileCount = (payload as? SharedPayload.Files)?.uris?.size ?: 0
-        val hasText = payload is SharedPayload.TextOnly ||
-            (payload as? SharedPayload.Files)?.companionText != null
-        graph.diagnostics.record(
-            level = DiagnosticLevel.INFO,
-            stage = DiagnosticStage.SHARE,
-            event = "share.intent.received",
-            opId = shareOpId,
-            fields = mapOf(
-                "fileCount" to fileCount.toString(),
-                "hasText" to hasText.toString(),
-                "directShare" to (target != ShareTarget.Standard).toString(),
-            ),
-        )
-
-        session = ShareSession(
-            scope = lifecycleScope,
-            devices = graph.deviceStoreState,
-            target = target,
-            payload = payload,
-            transport = AppShareTransport(graph),
-            diagnostics = graph.diagnostics,
-            shareOpId = shareOpId,
-            intentNanos = intentNanos,
-            onFinished = ::completeAndFinish,
-            retryDeviceLoad = { graph.retryDeviceLoad().join() },
-        )
+        // A send can complete between two windows. The next window observes the terminal state
+        // immediately, without holding a callback to the destroyed Activity.
+        lifecycleScope.launch {
+            val completion = session.state.filterIsInstance<ShareSessionState.Completed>().first()
+            if (!isFinishing && !isChangingConfigurations) completeAndFinish(completion.sentTo)
+        }
+        if (isFinishing) return
         // Back can arrive before Compose has installed any handlers on a cold start.
         onBackPressedDispatcher.addCallback(this) { dismissWithAnimation() }
 
@@ -103,6 +75,7 @@ class ShareReceiverActivity : ComponentActivity() {
             val activeTransfers by graph.activeTransfers.collectAsState()
             val sessionState by session.state.collectAsState()
             val currentState = when (val current = sessionState) {
+                is ShareSessionState.Completed -> return@setContent
                 is ShareSessionState.Closed -> current.lastSheet
                 is ShareSheetState -> current
             }
@@ -143,7 +116,7 @@ class ShareReceiverActivity : ComponentActivity() {
                         visible = sessionState !is ShareSessionState.Closed,
                         onHidden = { if (!isFinishing) finishImmediately() },
                         state = currentState,
-                        payload = payload,
+                        payload = session.payload,
                         activeTransfer = currentTransfer,
                         onSelectDevice = session::select,
                         onRetry = session::retry,
@@ -182,9 +155,9 @@ class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        if (::session.isInitialized) session.close(ShareCloseReason.DESTROYED)
-        super.onDestroy()
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::session.isInitialized) outState.putString(ShareViewModel.STATE_KEY, session.checkpoint().encode())
+        super.onSaveInstanceState(outState)
     }
 
     private fun handoffActiveShareToBackground(showToast: Boolean): Boolean {

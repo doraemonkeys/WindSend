@@ -125,6 +125,10 @@
     <string name="share_files_sent_title">文件已发送到 %1$s</string>
     <string name="share_companion_text_status">附带文本 · %1$s</string>
     <string name="share_companion_text_toast">文件已发送到 %1$s。附带文本 · %2$s</string>
+    <string name="share_files_already_sent">文件已发送</string>
+    <string name="share_companion_target_unavailable">原设备已不可用，无法重发附带文本。</string>
+    <string name="share_files_unconfirmed">部分文件可能已送达，重发前请先检查对方设备。</string>
+    <string name="share_resend_files">重发文件</string>
     <string name="share_resend_text">重发文本</string>
     <string name="share_retry_text">仅重试文本</string>
     <string name="share_continue_background">后台继续</string>
