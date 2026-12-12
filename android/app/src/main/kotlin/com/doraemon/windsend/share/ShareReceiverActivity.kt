@@ -30,8 +30,6 @@ import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
@@ -143,6 +141,7 @@ class ShareReceiverActivity : ComponentActivity() {
                 ) {
                     ShareSheetContent(
                         visible = sessionState !is ShareSessionState.Closed,
+                        onHidden = { if (!isFinishing) finishImmediately() },
                         state = currentState,
                         payload = payload,
                         activeTransfer = currentTransfer,
@@ -257,11 +256,8 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun dismissWithAnimation() {
-        if (isFinishing || !session.close(ShareCloseReason.DISMISS)) return
-        lifecycleScope.launch {
-            delay(SHARE_SHEET_EXIT_MS.toLong())
-            finishImmediately()
-        }
+        // Cancel work immediately. Only the translucent window waits for the sheet to exit.
+        if (!isFinishing) session.close(ShareCloseReason.DISMISS)
     }
 
     private fun openMainApp(reason: ShareCloseReason, intent: Intent) {

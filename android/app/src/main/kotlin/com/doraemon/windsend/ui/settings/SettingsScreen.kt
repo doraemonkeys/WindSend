@@ -71,6 +71,7 @@ import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference
+import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -184,6 +185,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = scaffoldTopBarColors(),
                 title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {

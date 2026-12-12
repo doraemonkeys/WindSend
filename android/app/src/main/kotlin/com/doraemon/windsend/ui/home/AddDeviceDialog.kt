@@ -28,12 +28,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,40 +46,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.data.DeviceNameResolver
-import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-
-private enum class PairingMode {
-    AUTO,
-    DIRECT,
-    MANUAL,
-}
-
-private sealed interface PairingAttempt {
-    data object Idle : PairingAttempt
-
-    data class Running(val targetAuthority: String?) : PairingAttempt
-
-    data class Ready(val outcome: MatchOutcome) : PairingAttempt
-
-    data class Failed(
-        val message: String,
-        val diagnosticOpId: String? = null,
-    ) : PairingAttempt
-}
 
 /**
  * Three-mode device pairing dialog faithful to Flutter WindSend's `AddNewDeviceDialog`:
  * Automatic LAN Quick Pair, Direct IP:Port Quick Pair, and complete Manual configuration.
  */
 @Composable
-fun AddDeviceDialog(
+internal fun AddDeviceDialog(
+    session: PairingSession,
     existingDevices: List<DeviceProfile>,
     nextDiagnosticOpId: () -> String,
     onDiscover: suspend () -> MatchOutcome,
@@ -97,34 +72,18 @@ fun AddDeviceDialog(
     onDismiss: () -> Unit,
 ) {
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
-
-    var mode by remember { mutableStateOf(PairingMode.AUTO) }
-    var attempt by remember { mutableStateOf<PairingAttempt>(PairingAttempt.Idle) }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-
-    var deviceName by remember { mutableStateOf("") }
-    var pairedDeviceName by remember { mutableStateOf("") }
-    var updateExistingOnMatch by remember { mutableStateOf(false) }
-    var host by remember { mutableStateOf("") }
-    var portText by remember { mutableStateOf(DeviceEndpoint.DEFAULT_PORT.toString()) }
-    var secretKey by remember { mutableStateOf("") }
-    var certPem by remember { mutableStateOf("") }
-    var autoSelect by remember { mutableStateOf(true) }
     var obscureSecret by remember { mutableStateOf(true) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var focusDirectHost by remember { mutableStateOf(false) }
     val directHostFocusRequester = remember { FocusRequester() }
-
-    DisposableEffect(Unit) {
-        onDispose { activeJob?.cancel() }
-    }
-
-    LaunchedEffect(mode) {
-        if (mode == PairingMode.DIRECT) {
-            runCatching { directHostFocusRequester.requestFocus() }
+    LaunchedEffect(focusDirectHost) {
+        if (focusDirectHost) {
+            directHostFocusRequester.requestFocus()
+            focusDirectHost = false
         }
     }
 
+    val mode = session.mode
+    val attempt = session.attempt
     val isPairing = attempt is PairingAttempt.Running
     val readyOutcome = (attempt as? PairingAttempt.Ready)?.outcome
     val matchingExistingDevice = remember(readyOutcome, existingDevices) {
@@ -133,110 +92,70 @@ fun AddDeviceDialog(
     }
     val canSubmit = !isPairing && (mode == PairingMode.MANUAL || readyOutcome != null)
 
-    fun applyReadyOutcome(outcome: MatchOutcome) {
-        val existingNames = existingDevices.map { it.name }
-        pairedDeviceName = DeviceNameResolver.nextAvailableName(outcome.deviceName, existingNames)
-        updateExistingOnMatch = false
-        validationError = null
-        attempt = PairingAttempt.Ready(outcome)
-    }
-
     fun startDiscovery() {
-        activeJob?.cancel()
-        attempt = PairingAttempt.Running(targetAuthority = null)
-        val opId = nextDiagnosticOpId()
-        activeJob = scope.launch(DiagnosticOperationContext(opId)) {
-            try {
-                applyReadyOutcome(onDiscover())
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                attempt = PairingAttempt.Failed(
-                    message = mapDiscoveryFailureMessage(resources, err),
-                    diagnosticOpId = opId,
-                )
-            }
-        }
+        session.start(null, nextDiagnosticOpId(), existingDevices.map { it.name }, onDiscover)
     }
 
     fun startDirectPair() {
-        val port = portText.trim().toIntOrNull()
-        if (host.trim().isEmpty()) {
-            validationError = resources.getString(R.string.pairing_err_host_empty)
+        val port = session.portText.trim().toIntOrNull()
+        if (session.host.trim().isEmpty()) {
+            session.validationError = resources.getString(R.string.pairing_err_host_empty)
             return
         }
         if (port == null || port !in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT) {
-            validationError = resources.getString(R.string.pairing_err_port_invalid)
+            session.validationError = resources.getString(R.string.pairing_err_port_invalid)
             return
         }
-        val endpoint = DeviceEndpoint.parseOrNull(host, port)
+        val endpoint = DeviceEndpoint.parseOrNull(session.host, port)
         if (endpoint == null) {
-            validationError = resources.getString(R.string.pairing_err_host_empty)
+            session.validationError = resources.getString(R.string.pairing_err_host_empty)
             return
         }
-        validationError = null
-        activeJob?.cancel()
-        attempt = PairingAttempt.Running(targetAuthority = endpoint.authority)
-        val opId = nextDiagnosticOpId()
-        activeJob = scope.launch(DiagnosticOperationContext(opId)) {
-            try {
-                applyReadyOutcome(onPairAt(endpoint))
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                attempt = PairingAttempt.Failed(
-                    message = mapDiscoveryFailureMessage(resources, err),
-                    diagnosticOpId = opId,
-                )
-            }
-        }
+        session.start(endpoint, nextDiagnosticOpId(), existingDevices.map { it.name }) { onPairAt(endpoint) }
     }
 
     fun submit() {
         if (mode != PairingMode.MANUAL) {
             val outcome = readyOutcome ?: return
-            val existingTarget = if (updateExistingOnMatch) matchingExistingDevice else null
+            val existingTarget = if (session.updateExistingOnMatch) matchingExistingDevice else null
             if (existingTarget != null) {
-                validationError = null
-                onSaveProfile(onCreateFromMatch(outcome, autoSelect, existingTarget.name, existingTarget))
+                session.validationError = null
+                onSaveProfile(onCreateFromMatch(outcome, session.autoSelect, existingTarget.name, existingTarget))
                 return
             }
-            val cleanName = pairedDeviceName.trim()
+            val cleanName = session.pairedDeviceName.trim()
             if (cleanName.isEmpty()) {
-                validationError = resources.getString(R.string.pairing_err_name_empty)
+                session.validationError = resources.getString(R.string.pairing_err_name_empty)
                 return
             }
             if (existingDevices.any { it.name.trim() == cleanName }) {
-                validationError = resources.getString(R.string.pairing_err_name_duplicate)
+                session.validationError = resources.getString(R.string.pairing_err_name_duplicate)
                 return
             }
-            validationError = null
-            onSaveProfile(onCreateFromMatch(outcome, autoSelect, cleanName, null))
+            session.validationError = null
+            onSaveProfile(onCreateFromMatch(outcome, session.autoSelect, cleanName, null))
             return
         }
         validateManualDevice(
             resources = resources,
             existingDevices = existingDevices,
             editingId = null,
-            name = deviceName,
-            host = host,
-            portText = portText,
-            secretKey = secretKey,
-            certPem = certPem,
-            autoSelect = autoSelect,
+            name = session.deviceName,
+            host = session.host,
+            portText = session.portText,
+            secretKey = session.secretKey,
+            certPem = session.certPem,
+            autoSelect = session.autoSelect,
         ).onSuccess { profile ->
-            validationError = null
+            session.validationError = null
             onSaveProfile(profile)
         }.onFailure { err ->
-            validationError = err.message
+            session.validationError = err.message
         }
     }
 
     AlertDialog(
-        onDismissRequest = {
-            activeJob?.cancel()
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.add_device_title)) },
         text = {
             Column(
@@ -249,13 +168,8 @@ fun AddDeviceDialog(
                     selected = mode,
                     enabled = !isPairing,
                     onSelect = { next ->
-                        if (next != mode) {
-                            mode = next
-                            attempt = PairingAttempt.Idle
-                            // Match Flutter semantics: auto-discover defaults on only for LAN Auto mode.
-                            autoSelect = (next == PairingMode.AUTO)
-                            validationError = null
-                        }
+                        focusDirectHost = next == PairingMode.DIRECT && next != mode
+                        session.selectMode(next)
                     },
                 )
 
@@ -278,14 +192,8 @@ fun AddDeviceDialog(
 
                     PairingMode.DIRECT -> {
                         OutlinedTextField(
-                            value = host,
-                            onValueChange = {
-                                host = it
-                                validationError = null
-                                if (attempt !is PairingAttempt.Idle && !isPairing) {
-                                    attempt = PairingAttempt.Idle
-                                }
-                            },
+                            value = session.host,
+                            onValueChange = session::changeHost,
                             enabled = !isPairing,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
@@ -299,14 +207,8 @@ fun AddDeviceDialog(
                                 .focusRequester(directHostFocusRequester),
                         )
                         OutlinedTextField(
-                            value = portText,
-                            onValueChange = { next ->
-                                portText = next.filter(Char::isDigit)
-                                validationError = null
-                                if (attempt !is PairingAttempt.Idle && !isPairing) {
-                                    attempt = PairingAttempt.Idle
-                                }
-                            },
+                            value = session.portText,
+                            onValueChange = session::changePort,
                             enabled = !isPairing,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -331,15 +233,15 @@ fun AddDeviceDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         OutlinedTextField(
-                            value = deviceName,
-                            onValueChange = { deviceName = it; validationError = null },
+                            value = session.deviceName,
+                            onValueChange = { session.deviceName = it; session.validationError = null },
                             singleLine = true,
                             label = { Text(stringResource(R.string.pairing_field_name)) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it; validationError = null },
+                            value = session.host,
+                            onValueChange = session::changeHost,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,
@@ -350,16 +252,16 @@ fun AddDeviceDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = portText,
-                            onValueChange = { portText = it.filter(Char::isDigit); validationError = null },
+                            value = session.portText,
+                            onValueChange = session::changePort,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             label = { Text(stringResource(R.string.pairing_field_port)) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = secretKey,
-                            onValueChange = { secretKey = it; validationError = null },
+                            value = session.secretKey,
+                            onValueChange = { session.secretKey = it; session.validationError = null },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
@@ -390,22 +292,22 @@ fun AddDeviceDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = certPem,
-                            onValueChange = { certPem = it; validationError = null },
+                            value = session.certPem,
+                            onValueChange = { session.certPem = it; session.validationError = null },
                             minLines = 3,
                             maxLines = 5,
                             label = { Text(stringResource(R.string.pairing_field_cert)) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         AutoSelectSwitchRow(
-                            checked = autoSelect,
+                            checked = session.autoSelect,
                             enabled = true,
-                            onCheckedChange = { autoSelect = it },
+                            onCheckedChange = { session.autoSelect = it },
                         )
                     }
                 }
 
-                validationError?.let { msg ->
+                session.validationError?.let { msg ->
                     StatusBanner(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -424,12 +326,12 @@ fun AddDeviceDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .toggleable(
-                                        value = updateExistingOnMatch,
+                                        value = session.updateExistingOnMatch,
                                         enabled = !isPairing,
                                         role = Role.Switch,
                                         onValueChange = { checked ->
-                                            updateExistingOnMatch = checked
-                                            validationError = null
+                                            session.updateExistingOnMatch = checked
+                                            session.validationError = null
                                         },
                                     )
                                     .padding(vertical = 4.dp),
@@ -451,18 +353,18 @@ fun AddDeviceDialog(
                                     )
                                 }
                                 Switch(
-                                    checked = updateExistingOnMatch,
+                                    checked = session.updateExistingOnMatch,
                                     enabled = !isPairing,
                                     onCheckedChange = null,
                                 )
                             }
                         }
-                        if (!updateExistingOnMatch || matchingExistingDevice == null) {
+                        if (!session.updateExistingOnMatch || matchingExistingDevice == null) {
                             OutlinedTextField(
-                                value = pairedDeviceName,
+                                value = session.pairedDeviceName,
                                 onValueChange = {
-                                    pairedDeviceName = it
-                                    validationError = null
+                                    session.pairedDeviceName = it
+                                    session.validationError = null
                                 },
                                 enabled = !isPairing,
                                 singleLine = true,
@@ -471,9 +373,9 @@ fun AddDeviceDialog(
                             )
                         }
                         AutoSelectSwitchRow(
-                            checked = autoSelect,
+                            checked = session.autoSelect,
                             enabled = !isPairing,
-                            onCheckedChange = { autoSelect = it },
+                            onCheckedChange = { session.autoSelect = it },
                         )
                     }
                 }
@@ -481,10 +383,7 @@ fun AddDeviceDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = {
-                    activeJob?.cancel()
-                    onDismiss()
-                },
+                onClick = onDismiss,
             ) {
                 Text(stringResource(R.string.common_cancel))
             }
@@ -494,7 +393,7 @@ fun AddDeviceDialog(
                 onClick = ::submit,
                 enabled = canSubmit,
             ) {
-                val submitRes = if (mode != PairingMode.MANUAL && updateExistingOnMatch && matchingExistingDevice != null) {
+                val submitRes = if (mode != PairingMode.MANUAL && session.updateExistingOnMatch && matchingExistingDevice != null) {
                     R.string.add_device_update_submit
                 } else {
                     R.string.add_device_submit
@@ -620,13 +519,13 @@ private fun PairingFeedbackCard(
             StatusBanner(
                 containerColor = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                text = attempt.message,
-                actionLabel = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
+                text = mapDiscoveryFailureMessage(LocalResources.current, attempt.error),
+                actionLabel = if (onOpenDiagnostics != null) {
                     stringResource(R.string.feedback_action_diagnostics)
                 } else {
                     null
                 },
-                onAction = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
+                onAction = if (onOpenDiagnostics != null) {
                     { onOpenDiagnostics(opId) }
                 } else {
                     null

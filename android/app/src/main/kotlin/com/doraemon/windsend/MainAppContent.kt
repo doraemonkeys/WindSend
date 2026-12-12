@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.data.DeviceStoreState
@@ -54,8 +55,11 @@ import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
 import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
+import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackOpenTarget
 import com.doraemon.windsend.ui.home.FeedbackShareTarget
+import com.doraemon.windsend.ui.home.FeedbackTimeout
+import com.doraemon.windsend.ui.home.FeedbackTitle
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.settings.SettingsScreen
@@ -162,6 +166,82 @@ internal fun MainAppContent(
         navigateBack(route)
     }
 
+    // Keep a single timeout when a result follows the user into another screen.
+    val window = LocalConfiguration.current
+    val useTitle = window.screenHeightDp < MIN_OVERLAY_HEIGHT_DP && when (route) {
+        AppRoute.Home -> true
+        is AppRoute.TextComposer -> window.screenWidthDp >= MIN_SPLIT_TITLE_WIDTH_DP
+        else -> false
+    }
+    val feedbackActions = FeedbackActions(
+        onOpen = { target ->
+            val opened = when (target) {
+                is FeedbackOpenTarget.SingleFile -> {
+                    FileActionLauncher.openFile(activityContext, target.uri, target.mimeType)
+                }
+
+                is FeedbackOpenTarget.SavedDirectory -> {
+                    FileActionLauncher.openSavedDirectory(
+                        context = activityContext,
+                        customTreeUriString = target.customTreeUri,
+                        isImagesBucket = target.isImagesBucket,
+                    )
+                }
+            }
+            if (!opened) {
+                postFeedback(
+                    ActionFeedback(
+                        id = 0L,
+                        message = localizedResources.getString(R.string.feedback_open_failed),
+                        isError = true,
+                    ),
+                )
+            }
+            opened
+        },
+        onShare = { target ->
+            val chooserTitle = localizedResources.getString(R.string.feedback_share_chooser)
+            val shared = when (target) {
+                is FeedbackShareTarget.Text -> {
+                    FileActionLauncher.shareText(activityContext, target.text, chooserTitle)
+                }
+
+                is FeedbackShareTarget.Files -> {
+                    FileActionLauncher.shareFiles(
+                        activityContext,
+                        target.uris,
+                        target.mimeType,
+                        chooserTitle,
+                    )
+                }
+            }
+            if (!shared) {
+                postFeedback(
+                    ActionFeedback(
+                        id = 0L,
+                        message = localizedResources.getString(R.string.feedback_share_failed),
+                        isError = true,
+                    ),
+                )
+            }
+            shared
+        },
+        onOpenDiagnostics = if (route !is AppRoute.Diagnostics) {
+            { opId ->
+                onRouteChange(
+                    AppRoute.Diagnostics(initialQuery = opId, returnRoute = route),
+                )
+            }
+        } else {
+            null
+        },
+        onDismiss = { activeFeedback = null },
+    )
+    FeedbackTimeout(activeFeedback, feedbackActions)
+    val feedbackTitle: (@Composable () -> Unit)? = activeFeedback?.takeIf { useTitle }?.let { message ->
+        { FeedbackTitle(message, feedbackActions) }
+    }
+
     val saveableStateHolder = rememberSaveableStateHolder()
     val feedbackBottomClearance by animateDpAsState(
         targetValue = when (route) {
@@ -197,6 +277,7 @@ internal fun MainAppContent(
                 when (current) {
                     AppRoute.Home -> HomeScreen(
                         isDarkTheme = effectiveDark,
+                        feedbackTitle = feedbackTitle,
                         settings = settings,
                         deviceStoreState = deviceStoreState,
                         onRetryDeviceLoad = { graph.retryDeviceLoad() },
@@ -425,6 +506,7 @@ internal fun MainAppContent(
                     )
 
                     is AppRoute.TextComposer -> TextComposerScreen(
+                        feedbackTitle = feedbackTitle,
                         device = devices.firstOrNull { it.id == current.deviceId },
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordSendFailure = { deviceId, opId, err ->
@@ -467,78 +549,15 @@ internal fun MainAppContent(
             }
         }
 
-        // Single root feedback host avoids duplicate bars and timer resets across route transitions.
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = feedbackBottomClearance),
-        ) {
+        if (!useTitle) {
             ActionFeedbackBar(
                 feedback = activeFeedback,
-                onOpen = { target ->
-                    val opened = when (target) {
-                        is FeedbackOpenTarget.SingleFile -> {
-                            FileActionLauncher.openFile(activityContext, target.uri, target.mimeType)
-                        }
-
-                        is FeedbackOpenTarget.SavedDirectory -> {
-                            FileActionLauncher.openSavedDirectory(
-                                context = activityContext,
-                                customTreeUriString = target.customTreeUri,
-                                isImagesBucket = target.isImagesBucket,
-                            )
-                        }
-                    }
-                    if (!opened) {
-                        postFeedback(
-                            ActionFeedback(
-                                id = 0L,
-                                message = localizedResources.getString(R.string.feedback_open_failed),
-                                isError = true,
-                            ),
-                        )
-                    }
-                    opened
-                },
-                onShare = { target ->
-                    val chooserTitle = localizedResources.getString(R.string.feedback_share_chooser)
-                    val shared = when (target) {
-                        is FeedbackShareTarget.Text -> {
-                            FileActionLauncher.shareText(activityContext, target.text, chooserTitle)
-                        }
-
-                        is FeedbackShareTarget.Files -> {
-                            FileActionLauncher.shareFiles(
-                                activityContext,
-                                target.uris,
-                                target.mimeType,
-                                chooserTitle,
-                            )
-                        }
-                    }
-                    if (!shared) {
-                        postFeedback(
-                            ActionFeedback(
-                                id = 0L,
-                                message = localizedResources.getString(R.string.feedback_share_failed),
-                                isError = true,
-                            ),
-                        )
-                    }
-                    shared
-                },
-                onOpenDiagnostics = if (route !is AppRoute.Diagnostics) {
-                    { opId ->
-                        onRouteChange(
-                            AppRoute.Diagnostics(initialQuery = opId, returnRoute = route),
-                        )
-                    }
-                } else {
-                    null
-                },
-                onDismiss = { activeFeedback = null },
+                actions = feedbackActions,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = feedbackBottomClearance),
             )
         }
     }
@@ -582,5 +601,8 @@ private fun recordPickerDiagnostic(
 
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160
+// Space for the app bar, expanded first card, actionable feedback, FAB and system bars.
+private const val MIN_OVERLAY_HEIGHT_DP = 600
+private const val MIN_SPLIT_TITLE_WIDTH_DP = 600
 private val HOME_FAB_FEEDBACK_CLEARANCE_DP = 76.dp
 private val SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP = 76.dp

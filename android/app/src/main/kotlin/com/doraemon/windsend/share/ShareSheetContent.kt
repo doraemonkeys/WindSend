@@ -3,6 +3,7 @@ package com.doraemon.windsend.share
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -29,11 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -46,6 +45,7 @@ import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -56,7 +56,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ShareSheetContent(
-    visible: Boolean = true,
+    visible: Boolean,
+    onHidden: () -> Unit,
     state: ShareSheetState,
     payload: SharedPayload,
     activeTransfer: ActiveTransferState?,
@@ -75,8 +76,16 @@ fun ShareSheetContent(
     val dismissVelocityPx = with(density) { SHEET_DISMISS_VELOCITY_DP_PER_SEC.toPx() }
     val dragOffsetY = remember { Animatable(0f) }
 
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
+    val visibility = remember { MutableTransitionState(false) }
+    // Keep list composition off the translucent window's first draw. A dismissal can
+    // race entry or skip motion entirely, so await the settled state, not a duration.
+    LaunchedEffect(visible) {
+        visibility.targetState = visible
+        if (!visible) {
+            snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it }
+            onHidden()
+        }
+    }
     LaunchedEffect(canSwipeOrTapDismiss) {
         if (!canSwipeOrTapDismiss && dragOffsetY.value != 0f) {
             dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
@@ -102,7 +111,7 @@ fun ShareSheetContent(
         )
 
         AnimatedVisibility(
-            visible = visible && entered,
+            visibleState = visibility,
             enter = slideInVertically(
                 animationSpec = tween(durationMillis = SHARE_SHEET_ENTER_MS, easing = FastOutSlowInEasing),
                 initialOffsetY = { it },
@@ -272,6 +281,6 @@ fun ShareSheetContent(
 
 private const val SHARE_SHEET_ENTER_MS: Int = 180
 private const val SHARE_SHEET_FADE_IN_MS: Int = 140
-internal const val SHARE_SHEET_EXIT_MS: Int = 150
+private const val SHARE_SHEET_EXIT_MS: Int = 150
 private val SHEET_DISMISS_DISTANCE_DP = 96.dp
 private val SHEET_DISMISS_VELOCITY_DP_PER_SEC = 560.dp

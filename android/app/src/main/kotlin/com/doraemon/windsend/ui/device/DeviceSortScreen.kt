@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -51,7 +49,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.doraemon.windsend.R
@@ -64,7 +61,16 @@ internal data class VisibleDragSlot(
     val index: Int,
     val offsetPx: Int,
     val sizePx: Int,
-)
+) {
+    fun shiftAfterSwapWith(neighbor: VisibleDragSlot): Int {
+        // Moving down aligns the trailing edges. The leading edges differ when one name wraps.
+        return if (index < neighbor.index) {
+            (neighbor.offsetPx + neighbor.sizePx) - (offsetPx + sizePx)
+        } else {
+            neighbor.offsetPx - offsetPx
+        }
+    }
+}
 
 /**
  * Pure-JVM midpoint-crossing calculator deciding whether a dragged item should swap with an
@@ -177,7 +183,7 @@ fun DeviceSortScreen(
             orderedIds.add(targetIndex, moved)
             if (currentSlot != null && targetSlot != null) {
                 // Compensate for the layout slot shift so the dragged card stays glued to the finger.
-                dragOffsetY -= (targetSlot.offsetPx - currentSlot.offsetPx).toFloat()
+                dragOffsetY -= currentSlot.shiftAfterSwapWith(targetSlot).toFloat()
             }
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
@@ -300,29 +306,7 @@ fun DeviceSortScreen(
                                 .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                                ),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = device.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = device.displayAuthority,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            DeviceIdentity(device, MaterialTheme.typography.titleSmall)
                             IconButton(
                                 enabled = index > 0 && draggingDeviceId == null,
                                 onClick = {

@@ -4,7 +4,9 @@ import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -48,6 +50,15 @@ enum class AppColorSeed(@param:StringRes val labelRes: Int, val seedColor: Color
         return TonalColorSchemeGenerator.generate(seed = seedColor, darkTheme = darkTheme)
     }
 }
+
+// On screens that switch themes in place, let Scaffold paint the bar and the body in
+// the same frame. Material's scroll-color animation otherwise trails the new foreground.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun scaffoldTopBarColors() = TopAppBarDefaults.topAppBarColors(
+    containerColor = Color.Transparent,
+    scrolledContainerColor = Color.Transparent,
+)
 
 @Composable
 fun WindSendTheme(

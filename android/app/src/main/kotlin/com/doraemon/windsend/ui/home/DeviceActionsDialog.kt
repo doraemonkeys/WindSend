@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.ui.device.DeviceIdentity
 import com.doraemon.windsend.ui.settings.DISABLED_CONTENT_ALPHA
 
 /**
@@ -46,7 +47,6 @@ import com.doraemon.windsend.ui.settings.DISABLED_CONTENT_ALPHA
 @Composable
 internal fun DeviceActionsDialog(
     device: DeviceProfile,
-    subtitle: String,
     clipboardActionsEnabled: Boolean,
     transferActionsEnabled: Boolean,
     onTransferFolder: () -> Unit,
@@ -80,29 +80,7 @@ internal fun DeviceActionsDialog(
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = device.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    DeviceIdentity(device)
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))

@@ -72,6 +72,23 @@ class ShareSessionTest {
     }
 
     @Test
+    fun choosingTheDisplayedSuffixSendsOnceToThatIdEvenIfOrderChanges() = runBlocking {
+        val prefix = "Studio-Design-Workstation-Pro-2026-"
+        val east = a.copy(name = prefix + "East")
+        val west = b.copy(name = prefix + "West")
+        devices.value = DeviceStoreState.Ready(listOf(east, west))
+        val share = session()
+        val picker = share.state.value as ShareSheetState.SelectDevice
+        val choice = picker.devices.single { it.name.endsWith("West") }
+        devices.value = DeviceStoreState.Ready(listOf(west, east))
+        share.select(choice)
+        share.select(east)
+        yield()
+        assertEquals(listOf(west.id to text.text), transport.sent)
+        assertEquals(listOf(west), finished)
+    }
+
+    @Test
     fun staleAndMalformedShortcutsAlwaysRequireAChoiceEvenWithOnePeer() = runBlocking {
         devices.value = DeviceStoreState.Ready(listOf(b))
         for (id in listOf("device:a", "device:", "unknown", "", null)) {

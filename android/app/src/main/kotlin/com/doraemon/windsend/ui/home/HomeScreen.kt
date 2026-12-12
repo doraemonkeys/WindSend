@@ -40,6 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.RetainedEffect
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +72,7 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.AppColorSeed
+import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -84,6 +87,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     isDarkTheme: Boolean,
+    feedbackTitle: (@Composable () -> Unit)?,
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
     onRetryDeviceLoad: () -> Unit,
@@ -129,7 +133,7 @@ fun HomeScreen(
     var showColorMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var pairing by retain { mutableStateOf<PairingSession?>(null) }
     var deletingDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var busyDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pullRefreshingDeviceId by remember { mutableStateOf<String?>(null) }
@@ -196,7 +200,8 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.home_title)) },
+                colors = scaffoldTopBarColors(),
+                title = feedbackTitle ?: { Text(stringResource(R.string.home_title)) },
                 actions = {
                     IconButton(onClick = onToggleBrightness) {
                         Icon(
@@ -335,7 +340,7 @@ fun HomeScreen(
         },
         floatingActionButton = {
             if (deviceStoreState is DeviceStoreState.Ready) FloatingActionButton(
-                onClick = { showAddDialog = true },
+                onClick = { pairing = PairingSession() },
                 shape = RoundedCornerShape(20.dp),
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.home_add_device))
@@ -458,22 +463,24 @@ fun HomeScreen(
         }
     }
 
-    if (showAddDialog) {
+    pairing?.let { session ->
+        RetainedEffect(session) { onRetire { session.close() } }
         AddDeviceDialog(
+            session = session,
             existingDevices = devices,
             nextDiagnosticOpId = nextDiagnosticOpId,
             onDiscover = onDiscoverDevice,
             onPairAt = onPairDeviceAt,
             onCreateFromMatch = onCreateFromMatch,
             onSaveProfile = { profile ->
-                showAddDialog = false
+                pairing = null
                 onSaveDevice(profile)
             },
             onOpenDiagnostics = { opId ->
-                showAddDialog = false
+                pairing = null
                 onOpenDiagnostics(opId)
             },
-            onDismiss = { showAddDialog = false },
+            onDismiss = { pairing = null },
         )
     }
 

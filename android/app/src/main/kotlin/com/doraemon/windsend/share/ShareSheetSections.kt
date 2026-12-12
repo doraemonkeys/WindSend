@@ -51,6 +51,8 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferPhase
+import com.doraemon.windsend.ui.device.DeviceIcon
+import com.doraemon.windsend.ui.device.DeviceIdentity
 
 @Composable
 internal fun ColumnScope.SelectDeviceSection(
@@ -129,42 +131,7 @@ internal fun ColumnScope.SelectDeviceSection(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = device.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val subtitle = when {
-                            device.isRelayOnly -> stringResource(
-                                R.string.device_subtitle_relay_only,
-                                device.displayAuthority,
-                            )
-
-                            device.canUseRelay -> stringResource(
-                                R.string.device_subtitle_with_relay,
-                                device.displayAuthority,
-                            )
-
-                            else -> device.displayAuthority
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    DeviceIdentity(device, MaterialTheme.typography.titleSmall)
                     Icon(
                         painter = painterResource(R.drawable.ic_chevron_right),
                         contentDescription = null,
@@ -196,20 +163,12 @@ internal fun SendingSection(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                painter = painterResource(
-                    if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                ),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
+            DeviceIcon(device)
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.share_sending_to, device.name),
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = when {
                     companionTextOnly -> stringResource(R.string.share_sending_companion_text)
@@ -345,8 +304,6 @@ internal fun ShareFailureSection(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             // Keep the bottom recovery button row uncluttered on narrow screens by placing the

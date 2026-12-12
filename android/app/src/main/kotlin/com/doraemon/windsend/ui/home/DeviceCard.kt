@@ -59,6 +59,7 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferPhase
+import com.doraemon.windsend.ui.device.DeviceIdentity
 import kotlinx.coroutines.delay
 
 /**
@@ -95,20 +96,6 @@ fun DeviceCard(
     // only gate overlapping file/folder transfers to respect per-device transfer exclusivity.
     val clipboardActionsEnabled = !isBusy
     val transferActionsEnabled = !isBusy && activeTransfer == null
-
-    val subtitle = when {
-        device.isRelayOnly -> stringResource(
-            R.string.device_subtitle_relay_only,
-            device.displayAuthority,
-        )
-
-        device.canUseRelay -> stringResource(
-            R.string.device_subtitle_with_relay,
-            device.displayAuthority,
-        )
-
-        else -> device.displayAuthority
-    }
 
     // Delay the indeterminate busy bar so fast 20-50ms LAN Copy/Push actions never flash or
     // jitter, and overlay it on the header bottom edge so action rows never shift vertically.
@@ -148,29 +135,7 @@ fun DeviceCard(
                         .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = device.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    DeviceIdentity(device)
                     IconButton(
                         onClick = onQuickText,
                         enabled = clipboardActionsEnabled,
@@ -294,7 +259,6 @@ fun DeviceCard(
     if (showContextMenu) {
         DeviceActionsDialog(
             device = device,
-            subtitle = subtitle,
             clipboardActionsEnabled = clipboardActionsEnabled,
             transferActionsEnabled = transferActionsEnabled,
             onTransferFolder = onTransferFolder,

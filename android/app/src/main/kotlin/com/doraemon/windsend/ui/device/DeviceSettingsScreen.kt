@@ -198,7 +198,7 @@ fun DeviceSettingsScreen(
                         colors = listItemColorsForEnabled(true),
                         leadingContent = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
                         headlineContent = { Text(stringResource(R.string.pairing_field_name)) },
-                        supportingContent = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { DeviceName(device) },
                         trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                     )
                     HorizontalDivider()

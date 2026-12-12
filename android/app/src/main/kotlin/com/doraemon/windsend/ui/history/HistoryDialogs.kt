@@ -64,6 +64,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.ui.device.DeviceAddress
+import com.doraemon.windsend.ui.device.DeviceIcon
+import com.doraemon.windsend.ui.device.DeviceName
 
 @Composable
 internal fun InlineModalFeedbackBanner(
@@ -321,31 +324,14 @@ internal fun HistoryResendDeviceDialog(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 devices.forEach { device ->
-                    val subtitle = if (device.isRelayOnly) {
-                        stringResource(R.string.device_subtitle_relay_only, device.displayAuthority)
-                    } else {
-                        device.displayAuthority
-                    }
                     ListItem(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelectDevice(device) },
-                        leadingContent = {
-                            Icon(
-                                painter = painterResource(
-                                    if (device.isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
-                                ),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        headlineContent = {
-                            Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        supportingContent = {
-                            Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
+                        leadingContent = { DeviceIcon(device) },
+                        headlineContent = { DeviceName(device) },
+                        supportingContent = { DeviceAddress(device) },
                     )
                 }
             }
