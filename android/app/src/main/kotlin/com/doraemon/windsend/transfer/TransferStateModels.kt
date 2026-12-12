@@ -19,7 +19,7 @@ enum class TransferPhase {
 data class ActiveTransferState(
     val transferId: String,
     val deviceId: String,
-    val deviceName: String,
+    val deviceName: String?,
     val direction: TransferDirection,
     val phase: TransferPhase,
     val startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
@@ -66,7 +66,7 @@ enum class TransferFailureKind {
 
 sealed interface TransferOutcome {
     val deviceId: String
-    val deviceName: String
+    val deviceName: String?
     val direction: TransferDirection
 
     data class Success(
@@ -79,14 +79,14 @@ sealed interface TransferOutcome {
 
     data class Cancelled(
         override val deviceId: String,
-        override val deviceName: String,
+        override val deviceName: String?,
         override val direction: TransferDirection,
         val diagnosticOpId: String? = null,
     ) : TransferOutcome
 
     data class Failed(
         override val deviceId: String,
-        override val deviceName: String,
+        override val deviceName: String?,
         override val direction: TransferDirection,
         val failureKind: TransferFailureKind = TransferFailureKind.PROTOCOL_OR_IO,
         val errorKind: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,

@@ -410,7 +410,7 @@ class ClipboardSyncControllerTest {
             override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
                 error("unused")
 
-            override fun writeText(label: String, text: String): Boolean {
+            override fun writeText(label: String, text: String, opId: String?): Boolean {
                 clipText = text
                 clipTimestamp += 10L
                 platformListener?.invoke()
@@ -568,7 +568,7 @@ class ClipboardSyncControllerTest {
             override fun readContent(): LocalClipboardContent = LocalClipboardContent.Empty
             override fun readText(): String? = null
             override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage = error("unused")
-            override fun writeText(label: String, text: String): Boolean = false
+            override fun writeText(label: String, text: String, opId: String?): Boolean = false
             override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean = false
             override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
             override suspend fun writeImageFromUri(

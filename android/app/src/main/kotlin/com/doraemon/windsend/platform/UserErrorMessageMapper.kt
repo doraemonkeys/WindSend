@@ -53,7 +53,7 @@ object UserErrorMessageMapper {
             TransferFailureKind.DEVICE_NOT_FOUND -> resources.getString(R.string.err_device_not_found)
             TransferFailureKind.DEVICE_BUSY_LOCAL -> resources.getString(
                 R.string.err_device_transfer_busy,
-                outcome.deviceName,
+                outcome.deviceName ?: resources.getString(R.string.transfer_target_device),
             )
 
             TransferFailureKind.NO_FILES_TO_UPLOAD -> resources.getString(R.string.err_no_files_to_upload)

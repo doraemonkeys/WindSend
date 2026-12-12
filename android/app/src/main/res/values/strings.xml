@@ -85,6 +85,7 @@
         <item quantity="other">Saved %1$d files from %2$s (%3$s · %4$s)</item>
     </plurals>
     <string name="transfer_received_single_image_copied">Saved %1$s &amp; copied to clipboard (%2$s)</string>
+    <string name="transfer_target_device">the selected device</string>
     <string name="transfer_cancelled">Cancelled upload to %1$s</string>
     <string name="transfer_download_cancelled">Cancelled download from %1$s</string>
     <string name="transfer_notification_channel_name">File transfers</string>

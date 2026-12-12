@@ -2,6 +2,7 @@ package com.doraemon.windsend.share
 
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -52,7 +53,7 @@ class ShareSessionTest {
         yield()
         assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.TargetUnavailable), share.state.value)
         assertTrue(transport.sent.isEmpty())
-        share.cancel()
+        share.close(ShareCloseReason.DISMISS)
         Unit
     }
 
@@ -79,7 +80,7 @@ class ShareSessionTest {
                 ShareSheetState.SelectDevice(listOf(b), PickerReason.TargetUnavailable),
                 share.state.value,
             )
-            assertTrue(share.cancel())
+            assertTrue(share.close(ShareCloseReason.DISMISS))
             share.select(b)
         }
         yield()
@@ -142,11 +143,11 @@ class ShareSessionTest {
                 yield()
                 val ready = DeviceStoreState.Ready(listOf(a))
                 if (readyFirst) devices.value = ready
-                assertTrue(share.cancel())
+                assertTrue(share.close(ShareCloseReason.DISMISS))
                 if (!readyFirst) devices.value = ready
                 yield()
                 assertEquals(ShareSessionState.Closed(ShareSheetState.LoadingDevices), share.state.value)
-                assertFalse(share.cancel())
+                assertFalse(share.close(ShareCloseReason.DISMISS))
             }
         }
         assertTrue(transport.used.isEmpty())
@@ -160,7 +161,7 @@ class ShareSessionTest {
         val shares = listOf(text, files).map { session(ShareTarget.Direct(b.id), it) }
         yield()
         assertEquals(2, transport.used.size)
-        shares.forEach { it.cancel() }
+        shares.forEach { it.close(ShareCloseReason.DISMISS) }
         transport.ready.complete(Unit)
         yield()
         assertTrue(transport.sent.isEmpty())
@@ -182,7 +183,7 @@ class ShareSessionTest {
         devices.value = DeviceStoreState.Ready(listOf(a))
         share.retry()
         assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.TargetUnavailable), share.state.value)
-        share.cancel()
+        share.close(ShareCloseReason.DISMISS)
         share.retry()
         share.switchDevice()
         share.select(a)
@@ -197,10 +198,11 @@ class ShareSessionTest {
         yield()
         assertTrue((share.state.value as ShareSheetState.Sending).phase is ShareSendPhase.Uploading)
         assertFalse(share.handoff { _, _, _ -> false })
-        assertTrue(share.cancel())
-        assertFalse(share.cancel())
+        assertTrue(share.close(ShareCloseReason.DISMISS))
+        assertFalse(share.close(ShareCloseReason.DISMISS))
         assertFalse(share.handoff { _, _, _ -> true })
         assertEquals(1, transport.cancelCount)
+        assertEquals(1, diagnostics.recentEvents(query = "share.cancelled").size)
         assertTrue(finished.isEmpty())
     }
 
@@ -213,7 +215,7 @@ class ShareSessionTest {
         lifecycle.cancel()
         lifecycle.join()
         assertEquals(1, transport.cancelCount)
-        assertFalse(share.cancel())
+        assertFalse(share.close(ShareCloseReason.DISMISS))
         assertTrue(finished.isEmpty())
     }
 
@@ -229,10 +231,12 @@ class ShareSessionTest {
             true
         })
         assertFalse(share.handoff { _, _, _ -> true })
-        assertFalse(share.cancel())
+        assertFalse(share.close(ShareCloseReason.DISMISS))
         transport.outcome.complete(success(b))
         yield()
         assertEquals(0, transport.cancelCount)
+        assertEquals(1, diagnostics.recentEvents(query = "share.background_handoff.accepted").size)
+        assertTrue(diagnostics.recentEvents(query = "share.cancelled").isEmpty())
         assertTrue(transport.sent.isEmpty())
         assertTrue(finished.isEmpty())
     }
@@ -251,11 +255,35 @@ class ShareSessionTest {
         assertEquals(ShareSheetState.Sending(b, ShareSendPhase.CompanionText), share.state.value)
         assertFalse(share.handoff { _, _, _ -> true })
         yield()
+        assertEquals(1, diagnostics.recentEvents(query = "share.send.partial").size)
+        assertEquals(1, diagnostics.recentEvents(query = "share.send.complete").size)
         assertEquals(listOf(b.id), transport.uploaded)
         assertEquals(listOf(b.id to "caption", b.id to "caption"), transport.sent)
         assertEquals("share-id", transport.opIds.first())
         assertNotEquals(transport.opIds.first(), transport.opIds.last())
         assertEquals(listOf(b), finished)
+    }
+
+    @Test
+    fun openingDiagnosticsAfterFailedRetryIsNotCancellation() = runBlocking {
+        diagnostics.minLevel = DiagnosticLevel.INFO
+        transport.failText = true
+        val share = session()
+        share.select(b)
+        yield()
+        share.retry()
+        yield()
+        val failed = share.state.value as ShareSheetState.Failed
+        assertTrue(share.close(ShareCloseReason.DIAGNOSTICS))
+        assertFalse(share.close(ShareCloseReason.DESTROYED))
+        val events = diagnostics.recentEvents()
+        assertTrue(events.any { it.event == "share.target.resolved" })
+        assertTrue(events.any { it.event == "share.target.selected" })
+        assertEquals(2, events.count { it.event == "share.send.failed" })
+        assertFalse(events.any { it.event == "share.cancelled" })
+        val close = events.single { it.event == "share.closed" }
+        assertEquals(failed.diagnosticOpId, close.opId)
+        assertEquals("DIAGNOSTICS", close.fields["reason"])
     }
 
     private fun success(device: DeviceProfile) = TransferOutcome.Success(
@@ -289,7 +317,7 @@ class ShareSessionTest {
             if (failText) throw IOException("offline")
         }
 
-        override fun upload(deviceId: String, files: SharedPayload.Files, opId: String): TransferHandle {
+        override fun upload(deviceId: String, files: SharedPayload.Files, operation: DiagnosticOperationContext): TransferHandle {
             uploaded.add(deviceId)
             return TransferHandle("upload-id", { cancelCount++ }, outcome)
         }

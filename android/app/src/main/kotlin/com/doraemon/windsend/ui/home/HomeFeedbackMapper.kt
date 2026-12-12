@@ -130,7 +130,8 @@ internal object HomeFeedbackMapper {
                 } else {
                     R.string.transfer_cancelled
                 }
-                ActionFeedback(id = 0L, message = resources.getString(msgRes, outcome.deviceName))
+                val name = outcome.deviceName ?: resources.getString(R.string.transfer_target_device)
+                ActionFeedback(id = 0L, message = resources.getString(msgRes, name))
             }
 
             is TransferOutcome.Failed -> ActionFeedback(
@@ -142,7 +143,7 @@ internal object HomeFeedbackMapper {
         }
     }
 
-    fun fromCopyResult(resources: Resources, result: CopyActionResult): ActionFeedback? {
+    fun fromCopyResult(resources: Resources, result: CopyActionResult, opId: String): ActionFeedback? {
         return when (result) {
             is CopyActionResult.TextCopied -> when {
                 result.text.isEmpty() -> ActionFeedback(
@@ -153,6 +154,7 @@ internal object HomeFeedbackMapper {
                 !result.copiedToClipboard -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(R.string.device_copy_text_clipboard_failed),
+                    diagnosticOpId = opId,
                     isError = true,
                 )
 
@@ -217,6 +219,7 @@ internal object HomeFeedbackMapper {
         resources: Resources,
         device: DeviceProfile,
         result: SyncActionResult,
+        opId: String,
     ): ActionFeedback {
         return when (result) {
             is SyncActionResult.TextReceived -> when {
@@ -228,6 +231,7 @@ internal object HomeFeedbackMapper {
                 !result.copiedToClipboard -> ActionFeedback(
                     id = 0L,
                     message = resources.getString(R.string.device_sync_text_clipboard_failed, device.name),
+                    diagnosticOpId = opId,
                     isError = true,
                 )
 

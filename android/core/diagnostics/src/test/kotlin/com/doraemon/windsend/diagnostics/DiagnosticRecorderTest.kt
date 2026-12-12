@@ -25,6 +25,16 @@ class DiagnosticRecorderTest {
     }
 
     @Test
+    fun requestTimingSeparatesUserSelectionFromDispatchLatency() {
+        val share = RequestTiming("share_intent", startedNanos = 1_000_000L, selectedNanos = 15_001_000_000L)
+        val fields = share.dispatchFields(nowNanos = 15_008_000_000L)
+        assertEquals("15007", fields["entryToRequestMs"])
+        assertEquals("7", fields["selectionToRequestMs"])
+        val tap = RequestTiming("home_tap", startedNanos = 0L)
+        assertEquals(mapOf("entry" to "home_tap", "entryToRequestMs" to "8"), tap.dispatchFields(8_500_000L))
+    }
+
+    @Test
     fun `records operation trace with deterministic duration, redaction, and export bundle`() {
         val clock = FakeClock()
         val idGen = object : DiagnosticIdGenerator {

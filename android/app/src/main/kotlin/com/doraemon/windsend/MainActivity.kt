@@ -133,9 +133,11 @@ class MainActivity : ComponentActivity() {
                             level = DiagnosticLevel.DEBUG,
                             stage = DiagnosticStage.STARTUP,
                             event = "splash_gate.released",
-                            durationMs = splashGate.elapsedWaitMillis(),
                             fields = mapOf(
                                 "reason" to (splashGate.releaseReason?.wireName ?: "unknown"),
+                                // A busy first composition can outlast the gate before any draw is attempted.
+                                "gateToPreDrawMs" to splashGate.elapsedWaitMillis().toString(),
+                                "maxHoldMs" to StartupSplashGate.DEFAULT_MAX_HOLD_MS.toString(),
                             ),
                         )
                     }

@@ -52,10 +52,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
+import com.doraemon.windsend.diagnostics.OperationTrace
+import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
-import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -87,7 +90,7 @@ fun HomeScreen(
     activeTransfers: Map<String, ActiveTransferState>,
     onPostFeedback: (ActionFeedback) -> Unit,
     nextDiagnosticOpId: () -> String,
-    onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    onBeginDeviceAction: (deviceId: String, action: String) -> OperationTrace,
     onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
@@ -114,8 +117,8 @@ fun HomeScreen(
     onCopyFromDevice: suspend (String) -> CopyActionResult,
     onPushClipboardToDevice: suspend (String) -> PushActionResult,
     onSyncClipboardWithDevice: suspend (String) -> SyncActionResult,
-    onUploadFilesToDevice: (String, List<Uri>) -> Unit,
-    onUploadFolderToDevice: (String, Uri) -> Unit,
+    onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
+    onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
     onCancelDeviceTransfer: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -141,55 +144,52 @@ fun HomeScreen(
 
     val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
 
-    fun runDeviceTask(device: DeviceProfile, task: suspend () -> ActionFeedback?) {
+    fun runDeviceTask(
+        device: DeviceProfile,
+        action: String,
+        fromPullRefresh: Boolean = false,
+        task: suspend (opId: String) -> ActionFeedback?,
+    ) {
         if (device.id in busyDeviceIds) return
+        val timing = RequestTiming("home_tap")
+        val trace = onBeginDeviceAction(device.id, action)
+        val opId = trace.opId
         busyDeviceIds = busyDeviceIds + device.id
-        val opId = nextDiagnosticOpId()
-        scope.launch(DiagnosticOperationContext(opId)) {
-            val feedback = try {
-                task()
+        if (fromPullRefresh) pullRefreshingDeviceId = device.id
+        scope.launch(DiagnosticOperationContext(opId, timing)) {
+            try {
+                val feedback = task(opId)
+                when {
+                    feedback == null -> trace.complete("ui.device_action.transfer_submitted")
+                    feedback.isError -> trace.milestone("ui.device_action.feedback_error", DiagnosticLevel.WARN)
+                    else -> trace.complete("ui.device_action.complete")
+                }
+                if (feedback != null) onPostFeedback(feedback)
             } catch (err: CancellationException) {
+                trace.milestone("ui.device_action.cancelled", DiagnosticLevel.INFO)
                 throw err
             } catch (err: Throwable) {
-                if (err !is ProtocolException) {
-                    onRecordActionFailure(device.id, opId, err)
-                }
-                HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId)
+                trace.fail(
+                    errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+                    event = "ui.device_action.failed",
+                    fields = mapOf("errorType" to err::class.java.simpleName),
+                )
+                onPostFeedback(HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId))
             } finally {
                 busyDeviceIds = busyDeviceIds - device.id
-            }
-            if (feedback != null) {
-                onPostFeedback(feedback)
+                if (pullRefreshingDeviceId == device.id) pullRefreshingDeviceId = null
             }
         }
     }
 
     fun triggerSync(device: DeviceProfile, fromPullRefresh: Boolean) {
-        if (device.id in busyDeviceIds) return
-        busyDeviceIds = busyDeviceIds + device.id
-        if (fromPullRefresh) pullRefreshingDeviceId = device.id
-        val opId = nextDiagnosticOpId()
-        scope.launch(DiagnosticOperationContext(opId)) {
-            val feedback = try {
-                HomeFeedbackMapper.fromSyncResult(
-                    resources = resources,
-                    device = device,
-                    result = onSyncClipboardWithDevice(device.id),
-                )
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                if (err !is ProtocolException) {
-                    onRecordActionFailure(device.id, opId, err)
-                }
-                HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId)
-            } finally {
-                busyDeviceIds = busyDeviceIds - device.id
-                if (pullRefreshingDeviceId == device.id) {
-                    pullRefreshingDeviceId = null
-                }
-            }
-            onPostFeedback(feedback)
+        runDeviceTask(device, "syncClipboard", fromPullRefresh) { opId ->
+            HomeFeedbackMapper.fromSyncResult(
+                opId = opId,
+                resources = resources,
+                device = device,
+                result = onSyncClipboardWithDevice(device.id),
+            )
         }
     }
 
@@ -390,15 +390,16 @@ fun HomeScreen(
                                         activeTransfer = activeTransfers[device.id],
                                         onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
                                         onCopy = {
-                                            runDeviceTask(device) {
+                                            runDeviceTask(device, "copy") { opId ->
                                                 HomeFeedbackMapper.fromCopyResult(
+                                                    opId = opId,
                                                     resources = resources,
                                                     result = onCopyFromDevice(device.id),
                                                 )
                                             }
                                         },
                                         onPush = {
-                                            runDeviceTask(device) {
+                                            runDeviceTask(device, "push") {
                                                 HomeFeedbackMapper.fromPushResult(
                                                     resources = resources,
                                                     device = device,
@@ -421,7 +422,7 @@ fun HomeScreen(
                                         onCancelTransfer = { onCancelDeviceTransfer(device.id) },
                                         onQuickText = { onOpenTextComposer(device.id) },
                                         onPing = {
-                                            runDeviceTask(device) {
+                                            runDeviceTask(device, "ping") {
                                                 onPingDevice(device.id)
                                                 ActionFeedback(
                                                     id = 0L,

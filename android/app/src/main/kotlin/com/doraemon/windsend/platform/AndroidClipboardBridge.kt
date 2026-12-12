@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
 import kotlinx.coroutines.CancellationException
@@ -85,7 +86,7 @@ interface ClipboardBridge {
         maxBytes: Int = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
     ): ByteArray = readImagePayload(uri, mimeType).bytes
 
-    fun writeText(label: String, text: String): Boolean
+    fun writeText(label: String, text: String, opId: String? = null): Boolean
 
     fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
         return writeText(label, text)
@@ -238,13 +239,14 @@ class AndroidClipboardBridge(
             pngBytes
         }
 
-    override fun writeText(label: String, text: String): Boolean {
+    override fun writeText(label: String, text: String, opId: String?): Boolean {
         val manager = clipboardManager ?: return false
         return setPrimaryClipSafely(
             manager = manager,
             clip = ClipData.newPlainText(label, text),
             kind = "text",
             charLength = text.length,
+            opId = opId,
         )
     }
 
@@ -359,6 +361,7 @@ class AndroidClipboardBridge(
                 manager = manager,
                 clip = clipData,
                 kind = "image_uri",
+                opId = currentDiagnosticOpId(),
                 charLength = null,
             )
             if (wrote) contentUri else null
@@ -370,6 +373,7 @@ class AndroidClipboardBridge(
         clip: ClipData,
         kind: String,
         charLength: Int?,
+        opId: String? = null,
     ): Boolean {
         return try {
             manager.setPrimaryClip(clip)
@@ -388,6 +392,7 @@ class AndroidClipboardBridge(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.CLIPBOARD,
                 event = "clipboard.write.failed",
+                opId = opId,
                 fields = fields,
             )
             false

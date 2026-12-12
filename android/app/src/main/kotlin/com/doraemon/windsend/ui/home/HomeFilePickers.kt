@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalResources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
+import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.platform.ContentPickerRequest
 import com.doraemon.windsend.platform.FilePickerAttemptOutcome
 import com.doraemon.windsend.platform.FilePickerIntentFactory
@@ -23,6 +25,15 @@ import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.platform.OpenContentDocumentsContract
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
+
+// Android may recreate the entire process before dispatching the result. No URI or file
+// content belongs in saved state, only the user's original choice and correlation data.
+private data class PendingPicker(
+    val deviceId: String,
+    val opId: String,
+    val kind: String,
+    val startedNanos: Long,
+) : java.io.Serializable
 
 /**
  * Orchestrates Home file, photo/video, and folder pickers with saved target-device state,
@@ -42,8 +53,8 @@ internal class HomeFilePickers(
 
 @Composable
 internal fun rememberHomeFilePickers(
-    onUploadFilesToDevice: (String, List<Uri>) -> Unit,
-    onUploadFolderToDevice: (String, Uri) -> Unit,
+    onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
+    onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
     onPostFeedback: (ActionFeedback) -> Unit,
     nextDiagnosticOpId: () -> String,
     onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
@@ -55,15 +66,41 @@ internal fun rememberHomeFilePickers(
     val latestNextOpId by rememberUpdatedState(nextDiagnosticOpId)
     val latestRecordDiagnostic by rememberUpdatedState(onRecordPickerDiagnostic)
 
-    // Save across Activity state save/restore while an external picker Activity is in foreground.
-    var pendingTransferDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pending by rememberSaveable { mutableStateOf<PendingPicker?>(null) }
+
+    fun begin(deviceId: String, kind: String): String? {
+        if (pending != null) return null
+        val started = System.nanoTime()
+        val opId = latestNextOpId()
+        pending = PendingPicker(deviceId, opId, kind, started)
+        latestRecordDiagnostic(
+            PickerDiagnosticEvent(DiagnosticLevel.INFO, "ui.$kind.open", opId, deviceId),
+        )
+        return opId
+    }
+
+    fun consume(count: Int, upload: (String, DiagnosticOperationContext) -> Unit) {
+        val request = pending ?: return
+        pending = null
+        val returned = System.nanoTime()
+        val result = if (count == 0) "cancelled" else "selected"
+        latestRecordDiagnostic(
+            PickerDiagnosticEvent(
+                level = DiagnosticLevel.INFO,
+                event = "ui.${request.kind}.$result",
+                opId = request.opId,
+                deviceId = request.deviceId,
+                fields = mapOf("count" to count.toString()),
+            ),
+        )
+        if (count > 0) {
+            val timing = RequestTiming(request.kind, request.startedNanos, returned)
+            upload(request.deviceId, DiagnosticOperationContext(request.opId, timing))
+        }
+    }
 
     fun deliverPickedFiles(uris: List<Uri>) {
-        val targetDeviceId = pendingTransferDeviceId
-        pendingTransferDeviceId = null
-        if (targetDeviceId != null && uris.isNotEmpty()) {
-            latestUploadFiles(targetDeviceId, uris)
-        }
+        consume(uris.size) { id, operation -> latestUploadFiles(id, uris, operation) }
     }
 
     val openDocumentsLauncher = rememberLauncherForActivityResult(
@@ -87,10 +124,8 @@ internal fun rememberHomeFilePickers(
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
-        val targetDeviceId = pendingTransferDeviceId
-        pendingTransferDeviceId = null
-        if (targetDeviceId != null && treeUri != null) {
-            latestUploadFolder(targetDeviceId, treeUri)
+        consume(if (treeUri != null) 1 else 0) { id, operation ->
+            latestUploadFolder(id, checkNotNull(treeUri), operation)
         }
     }
 
@@ -102,8 +137,8 @@ internal fun rememberHomeFilePickers(
         folderPickerLauncher,
     ) {
         HomeFilePickers(
-            launchFiles = { deviceId, preference ->
-                pendingTransferDeviceId = deviceId
+            launchFiles = launch@{ deviceId, preference ->
+                val opId = begin(deviceId, "file_picker") ?: return@launch
                 val outcome = FilePickerLaunchCoordinator.launchFilePicker(
                     preference = preference,
                     launchSystemDocument = { openDocumentsLauncher.launch(arrayOf("*/*")) },
@@ -121,6 +156,7 @@ internal fun rememberHomeFilePickers(
                                 PickerDiagnosticEvent(
                                     level = DiagnosticLevel.WARN,
                                     event = "ui.file_picker.fallback",
+                                    opId = opId,
                                     deviceId = deviceId,
                                     fields = mapOf(
                                         "configuredMode" to fallbackFrom.wireMode,
@@ -133,8 +169,7 @@ internal fun rememberHomeFilePickers(
                     }
 
                     is FilePickerAttemptOutcome.Failed -> {
-                        pendingTransferDeviceId = null
-                        val opId = latestNextOpId()
+                        pending = null
                         val customPkg = (outcome.configuredPreference as? FilePickerPreference.CustomApp)?.packageName
                         val fields = LinkedHashMap<String, String>(5).apply {
                             put("configuredMode", outcome.configuredPreference.wireMode)
@@ -171,8 +206,8 @@ internal fun rememberHomeFilePickers(
                     }
                 }
             },
-            launchMedia = { deviceId ->
-                pendingTransferDeviceId = deviceId
+            launchMedia = launch@{ deviceId ->
+                val opId = begin(deviceId, "media_picker") ?: return@launch
                 val outcome = FilePickerLaunchCoordinator.launchGuarded(
                     primary = {
                         visualMediaLauncher.launch(
@@ -193,6 +228,7 @@ internal fun rememberHomeFilePickers(
                                 PickerDiagnosticEvent(
                                     level = DiagnosticLevel.WARN,
                                     event = "ui.media_picker.fallback",
+                                    opId = opId,
                                     deviceId = deviceId,
                                     fields = mapOf(
                                         "fallbackAction" to Intent.ACTION_GET_CONTENT,
@@ -204,8 +240,7 @@ internal fun rememberHomeFilePickers(
                     }
 
                     is GuardedPickerAttemptOutcome.Failed -> {
-                        pendingTransferDeviceId = null
-                        val opId = latestNextOpId()
+                        pending = null
                         latestRecordDiagnostic(
                             PickerDiagnosticEvent(
                                 level = DiagnosticLevel.ERROR,
@@ -231,14 +266,13 @@ internal fun rememberHomeFilePickers(
                     }
                 }
             },
-            launchFolder = { deviceId ->
-                pendingTransferDeviceId = deviceId
+            launchFolder = launch@{ deviceId ->
+                val opId = begin(deviceId, "folder_picker") ?: return@launch
                 val outcome = FilePickerLaunchCoordinator.launchGuarded(
                     primary = { folderPickerLauncher.launch(null) },
                 )
                 if (outcome is GuardedPickerAttemptOutcome.Failed) {
-                    pendingTransferDeviceId = null
-                    val opId = latestNextOpId()
+                    pending = null
                     latestRecordDiagnostic(
                         PickerDiagnosticEvent(
                             level = DiagnosticLevel.ERROR,

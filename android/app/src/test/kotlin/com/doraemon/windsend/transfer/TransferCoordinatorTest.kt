@@ -3,7 +3,9 @@ package com.doraemon.windsend.transfer
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -319,7 +321,7 @@ class TransferCoordinatorTest {
             // 1. Pre-executor storage permission error during resolveBatch
             val permOutcome = coordinator.startUpload(
                 deviceId = dev.id,
-                opId = "op-perm-1",
+                operation = DiagnosticOperationContext("op-perm-1"),
                 resolveBatch = { throw SecurityException("SAF grant revoked") },
             ).awaitOutcome() as TransferOutcome.Failed
             assertEquals(TransferFailureKind.PROTOCOL_OR_IO, permOutcome.failureKind)
@@ -332,14 +334,16 @@ class TransferCoordinatorTest {
             val payload = ByteArray(1024) { 9 }
             val relayOutcome = coordinator.startUpload(
                 deviceId = dev.id,
-                opId = "op-relay-2",
+                operation = DiagnosticOperationContext("op-relay-2", RequestTiming("file_picker", selectedNanos = System.nanoTime())),
                 resolveBatch = { ResolvedUploadBatch(singleFilePlan("a.bin", payload)) },
             ).awaitOutcome() as TransferOutcome.Failed
             assertEquals(TransferFailureKind.PROTOCOL_OR_IO, relayOutcome.failureKind)
             assertEquals(DiagnosticErrorKind.RELAY_DEVICE_OFFLINE, relayOutcome.errorKind)
             assertEquals("op-relay-2", relayOutcome.diagnosticOpId)
             val relayEvents = diagnostics.recentEvents(query = "op-relay-2").map { it.event }
-            assertTrue("device_action.pasteFile.start" in relayEvents)
+            val dispatch = diagnostics.recentEvents(query = "op-relay-2").single { it.event == "device_action.pasteFile.start" }
+            assertEquals("file_picker", dispatch.fields["entry"])
+            assertTrue(dispatch.fields.getValue("selectionToRequestMs").toLong() >= 0L)
             assertTrue("transfer.upload.start" in relayEvents)
             assertTrue("transfer.upload.failed" in relayEvents)
             assertTrue("device_action.pasteFile.failed" in relayEvents)
@@ -401,7 +405,7 @@ class TransferCoordinatorTest {
                 val result = writer.use {
                     coordinator.startUpload(
                         deviceId = dev.id,
-                        opId = opId,
+                        operation = DiagnosticOperationContext(opId),
                         resolveBatch = { ResolvedUploadBatch(UploadPlan(listOf(entry))) },
                     ).awaitOutcome()
                 } as TransferOutcome.Failed
@@ -456,7 +460,7 @@ class TransferCoordinatorTest {
                 val result = coordinator.startUpload(
                     deviceId = dev.id,
                     startKind = TransferStartKind.FOLDER_UPLOAD,
-                    opId = opId,
+                    operation = DiagnosticOperationContext(opId),
                     resolveBatch = { throw FolderScanException(reason, directoryIndex = 3, rowsRead = 2) },
                 ).awaitOutcome() as TransferOutcome.Failed
                 assertEquals(expected, result.failureKind)
@@ -673,7 +677,7 @@ class TransferCoordinatorTest {
 
             val uploadOutcome = coordinator.startUpload(
                 deviceId = dev.id,
-                opId = "op-up-hist",
+                operation = DiagnosticOperationContext("op-up-hist"),
                 emitGlobalCompletionEvent = false,
                 resolveBatch = { ResolvedUploadBatch(singleFilePlan("notes.txt", ByteArray(512))) },
             ).awaitOutcome()
@@ -681,7 +685,7 @@ class TransferCoordinatorTest {
 
             val downloadOutcome = coordinator.startDownload(
                 deviceId = dev.id,
-                opId = "op-dl-hist",
+                operation = DiagnosticOperationContext("op-dl-hist"),
                 items = listOf(RouteTransferInfo(remotePath, fileBytes.size.toLong(), PathType.FILE)),
             ).awaitOutcome()
             assertTrue(downloadOutcome is TransferOutcome.Success)
@@ -777,7 +781,7 @@ class TransferCoordinatorTest {
         val handle = coordinator.startUpload(
             deviceId = target.id,
             retainedUriStrings = grants,
-            opId = "picker-id",
+            operation = DiagnosticOperationContext("picker-id"),
             resolveBatch = {
                 resolutions++
                 assertEquals(target.name, coordinator.activeTransfers.value[target.id]?.deviceName)
@@ -787,6 +791,7 @@ class TransferCoordinatorTest {
         yield()
         assertEquals(0, resolutions)
         assertEquals(TransferPhase.PREPARING, coordinator.activeTransfers.value[target.id]?.phase)
+        assertEquals(null, coordinator.activeTransfers.value[target.id]?.deviceName)
         assertEquals(grants, coordinator.activeRetainedUriStrings())
         val duplicate = coordinator.startUpload(target.id, { error("duplicate") }).awaitOutcome()
         assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (duplicate as TransferOutcome.Failed).failureKind)

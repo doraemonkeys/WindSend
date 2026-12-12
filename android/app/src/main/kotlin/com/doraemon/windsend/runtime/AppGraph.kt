@@ -523,7 +523,7 @@ class AppGraph(
         deviceId: String,
         uris: List<Uri>,
         emitGlobalCompletionEvent: Boolean = true,
-        opId: String? = null,
+        operation: DiagnosticOperationContext? = null,
         uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
         val contentUriStrings = TransferForegroundService.filterGrantableContentUris(uris)
@@ -533,7 +533,7 @@ class AppGraph(
             resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
-            opId = opId,
+            operation = operation,
             retainedUriStrings = contentUriStrings,
         )
     }
@@ -542,7 +542,7 @@ class AppGraph(
         deviceId: String,
         treeUri: Uri,
         emitGlobalCompletionEvent: Boolean = true,
-        opId: String? = null,
+        operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
         val contentUriStrings = TransferForegroundService.filterGrantableContentUris(listOf(treeUri))
             .map(Uri::toString)
@@ -551,7 +551,7 @@ class AppGraph(
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
             startKind = TransferStartKind.FOLDER_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
-            opId = opId,
+            operation = operation,
             retainedUriStrings = contentUriStrings,
         )
     }

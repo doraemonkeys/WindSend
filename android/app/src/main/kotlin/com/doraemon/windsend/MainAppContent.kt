@@ -203,8 +203,13 @@ internal fun MainAppContent(
                         activeTransfers = activeTransfers,
                         onPostFeedback = ::postFeedback,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
-                        onRecordActionFailure = { deviceId, opId, err ->
-                            recordUiFailure(graph, "ui.device_action.failed", deviceId, opId, err)
+                        onBeginDeviceAction = { deviceId, action ->
+                            graph.diagnostics.startOperation(
+                                stage = DiagnosticStage.UI,
+                                event = "ui.device_action.start",
+                                deviceId = deviceId,
+                                fields = mapOf("action" to action),
+                            )
                         },
                         onRecordPickerDiagnostic = { event -> recordPickerDiagnostic(graph, event) },
                         onToggleBrightness = {
@@ -249,11 +254,11 @@ internal fun MainAppContent(
                         onSyncClipboardWithDevice = { deviceId ->
                             graph.deviceOperations.syncClipboardWithDevice(deviceId)
                         },
-                        onUploadFilesToDevice = { deviceId, uris ->
-                            graph.startFileUpload(deviceId = deviceId, uris = uris)
+                        onUploadFilesToDevice = { deviceId, uris, operation ->
+                            graph.startFileUpload(deviceId = deviceId, uris = uris, operation = operation)
                         },
-                        onUploadFolderToDevice = { deviceId, treeUri ->
-                            graph.startFolderUpload(deviceId = deviceId, treeUri = treeUri)
+                        onUploadFolderToDevice = { deviceId, treeUri, operation ->
+                            graph.startFolderUpload(deviceId = deviceId, treeUri = treeUri, operation = operation)
                         },
                         onCancelDeviceTransfer = graph::cancelDeviceTransfer,
                     )

@@ -92,7 +92,7 @@ class TransferCoordinator(
         resolveBatch: suspend () -> ResolvedUploadBatch,
         startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
         emitGlobalCompletionEvent: Boolean = true,
-        opId: String? = null,
+        operation: DiagnosticOperationContext? = null,
         retainedUriStrings: List<String> = emptyList(),
     ): TransferHandle {
         return launchDeviceTransfer(
@@ -102,7 +102,7 @@ class TransferCoordinator(
             initialTotalBytes = 0L,
             initialTotalFiles = 0,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
-            opId = opId,
+            operation = operation,
             retainedUriStrings = retainedUriStrings,
         ) { transferId, diagnosticOpId, profile ->
             executeUpload(
@@ -119,7 +119,7 @@ class TransferCoordinator(
         deviceId: String,
         items: List<RouteTransferInfo>,
         emitGlobalCompletionEvent: Boolean = true,
-        opId: String? = null,
+        operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
         val plan = DownloadPlan.fromServerItems(items)
         return launchDeviceTransfer(
@@ -129,7 +129,7 @@ class TransferCoordinator(
             initialTotalBytes = plan.totalBytes,
             initialTotalFiles = plan.totalFiles,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
-            opId = opId,
+            operation = operation,
         ) { transferId, diagnosticOpId, profile ->
             executeDownload(
                 transferId = transferId,
@@ -166,38 +166,37 @@ class TransferCoordinator(
         initialTotalBytes: Long,
         initialTotalFiles: Int,
         emitGlobalCompletionEvent: Boolean,
-        opId: String?,
+        operation: DiagnosticOperationContext?,
         retainedUriStrings: List<String> = emptyList(),
         runTransfer: suspend (transferId: String, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
     ): TransferHandle {
         val initialDevices = devices.value
         val initialProfile = (initialDevices as? DeviceStoreState.Ready)?.findById(deviceId)
-        val initialName = initialProfile?.name ?: deviceId
+        // A UUID is a routing key, never a display name while the picker result awaits storage.
+        val initialName = initialProfile?.name
         val transferId = UUID.randomUUID().toString()
-        val diagnosticOpId = opId?.takeIf { it.isNotBlank() } ?: diagnostics.nextOperationId()
+        val context = operation ?: DiagnosticOperationContext(diagnostics.nextOperationId())
+        val diagnosticOpId = context.opId
         val outcomeDeferred = CompletableDeferred<TransferOutcome>()
 
-        fun rejection(kind: TransferFailureKind): TransferOutcome.Failed {
-            val error = if (kind == TransferFailureKind.DEVICE_LOAD_FAILED) {
-                DiagnosticErrorKind.IO_SOURCE
-            } else {
-                DiagnosticErrorKind.UNKNOWN
-            }
+        fun rejection(reason: Rejection): TransferOutcome.Failed {
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
-                event = when (kind) {
-                    TransferFailureKind.DEVICE_BUSY_LOCAL -> "transfer.rejected.device_busy"
-                    TransferFailureKind.DEVICE_LOAD_FAILED -> "transfer.rejected.device_load_failed"
-                    TransferFailureKind.DEVICE_NOT_FOUND -> "transfer.rejected.device_not_found"
-                    else -> error("Unexpected rejection: $kind")
-                },
+                event = reason.event,
                 opId = diagnosticOpId,
                 deviceId = deviceId,
-                errorKind = error,
+                errorKind = reason.error,
                 fields = mapOf("direction" to direction.name),
             )
-            return TransferOutcome.Failed(deviceId, initialName, direction, kind, error, diagnosticOpId)
+            return TransferOutcome.Failed(
+                deviceId = deviceId,
+                deviceName = initialName,
+                direction = direction,
+                failureKind = reason.kind,
+                errorKind = reason.error,
+                diagnosticOpId = diagnosticOpId,
+            )
         }
 
         fun deliver(outcome: TransferOutcome) {
@@ -207,14 +206,14 @@ class TransferCoordinator(
             }
         }
 
-        fun reject(kind: TransferFailureKind): TransferHandle {
-            deliver(rejection(kind))
+        fun reject(reason: Rejection): TransferHandle {
+            deliver(rejection(reason))
             return TransferHandle(transferId, {}, outcomeDeferred)
         }
 
-        if (initialDevices == DeviceStoreState.Failed) return reject(TransferFailureKind.DEVICE_LOAD_FAILED)
+        if (initialDevices == DeviceStoreState.Failed) return reject(Rejection.LOAD_FAILED)
         if (initialDevices is DeviceStoreState.Ready && initialProfile == null) {
-            return reject(TransferFailureKind.DEVICE_NOT_FOUND)
+            return reject(Rejection.MISSING)
         }
 
         val initialState = ActiveTransferState(
@@ -243,6 +242,22 @@ class TransferCoordinator(
                 }
                 updated
             }
+            diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.TRANSFER,
+                event = when (outcome) {
+                    is TransferOutcome.Cancelled -> "transfer.cancelled"
+                    is TransferOutcome.Success -> "transfer.complete"
+                    is TransferOutcome.Failed -> "transfer.failed"
+                },
+                opId = diagnosticOpId,
+                deviceId = deviceId,
+                fields = buildMap {
+                    put("direction", direction.name)
+                    put("transferId", transferId)
+                    if (outcome is TransferOutcome.Failed) put("failure", outcome.failureKind.name)
+                },
+            )
             runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
             deliver(outcome)
         }
@@ -253,12 +268,16 @@ class TransferCoordinator(
                 false
             } else {
                 val created = scope.launch(
-                    context = DiagnosticOperationContext(diagnosticOpId),
+                    context = context,
                     start = CoroutineStart.LAZY,
                 ) {
                     // Claim the device and retain URI grants before suspending. Cancellation and
                     // duplicate starts then behave exactly as during any other preparation work.
-                    if (initialDevices == DeviceStoreState.Loading) {
+                    if (initialProfile != null) {
+                        finalizeTransfer(runTransfer(transferId, diagnosticOpId, initialProfile))
+                        return@launch
+                    }
+                    if (devices.value == DeviceStoreState.Loading) {
                         diagnostics.record(
                             level = DiagnosticLevel.INFO,
                             stage = DiagnosticStage.TRANSFER,
@@ -271,12 +290,10 @@ class TransferCoordinator(
                     ensureActive()
                     val profile = (snapshot as? DeviceStoreState.Ready)?.findById(deviceId)
                     val outcome = when {
-                        snapshot == DeviceStoreState.Failed -> rejection(TransferFailureKind.DEVICE_LOAD_FAILED)
-                        profile == null -> rejection(TransferFailureKind.DEVICE_NOT_FOUND)
+                        snapshot == DeviceStoreState.Failed -> rejection(Rejection.LOAD_FAILED)
+                        profile == null -> rejection(Rejection.MISSING)
                         else -> {
-                            if (profile.name != initialName) {
-                                updateTransferState(deviceId, transferId) { it.copy(deviceName = profile.name) }
-                            }
+                            updateTransferState(deviceId, transferId) { it.copy(deviceName = profile.name) }
                             runTransfer(transferId, diagnosticOpId, profile)
                         }
                     }
@@ -293,7 +310,7 @@ class TransferCoordinator(
                 true
             }
         }
-        if (!claimed) return reject(TransferFailureKind.DEVICE_BUSY_LOCAL)
+        if (!claimed) return reject(Rejection.BUSY)
         val job = launchedJob!!
         // Safety net for CoroutineStart.LAZY: if the job or parent scope is cancelled before
         // start() executes the body, invokeOnCompletion still runs and releases the per-device lock.
@@ -647,6 +664,16 @@ class TransferCoordinator(
             if (existing.transferId != transferId) return@update current
             current + (deviceId to transform(existing))
         }
+    }
+
+    private enum class Rejection(
+        val kind: TransferFailureKind,
+        val event: String,
+        val error: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,
+    ) {
+        BUSY(TransferFailureKind.DEVICE_BUSY_LOCAL, "transfer.rejected.device_busy"),
+        MISSING(TransferFailureKind.DEVICE_NOT_FOUND, "transfer.rejected.device_not_found"),
+        LOAD_FAILED(TransferFailureKind.DEVICE_LOAD_FAILED, "transfer.rejected.device_load_failed", DiagnosticErrorKind.IO_SOURCE),
     }
 
     private data class ActiveJobEntry(

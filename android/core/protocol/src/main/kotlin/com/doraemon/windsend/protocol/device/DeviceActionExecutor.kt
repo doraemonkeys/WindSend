@@ -10,6 +10,7 @@ import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * Unified high-frequency action execution engine mirroring WindSend's single-retry LAN rediscovery
@@ -42,16 +43,19 @@ class DeviceActionExecutor(
         var profile = resolveProfile()
             ?: throw IllegalStateException("Device '$deviceId' no longer exists")
         val runtimeState = runtimeRegistry.stateFor(profile.id)
+        val operation = coroutineContext[DiagnosticOperationContext]
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.CONNECTION,
             event = "device_action.$actionName.start",
-            opId = currentDiagnosticOpId(),
+            opId = operation?.opId,
             deviceId = profile.id,
-            fields = mapOf(
-                "autoSelect" to profile.autoSelect.toString(),
-                "endpoint" to profile.displayAuthority,
-                "relayEnabled" to profile.canUseRelay.toString(),
-            ),
+            fields = buildMap {
+                // Measure once at dispatch, before any retries, after URI and route preparation.
+                operation?.requestTiming?.let { putAll(it.dispatchFields()) }
+                put("autoSelect", profile.autoSelect.toString())
+                put("endpoint", profile.displayAuthority)
+                put("relayEnabled", profile.canUseRelay.toString())
+            },
         )
 
         return withContext(DiagnosticOperationContext(trace.opId)) {

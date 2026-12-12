@@ -110,7 +110,7 @@ object TransferNotificationManager {
 
         val primary = activeTransfers.firstOrNull()
         val title = when {
-            primary == null -> context.getString(R.string.transfer_notification_title_generic)
+            primary?.deviceName == null -> context.getString(R.string.transfer_notification_title_generic)
             activeTransfers.size > 1 -> context.resources.getQuantityString(
                 R.plurals.transfer_notification_title_multi,
                 activeTransfers.size,
@@ -295,7 +295,7 @@ object TransferNotificationManager {
                     R.string.transfer_result_upload_failed_title
                 }
                 Triple(
-                    context.getString(titleRes, outcome.deviceName),
+                    context.getString(titleRes, outcome.deviceName ?: context.getString(R.string.transfer_target_device)),
                     UserErrorMessageMapper.formatTransferFailure(context.resources, outcome),
                     createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
                 )

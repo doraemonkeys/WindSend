@@ -5,6 +5,7 @@ import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.data.awaitSettled
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -36,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 sealed interface CopyActionResult {
     data class TextCopied(
@@ -327,7 +329,7 @@ class DeviceOperations(
                     )
                 }
                 val copied = withContext(Dispatchers.Main.immediate) {
-                    clipboardBridge.writeText("WindSend", payload.text)
+                    clipboardBridge.writeText("WindSend", payload.text, opId)
                 }
                 CopyActionResult.TextCopied(text = payload.text, copiedToClipboard = copied)
             }
@@ -364,7 +366,7 @@ class DeviceOperations(
                     deviceId = deviceId,
                     items = payload.items,
                     emitGlobalCompletionEvent = true,
-                    opId = opId,
+                    operation = opId?.let { DiagnosticOperationContext(it) },
                 )
                 CopyActionResult.DownloadStarted(
                     fileCount = plan.totalFiles,
@@ -433,7 +435,7 @@ class DeviceOperations(
                     },
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
                     emitGlobalCompletionEvent = true,
-                    opId = currentDiagnosticOpId(),
+                    operation = coroutineContext[DiagnosticOperationContext],
                     retainedUriStrings = listOf(content.uri.toString()),
                 )
                 PushActionResult.TransferStarted(isImage = true, itemCount = 1)
@@ -445,7 +447,7 @@ class DeviceOperations(
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
                     startKind = TransferStartKind.FILE_UPLOAD,
                     emitGlobalCompletionEvent = true,
-                    opId = currentDiagnosticOpId(),
+                    operation = coroutineContext[DiagnosticOperationContext],
                     retainedUriStrings = content.uris.map { it.toString() },
                 )
                 PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
@@ -536,7 +538,7 @@ class DeviceOperations(
                         diagnosticOpId = opId,
                     )
                     copiedToClipboard = withContext(Dispatchers.Main.immediate) {
-                        clipboardBridge.writeText("WindSend", swapped.text)
+                        clipboardBridge.writeText("WindSend", swapped.text, opId)
                     }
                 }
                 SyncActionResult.TextReceived(

@@ -44,6 +44,7 @@ class ShareReceiverActivity : ComponentActivity() {
     private lateinit var session: ShareSession
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val intentNanos = System.nanoTime()
         val startedMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         suppressActivityOpenTransition()
@@ -92,6 +93,7 @@ class ShareReceiverActivity : ComponentActivity() {
             transport = AppShareTransport(graph),
             diagnostics = graph.diagnostics,
             shareOpId = shareOpId,
+            intentNanos = intentNanos,
             onFinished = ::completeAndFinish,
             retryDeviceLoad = { graph.retryDeviceLoad().join() },
         )
@@ -154,13 +156,14 @@ class ShareReceiverActivity : ComponentActivity() {
                         },
                         onOpenMainApp = {
                             openMainApp(
+                                ShareCloseReason.OPEN_APP,
                                 Intent(this, MainActivity::class.java).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                 },
                             )
                         },
                         onOpenDiagnostics = { opId ->
-                            openMainApp(MainActivity.createDiagnosticsIntent(this, opId))
+                            openMainApp(ShareCloseReason.DIAGNOSTICS, MainActivity.createDiagnosticsIntent(this, opId))
                         },
                         onDismiss = ::dismissWithAnimation,
                     )
@@ -181,7 +184,7 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::session.isInitialized) session.cancel()
+        if (::session.isInitialized) session.close(ShareCloseReason.DESTROYED)
         super.onDestroy()
     }
 
@@ -254,15 +257,15 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun dismissWithAnimation() {
-        if (isFinishing || !session.cancel()) return
+        if (isFinishing || !session.close(ShareCloseReason.DISMISS)) return
         lifecycleScope.launch {
             delay(SHARE_SHEET_EXIT_MS.toLong())
             finishImmediately()
         }
     }
 
-    private fun openMainApp(intent: Intent) {
-        if (!session.cancel()) return
+    private fun openMainApp(reason: ShareCloseReason, intent: Intent) {
+        if (!session.close(reason)) return
         startActivity(intent)
         finishImmediately()
     }
