@@ -28,8 +28,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
@@ -124,8 +124,7 @@ internal fun MainAppContent(
         graph.acknowledgeForegroundTransferCompletion(nextEvent.transferId)
     }
 
-    // Surface previous-session crash once via the existing non-blocking bottom bar so Home cards
-    // never shift and immediate Copy/Push taps stay completely unobstructed.
+    // A crash notice must not shift Home cards or block immediate Copy/Push taps.
     LaunchedEffect(pendingCrashNotice, route, localizedResources) {
         if (pendingCrashNotice == null) return@LaunchedEffect
         if (route !is AppRoute.Diagnostics) {
@@ -167,11 +166,8 @@ internal fun MainAppContent(
     }
 
     // Keep a single timeout when a result follows the user into another screen.
-    val window = LocalConfiguration.current
-    val useTitle = window.screenHeightDp < MIN_OVERLAY_HEIGHT_DP && when (route) {
-        AppRoute.Home -> true
-        is AppRoute.TextComposer -> window.screenWidthDp >= MIN_SPLIT_TITLE_WIDTH_DP
-        else -> false
+    val useTitle = route is AppRoute.TextComposer && LocalWindowInfo.current.containerDpSize.let { window ->
+        window.height < MIN_OVERLAY_HEIGHT && window.width >= MIN_SPLIT_TITLE_WIDTH
     }
     val feedbackActions = FeedbackActions(
         onOpen = { target ->
@@ -245,7 +241,6 @@ internal fun MainAppContent(
     val saveableStateHolder = rememberSaveableStateHolder()
     val feedbackBottomClearance by animateDpAsState(
         targetValue = when (route) {
-            AppRoute.Home -> HOME_FAB_FEEDBACK_CLEARANCE_DP
             is AppRoute.ClipboardSync -> SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP
             else -> 0.dp
         },
@@ -277,7 +272,8 @@ internal fun MainAppContent(
                 when (current) {
                     AppRoute.Home -> HomeScreen(
                         isDarkTheme = effectiveDark,
-                        feedbackTitle = feedbackTitle,
+                        feedback = activeFeedback.takeIf { route == AppRoute.Home },
+                        feedbackActions = feedbackActions,
                         settings = settings,
                         deviceStoreState = deviceStoreState,
                         onRetryDeviceLoad = { graph.retryDeviceLoad() },
@@ -549,7 +545,7 @@ internal fun MainAppContent(
             }
         }
 
-        if (!useTitle) {
+        if (route != AppRoute.Home && !useTitle) {
             ActionFeedbackBar(
                 feedback = activeFeedback,
                 actions = feedbackActions,
@@ -601,8 +597,6 @@ private fun recordPickerDiagnostic(
 
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160
-// Space for the app bar, expanded first card, actionable feedback, FAB and system bars.
-private const val MIN_OVERLAY_HEIGHT_DP = 600
-private const val MIN_SPLIT_TITLE_WIDTH_DP = 600
-private val HOME_FAB_FEEDBACK_CLEARANCE_DP = 76.dp
+private val MIN_OVERLAY_HEIGHT = 600.dp
+private val MIN_SPLIT_TITLE_WIDTH = 600.dp
 private val SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP = 76.dp

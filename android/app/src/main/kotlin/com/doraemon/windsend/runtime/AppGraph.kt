@@ -29,7 +29,6 @@ import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
-import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ProcessForegroundTracker
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
@@ -196,7 +195,7 @@ class AppGraph(
     val pendingForegroundTransferCompletions: StateFlow<List<TransferCompletionEvent>> =
         transferCompletionRouter.pendingForegroundEvents
 
-    val clipboardBridge: ClipboardBridge by lazy {
+    val clipboardBridge: AndroidClipboardBridge by lazy {
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
     }
     val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
@@ -309,17 +308,7 @@ class AppGraph(
                     preferDirectFirst = preferDirectFirst,
                 )
             },
-            onSingleImageDownloaded = { saved ->
-                if (saved.sizeBytes > ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES) {
-                    false
-                } else {
-                    clipboardBridge.writeImageFromUri(
-                        sourceUri = saved.locationUri.toUri(),
-                        fileName = saved.displayName,
-                        mimeType = saved.mimeType,
-                    ) != null
-                }
-            },
+            downloadClipboard = clipboardBridge,
             awaitEnvironmentReady = { profile ->
                 awaitTransferEnvironmentReady(needsNetworkSnapshot = profile.canUseRelay || profile.autoSelect)
             },

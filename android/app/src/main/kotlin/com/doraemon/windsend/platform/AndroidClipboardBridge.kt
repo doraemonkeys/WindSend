@@ -12,12 +12,16 @@ import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.WireFrameCodec
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
+import com.doraemon.windsend.transfer.DownloadClipboard
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -122,17 +126,15 @@ interface ClipboardBridge {
  * Native Android clipboard adapter supporting text, image URIs, and file URIs without corrupting
  * image URIs via `coerceToText()`.
  *
- * Clipboard image writes intentionally publish a `FileProvider` URI from a small bounded cache
- * directory (`cacheDir/clipboard-share/`, capped at 3 files) rather than raw `MediaStore` or SAF
- * URIs: `MediaStore` does not allow third-party apps to grant temporary URI read permissions via
- * `ClipboardService`, whereas `FileProvider` grants reliably across Android 8–16 IMEs & chat apps.
+ * Committed downloads already have a durable URI. Providers that cannot delegate read access
+ * through ClipboardService need a bounded FileProvider fallback.
  */
 class AndroidClipboardBridge(
     private val context: Context,
     private val diagnostics: DiagnosticRecorder? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-) : ClipboardBridge {
+) : ClipboardBridge, DownloadClipboard {
     private val clipboardManager: ClipboardManager?
         get() = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
@@ -315,16 +317,66 @@ class AndroidClipboardBridge(
         return setClipboardUri(contentUri, mimeType)
     }
 
+    override suspend fun publish(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult {
+        val uri = item.locationUri.toUri()
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return DownloadClipboardResult.FAILED
+        val clip = withContext(ioDispatcher) {
+            context.contentResolver.openInputStream(uri)?.use { prepareDownloadClip(item, it) }
+        } ?: return DownloadClipboardResult.FAILED
+
+        return clip.publish(write = { writeDownloadClip(it, requestedAtMillis) }) {
+            mirrorFile(uri, item.displayName, item.mimeType, ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES)
+                ?.toString()
+        }
+    }
+
+    private suspend fun writeDownloadClip(
+        clip: DownloadClip,
+        requestedAtMillis: Long,
+    ): DownloadClipboardResult = withContext(mainDispatcher) {
+        // Recheck after any slow provider I/O without reading the user's clipboard payload.
+        val timestamp = readPrimaryClipTimestamp()
+        if (timestamp != null && timestamp > requestedAtMillis) {
+            return@withContext DownloadClipboardResult.NEWER_CLIP
+        }
+        when (clip) {
+            is DownloadClip.Text -> if (writeText(CLIP_LABEL, clip.value, currentDiagnosticOpId())) {
+                DownloadClipboardResult.TEXT
+            } else DownloadClipboardResult.FAILED
+            is DownloadClip.File -> if (setClipboardUri(clip.uri.toUri(), clip.mimeType) != null) {
+                DownloadClipboardResult.FILE
+            } else DownloadClipboardResult.FAILED
+        }
+    }
+
     override suspend fun writeImageFromUri(
         sourceUri: Uri,
         fileName: String,
         mimeType: String,
         maxBytes: Long,
     ): Uri? {
-        val contentUri = withContext(ioDispatcher) {
+        val mirror = try {
+            mirrorFile(sourceUri, fileName, mimeType, maxBytes)
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            diagnostics?.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.CLIPBOARD,
+                event = "clipboard.image.mirror_failed",
+                opId = currentDiagnosticOpId(),
+                fields = mapOf("errorType" to err.javaClass.simpleName),
+            )
+            null
+        } ?: return null
+        return setClipboardUri(mirror, mimeType)
+    }
+
+    private suspend fun mirrorFile(sourceUri: Uri, fileName: String, mimeType: String, maxBytes: Long): Uri? =
+        withContext(ioDispatcher) {
             val resolver = context.contentResolver
-            val input = resolver.openInputStream(sourceUri) ?: return@withContext null
             val target = prepareClipboardCacheFile(fileName, mimeType)
+            val input = resolver.openInputStream(sourceUri) ?: return@withContext null
             var copied = 0L
             try {
                 input.use { stream ->
@@ -346,21 +398,18 @@ class AndroidClipboardBridge(
                 }
             } catch (err: Throwable) {
                 runCatching { target.delete() }
-                return@withContext null
+                throw err
             }
             if (copied == 0L) {
                 runCatching { target.delete() }
                 return@withContext null
             }
             pruneOldCacheFiles(keepFile = target)
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
-        } ?: return null
-
-        return setClipboardUri(contentUri, mimeType)
-    }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target, fileName)
+        }
 
     private suspend fun setClipboardUri(contentUri: Uri, mimeType: String): Uri? {
-        val effectiveMime = mimeType.ifBlank { MIME_PNG }
+        val effectiveMime = mimeType.ifBlank { FileActionLauncher.DEFAULT_MIME_TYPE }
         return withContext(mainDispatcher) {
             val manager = clipboardManager ?: return@withContext null
             val description = ClipDescription(CLIP_LABEL, arrayOf(effectiveMime))
@@ -368,7 +417,7 @@ class AndroidClipboardBridge(
             val wrote = setPrimaryClipSafely(
                 manager = manager,
                 clip = clipData,
-                kind = "image_uri",
+                kind = "file_uri",
                 opId = currentDiagnosticOpId(),
                 charLength = null,
             )
@@ -413,7 +462,7 @@ class AndroidClipboardBridge(
             dir.mkdirs()
         }
         val cleanBase = TransferPathSanitizer.sanitizeFileName(rawFileName, fallback = "clipboard")
-        val withExt = if (cleanBase.contains('.')) {
+        val withExt = if (cleanBase.contains('.') || !mimeType.startsWith("image/")) {
             cleanBase
         } else {
             "$cleanBase.${extensionForImageMime(mimeType)}"

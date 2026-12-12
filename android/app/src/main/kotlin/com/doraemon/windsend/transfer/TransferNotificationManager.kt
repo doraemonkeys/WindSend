@@ -234,34 +234,9 @@ object TransferNotificationManager {
                     val savedItems = res.savedItems
                     val allImages = savedItems.isNotEmpty() &&
                         savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
-                    val onlySkippedEmptyDirs = res.fileCount == 0 &&
-                        res.createdDirectoryCount == 0 &&
-                        res.skippedEmptyDirectoryCount > 0
-                    val text = when {
-                        onlySkippedEmptyDirs ->
-                            context.getString(R.string.transfer_received_empty_dirs_skipped, outcome.deviceName)
-
-                        res.fileCount == 0 && res.createdDirectoryCount > 0 ->
-                            context.getString(R.string.transfer_received_dirs, outcome.deviceName)
-
-                        completed.copiedSingleImageToClipboard && savedItems.size == 1 ->
-                            context.getString(
-                                R.string.transfer_received_single_image_copied,
-                                savedItems.first().displayName,
-                                TransferFormatting.formatBytes(res.totalBytes),
-                            )
-
-                        else -> context.resources.getQuantityString(
-                            R.plurals.transfer_received_files_summary,
-                            res.fileCount,
-                            res.fileCount,
-                            outcome.deviceName,
-                            TransferFormatting.formatBytes(res.totalBytes),
-                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
-                        )
-                    }
+                    val text = completed.summary(context.resources, outcome.deviceName)
                     val targetPendingIntent = when {
-                        onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
+                        res.onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
 
                         res.fileCount == 1 && savedItems.size == 1 -> {
                             val item = savedItems.first()

@@ -10,9 +10,12 @@ import com.doraemon.windsend.runtime.CopyActionResult
 import com.doraemon.windsend.runtime.PushActionResult
 import com.doraemon.windsend.runtime.SyncActionResult
 import com.doraemon.windsend.transfer.CompletedTransfer
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
+import com.doraemon.windsend.transfer.summary
 
 /**
  * Maps domain outcomes into concise, actionable [ActionFeedback] models so [HomeScreen] stays
@@ -52,11 +55,8 @@ internal object HomeFeedbackMapper {
                     val savedItems = res.savedItems
                     val allImages = savedItems.isNotEmpty() &&
                         savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
-                    val onlySkippedEmptyDirs = res.fileCount == 0 &&
-                        res.createdDirectoryCount == 0 &&
-                        res.skippedEmptyDirectoryCount > 0
                     val openTarget = when {
-                        onlySkippedEmptyDirs -> null
+                        res.onlySkippedEmptyDirs -> null
                         res.fileCount == 1 && savedItems.size == 1 -> {
                             val item = savedItems.first()
                             FeedbackOpenTarget.SingleFile(
@@ -89,35 +89,10 @@ internal object HomeFeedbackMapper {
                     } else {
                         null
                     }
-                    val message = when {
-                        onlySkippedEmptyDirs -> {
-                            resources.getString(R.string.transfer_received_empty_dirs_skipped, outcome.deviceName)
-                        }
-
-                        res.fileCount == 0 && res.createdDirectoryCount > 0 -> {
-                            resources.getString(R.string.transfer_received_dirs, outcome.deviceName)
-                        }
-
-                        completed.copiedSingleImageToClipboard && savedItems.size == 1 -> {
-                            resources.getString(
-                                R.string.transfer_received_single_image_copied,
-                                savedItems.first().displayName,
-                                TransferFormatting.formatBytes(res.totalBytes),
-                            )
-                        }
-
-                        else -> resources.getQuantityString(
-                            R.plurals.transfer_received_files_summary,
-                            res.fileCount,
-                            res.fileCount,
-                            outcome.deviceName,
-                            TransferFormatting.formatBytes(res.totalBytes),
-                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
-                        )
-                    }
                     ActionFeedback(
                         id = 0L,
-                        message = message,
+                        message = completed.summary(resources, outcome.deviceName),
+                        isError = completed.clipboard == DownloadClipboardResult.FAILED,
                         openTarget = openTarget,
                         shareTarget = shareTarget,
                     )

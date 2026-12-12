@@ -19,10 +19,8 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.io.StreamLengthException
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
-import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
-import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.SessionConnector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -63,7 +61,7 @@ class TransferCoordinator(
     private val onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
     private val localDeviceNameProvider: () -> String,
     private val connectorFactory: (DeviceProfile, String, Boolean) -> SessionConnector,
-    private val onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
+    private val downloadClipboard: DownloadClipboard,
     private val awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
     private val executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
     private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
@@ -117,6 +115,7 @@ class TransferCoordinator(
     fun startDownload(
         deviceId: String,
         plan: DownloadPlan,
+        requestedAtMillis: Long = System.currentTimeMillis(),
         emitGlobalCompletionEvent: Boolean = true,
         operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
@@ -130,6 +129,7 @@ class TransferCoordinator(
             operation = operation,
         ) { transferId, diagnosticOpId, profile ->
             executeDownload(
+                requestedAtMillis = requestedAtMillis,
                 transferId = transferId,
                 diagnosticOpId = diagnosticOpId,
                 deviceId = profile.id,
@@ -457,6 +457,7 @@ class TransferCoordinator(
     }
 
     private suspend fun executeDownload(
+        requestedAtMillis: Long,
         transferId: String,
         diagnosticOpId: String,
         deviceId: String,
@@ -535,16 +536,6 @@ class TransferCoordinator(
                 )
             }
 
-            val copiedImageToClipboard = if (
-                result.fileCount == 1 &&
-                result.savedItems.size == 1 &&
-                result.savedItems.first().bucket == DownloadTargetBucket.IMAGES
-            ) {
-                runCatching { onSingleImageDownloaded(result.savedItems.first()) }.getOrDefault(false)
-            } else {
-                false
-            }
-
             val mappedDownloadHistory = TransferHistoryMapper.fromDownloadResult(plan, result)
             historyRecorder.recordFileTransferAsync(
                 direction = HistoryDirection.INCOMING,
@@ -563,7 +554,9 @@ class TransferCoordinator(
                 direction = TransferDirection.DOWNLOAD,
                 completed = CompletedTransfer.Downloaded(
                     result = result,
-                    copiedSingleImageToClipboard = copiedImageToClipboard,
+                    clipboard = downloadClipboard.publishIfStandalone(
+                        plan, result, requestedAtMillis, diagnostics, diagnosticOpId, deviceId,
+                    ),
                 ),
                 diagnosticOpId = diagnosticOpId,
             )

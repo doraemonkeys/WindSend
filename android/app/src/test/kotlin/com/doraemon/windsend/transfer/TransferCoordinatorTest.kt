@@ -268,11 +268,11 @@ class TransferCoordinatorTest {
                     OpenedSession(session, ConnectionMode.DIRECT)
                 },
                 destinationFactory = tempDestinationFactory(outputRoot),
-                onSingleImageDownloaded = { saved ->
+                downloadClipboard = DownloadClipboard { saved, _ ->
                     assertEquals("shot.png", saved.displayName)
                     assertEquals(DownloadTargetBucket.IMAGES, saved.bucket)
                     clipboardMirrors.incrementAndGet()
-                    true
+                    DownloadClipboardResult.FILE
                 },
             )
 
@@ -285,7 +285,7 @@ class TransferCoordinatorTest {
             val success = outcome as TransferOutcome.Success
             assertEquals(TransferDirection.DOWNLOAD, success.direction)
             val downloaded = success.completed as CompletedTransfer.Downloaded
-            assertTrue(downloaded.copiedSingleImageToClipboard)
+            assertEquals(DownloadClipboardResult.FILE, downloaded.clipboard)
             assertEquals(1, clipboardMirrors.get())
             assertEquals(1, downloaded.result.fileCount)
             assertArrayEquals(imagePayload, File(outputRoot, "images/shot.png").readBytes())
@@ -605,7 +605,7 @@ class TransferCoordinatorTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val serverPool = Executors.newCachedThreadPool()
         val dev = sampleProfile("dev-hist", "Desktop-Hist")
-        val remotePath = """C:\Temp\report.png"""
+        val remotePath = """C:\Temp\report.txt"""
         val fileBytes = ByteArray(2048) { (it and 0xFF).toByte() }
         val outputRoot = tempFolder.newFolder("hist-dl")
         val recordedTransfers = mutableListOf<Triple<HistoryDirection, List<HistoryFileItem>, String?>>()
@@ -667,6 +667,10 @@ class TransferCoordinatorTest {
                 },
                 destinationFactory = tempDestinationFactory(outputRoot),
                 historyRecorder = fakeHistory,
+                downloadClipboard = DownloadClipboard { item, _ ->
+                    assertEquals("report.txt", item.displayName)
+                    throw SecurityException("revoked grant")
+                },
             )
 
             val uploadOutcome = coordinator.startUpload(
@@ -683,6 +687,9 @@ class TransferCoordinatorTest {
                 plan = singleDownloadPlan(remotePath, fileBytes.size.toLong()),
             ).awaitOutcome()
             assertTrue(downloadOutcome is TransferOutcome.Success)
+            val completed = (downloadOutcome as TransferOutcome.Success).completed as CompletedTransfer.Downloaded
+            assertEquals(DownloadClipboardResult.FAILED, completed.clipboard)
+            assertArrayEquals(fileBytes, File(outputRoot, "files/report.txt").readBytes())
 
             val snapshot = synchronized(recordedTransfers) { recordedTransfers.toList() }
             assertEquals(2, snapshot.size)
@@ -691,7 +698,7 @@ class TransferCoordinatorTest {
             assertEquals("op-up-hist", snapshot[0].third)
 
             assertEquals(HistoryDirection.INCOMING, snapshot[1].first)
-            assertEquals("report.png", snapshot[1].second.single().name)
+            assertEquals("report.txt", snapshot[1].second.single().name)
             assertEquals(HistoryUriAccess.PERSISTENT, snapshot[1].second.single().uriAccess)
             assertEquals("op-dl-hist", snapshot[1].third)
         } finally {
@@ -827,7 +834,7 @@ class TransferCoordinatorTest {
         devices: MutableStateFlow<DeviceStoreState> = MutableStateFlow(DeviceStoreState.Ready(profiles.values.toList())),
         connector: SessionConnector,
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
-        onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
+        downloadClipboard: DownloadClipboard = DownloadClipboard { _, _ -> DownloadClipboardResult.FAILED },
         awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
         executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
@@ -859,7 +866,7 @@ class TransferCoordinatorTest {
             onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
             localDeviceNameProvider = { "Pixel-Unit" },
             connectorFactory = { _, _, _ -> connector },
-            onSingleImageDownloaded = onSingleImageDownloaded,
+            downloadClipboard = downloadClipboard,
             awaitEnvironmentReady = awaitEnvironmentReady,
             executionObserver = executionObserver,
             diagnostics = diagnostics,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -85,9 +87,10 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     isDarkTheme: Boolean,
-    feedbackTitle: (@Composable () -> Unit)?,
+    feedback: ActionFeedback?,
+    feedbackActions: FeedbackActions,
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
     onRetryDeviceLoad: () -> Unit,
@@ -197,13 +200,27 @@ fun HomeScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val inTitle = devices.isNotEmpty() && homeFeedbackNeedsTitle(listState, feedback)
+    val titleFeedback = feedback?.takeIf { inTitle }
+    // On narrow screens keep More reachable and make room for the file actions. An already
+    // open palette stays anchored if a background transfer finishes while choosing a color.
+    val showThemeActions = titleFeedback == null || showColorMenu ||
+        LocalWindowInfo.current.containerDpSize.width >= WIDTH_WITH_THEME_ACTIONS
+
     Scaffold(
+        snackbarHost = {
+            if (!inTitle) ActionFeedbackBar(feedback, feedbackActions)
+        },
         topBar = {
             TopAppBar(
                 colors = scaffoldTopBarColors(),
-                title = feedbackTitle ?: { Text(stringResource(R.string.home_title)) },
+                title = {
+                    if (titleFeedback == null) Text(stringResource(R.string.home_title))
+                    else FeedbackTitle(titleFeedback, feedbackActions)
+                },
                 actions = {
-                    IconButton(onClick = onToggleBrightness) {
+                    if (showThemeActions) IconButton(onClick = onToggleBrightness) {
                         Icon(
                             painter = painterResource(
                                 if (isDarkTheme) R.drawable.ic_light_mode else R.drawable.ic_dark_mode,
@@ -212,7 +229,7 @@ fun HomeScreen(
                         )
                     }
 
-                    Box {
+                    if (showThemeActions) Box {
                         IconButton(onClick = { showColorMenu = true }) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_palette),
@@ -377,6 +394,7 @@ fun HomeScreen(
                 )
                 val deviceListContent: @Composable (Modifier) -> Unit = { listModifier ->
                     LazyColumn(
+                        state = listState,
                         modifier = listModifier,
                         contentPadding = listContentPadding,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -554,3 +572,4 @@ private fun EmptyDevicesCanvas(modifier: Modifier = Modifier) {
 }
 
 private val HOME_LIST_BOTTOM_CLEARANCE_DP = 88.dp
+private val WIDTH_WITH_THEME_ACTIONS = 500.dp

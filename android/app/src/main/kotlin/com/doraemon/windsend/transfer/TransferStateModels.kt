@@ -45,7 +45,7 @@ sealed interface CompletedTransfer {
 
     data class Downloaded(
         val result: DownloadResult,
-        val copiedSingleImageToClipboard: Boolean = false,
+        val clipboard: DownloadClipboardResult,
     ) : CompletedTransfer
 }
 

@@ -84,7 +84,10 @@
         <item quantity="one">Saved %1$d file from %2$s (%3$s · %4$s)</item>
         <item quantity="other">Saved %1$d files from %2$s (%3$s · %4$s)</item>
     </plurals>
-    <string name="transfer_received_single_image_copied">Saved %1$s &amp; copied to clipboard (%2$s)</string>
+    <string name="transfer_received_text_copied">Text copied, file saved · %1$s (%2$s)</string>
+    <string name="transfer_received_file_copied">File copied and saved · %1$s (%2$s)</string>
+    <string name="transfer_received_newer_clip">Kept newer clipboard, file saved · %1$s (%2$s)</string>
+    <string name="transfer_received_clipboard_failed">Copy failed, file saved · %1$s (%2$s)</string>
     <string name="transfer_target_device">the selected device</string>
     <string name="transfer_cancelled">Cancelled upload to %1$s</string>
     <string name="transfer_download_cancelled">Cancelled download from %1$s</string>

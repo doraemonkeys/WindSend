@@ -305,6 +305,7 @@ class DeviceOperations(
     }
 
     suspend fun copyFromDevice(deviceId: String): CopyActionResult {
+        val requestedAtMillis = System.currentTimeMillis()
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
         val opId = currentDiagnosticOpId()
@@ -368,6 +369,7 @@ class DeviceOperations(
             is CopyPayload.Files -> {
                 val plan = payload.plan
                 transferCoordinator.startDownload(
+                    requestedAtMillis = requestedAtMillis,
                     deviceId = deviceId,
                     plan = plan,
                     emitGlobalCompletionEvent = true,
