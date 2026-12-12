@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.RetainedEffect
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,7 +37,6 @@ import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
 import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
-import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
@@ -46,7 +45,6 @@ import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
-import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
@@ -65,10 +63,10 @@ import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.FeedbackTitle
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
+import com.doraemon.windsend.ui.home.MainActionSession
 import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.sync.ClipboardSyncScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
-import kotlinx.coroutines.launch
 
 /**
  * Root Compose navigation shell and shared [ActionFeedbackBar] host for [MainActivity], separated
@@ -100,12 +98,22 @@ internal fun MainAppContent(
 ) {
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
-    var feedbackSeq by remember { mutableLongStateOf(0L) }
-    var activeFeedback by remember { mutableStateOf<ActionFeedback?>(null) }
-
-    fun postFeedback(feedback: ActionFeedback) {
-        feedbackSeq += 1L
-        activeFeedback = feedback.copy(id = feedbackSeq)
+    // Keep only app-scoped dependencies across windows. Device and clipboard services stay
+    // lazy so taking ownership of actions doesn't move initialization onto the first frame.
+    val actions = retain {
+        MainActionSession(
+            diagnostics = graph.diagnostics,
+            copy = { graph.deviceOperations.copyFromDevice(it) },
+            push = { graph.deviceOperations.pushClipboardToDevice(it) },
+            swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
+            ping = { graph.deviceOperations.pingDevice(it) },
+            clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
+        )
+    }
+    RetainedEffect(actions) { onRetire { actions.close() } }
+    val entry = actions.feedback
+    val activeFeedback = remember(entry, localizedResources) {
+        entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) }
     }
 
     // Consume foreground transfer completion events at the Activity root so results
@@ -117,7 +125,7 @@ internal fun MainAppContent(
         localizedResources,
     ) {
         val nextEvent = pendingTransferCompletions.firstOrNull() ?: return@LaunchedEffect
-        postFeedback(
+        actions.postFeedback(
             HomeFeedbackMapper.fromTransferOutcome(
                 resources = localizedResources,
                 outcome = nextEvent.outcome,
@@ -132,7 +140,7 @@ internal fun MainAppContent(
     LaunchedEffect(pendingCrashNotice, route, localizedResources) {
         if (pendingCrashNotice == null) return@LaunchedEffect
         if (route !is AppRoute.Diagnostics) {
-            postFeedback(
+            actions.postFeedback(
                 ActionFeedback(
                     id = 0L,
                     message = localizedResources.getString(R.string.diagnostics_previous_crash_notice),
@@ -173,31 +181,8 @@ internal fun MainAppContent(
     val useTitle = route is AppRoute.TextComposer && LocalWindowInfo.current.containerDpSize.let { window ->
         window.height < MIN_OVERLAY_HEIGHT && window.width >= MIN_SPLIT_TITLE_WIDTH
     }
-    val feedbackScope = rememberCoroutineScope()
     val feedbackActions = FeedbackActions(
-        onCopy = copy@{ target ->
-            // The bar can still be animating out after dismissal or replacement.
-            if (activeFeedback?.copyTarget !== target) return@copy
-            val requestedAt = System.currentTimeMillis()
-            feedbackScope.launch(DiagnosticOperationContext(target.opId)) {
-                graph.diagnostics.record(
-                    level = DiagnosticLevel.INFO,
-                    stage = DiagnosticStage.UI,
-                    event = "ui.clipboard.copy_received",
-                    opId = target.opId,
-                )
-                val result = graph.clipboardBridge.publish(target.clip, requestedAt)
-                if (activeFeedback?.copyTarget === target) {
-                    postFeedback(
-                        HomeFeedbackMapper.fromReceipt(
-                            localizedResources,
-                            ClipboardReceipt.Received(target.clip, result),
-                            target.opId,
-                        ),
-                    )
-                }
-            }
-        },
+        onCopy = actions::copyReceived,
         onOpen = { target ->
             val opened = when (target) {
                 is FeedbackOpenTarget.SingleFile -> {
@@ -213,7 +198,7 @@ internal fun MainAppContent(
                 }
             }
             if (!opened) {
-                postFeedback(
+                actions.postFeedback(
                     ActionFeedback(
                         id = 0L,
                         message = localizedResources.getString(R.string.feedback_open_failed),
@@ -240,7 +225,7 @@ internal fun MainAppContent(
                 }
             }
             if (!shared) {
-                postFeedback(
+                actions.postFeedback(
                     ActionFeedback(
                         id = 0L,
                         message = localizedResources.getString(R.string.feedback_share_failed),
@@ -259,7 +244,7 @@ internal fun MainAppContent(
         } else {
             null
         },
-        onDismiss = { activeFeedback = null },
+        onDismiss = { actions.dismiss(entry) },
     )
     FeedbackTimeout(activeFeedback, feedbackActions)
     val feedbackTitle: (@Composable () -> Unit)? = activeFeedback?.takeIf { useTitle }?.let { message ->
@@ -306,16 +291,8 @@ internal fun MainAppContent(
                         deviceStoreState = deviceStoreState,
                         onRetryDeviceLoad = { graph.retryDeviceLoad() },
                         activeTransfers = activeTransfers,
-                        onPostFeedback = ::postFeedback,
+                        actions = actions,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
-                        onBeginDeviceAction = { deviceId, action ->
-                            graph.diagnostics.startOperation(
-                                stage = DiagnosticStage.UI,
-                                event = "ui.device_action.start",
-                                deviceId = deviceId,
-                                fields = mapOf("action" to action),
-                            )
-                        },
                         onRecordPickerDiagnostic = { event -> recordPickerDiagnostic(graph, event) },
                         onToggleBrightness = {
                             val next = if (effectiveDark) ThemePreference.LIGHT else ThemePreference.DARK
@@ -351,12 +328,6 @@ internal fun MainAppContent(
                         onToggleDeviceExpanded = { deviceId, expanded ->
                             graph.deviceOperations.toggleDeviceExpanded(deviceId, expanded)
                         },
-                        onPingDevice = { deviceId -> graph.deviceOperations.pingDevice(deviceId) },
-                        onCopyFromDevice = { graph.deviceOperations.copyFromDevice(it) },
-                        onPushClipboardToDevice = { deviceId ->
-                            graph.deviceOperations.pushClipboardToDevice(deviceId)
-                        },
-                        onSyncClipboardWithDevice = { graph.deviceOperations.syncClipboardWithDevice(it) },
                         onUploadFilesToDevice = { deviceId, uris, operation ->
                             graph.startFileUpload(deviceId = deviceId, uris = uris, operation = operation)
                         },
@@ -408,7 +379,7 @@ internal fun MainAppContent(
                                 AppRoute.Diagnostics(initialQuery = "", returnRoute = AppRoute.Settings),
                             )
                         },
-                        onPostFeedback = ::postFeedback,
+                        onPostFeedback = actions::postFeedback,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordPickerFailure = { purpose, opId, err ->
                             recordPickerDiagnostic(
@@ -478,7 +449,7 @@ internal fun MainAppContent(
                                 uriAccess = uriAccess,
                             )
                         },
-                        onPostFeedback = ::postFeedback,
+                        onPostFeedback = actions::postFeedback,
                         onOpenDiagnostics = { opId ->
                             onRouteChange(
                                 AppRoute.Diagnostics(initialQuery = opId, returnRoute = current),
@@ -564,7 +535,7 @@ internal fun MainAppContent(
                                     ),
                                 )
                             },
-                            onPostFeedback = ::postFeedback,
+                            onPostFeedback = actions::postFeedback,
                         )
                     }
                 }

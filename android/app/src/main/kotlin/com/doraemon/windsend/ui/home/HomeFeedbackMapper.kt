@@ -6,11 +6,8 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.CopyActionResult
-import com.doraemon.windsend.runtime.PushActionResult
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
@@ -120,42 +117,34 @@ internal object HomeFeedbackMapper {
         }
     }
 
-    fun fromCopyResult(resources: Resources, result: CopyActionResult, opId: String): ActionFeedback? =
-        when (result) {
-            // The card's progress strip already surfaces an active download.
-            CopyActionResult.DownloadStarted -> null
-            is ClipboardReceipt -> fromReceipt(resources, result, opId)
-        }
-
-    fun fromPushResult(
-        resources: Resources,
-        device: DeviceProfile,
-        result: PushActionResult,
-    ): ActionFeedback? {
-        return when (result) {
-            PushActionResult.EmptyClipboard -> ActionFeedback(
+    fun resolve(resources: Resources, entry: FeedbackEntry): ActionFeedback {
+        val feedback = when (val message = entry.message) {
+            is FeedbackMessage.Ready -> message.feedback
+            is FeedbackMessage.Clipboard -> fromReceipt(resources, message)
+            is FeedbackMessage.Ping -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_ping_success, message.peer),
+            )
+            is FeedbackMessage.Pushed -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(R.string.device_push_success, message.peer),
+            )
+            FeedbackMessage.EmptyClipboard -> ActionFeedback(
                 id = 0L,
                 message = resources.getString(R.string.device_push_empty_clipboard),
                 isError = true,
             )
-
-            is PushActionResult.TextPushed -> ActionFeedback(
-                id = 0L,
-                message = resources.getString(R.string.device_push_success, device.name),
-            )
-
-            // Inline DeviceCard progress strip surfaces clipboard image/file upload.
-            is PushActionResult.TransferStarted -> null
+            is FeedbackMessage.Failed -> fromError(resources, message.error, message.opId)
         }
+        return feedback.copy(id = entry.id)
     }
 
-    fun fromReceipt(
+    private fun fromReceipt(
         resources: Resources,
-        result: ClipboardReceipt,
-        opId: String,
-        swapPeer: String? = null,
+        feedback: FeedbackMessage.Clipboard,
     ): ActionFeedback {
-        return when (result) {
+        val swapPeer = feedback.swapPeer
+        return when (val result = feedback.receipt) {
             ClipboardReceipt.Empty -> ActionFeedback(
                 id = 0L,
                 message = if (swapPeer == null) resources.getString(R.string.device_copy_empty)
@@ -166,18 +155,18 @@ internal object HomeFeedbackMapper {
                 message = resources.getString(R.string.device_sync_same_text, previewText(result.text)),
                 shareTarget = FeedbackShareTarget.Text(result.text),
             )
-            is ClipboardReceipt.Received -> receivedFeedback(resources, result, opId, swapPeer)
+            is ClipboardReceipt.Received -> receivedFeedback(resources, result, feedback)
         }
     }
 
     private fun receivedFeedback(
         resources: Resources,
         result: ClipboardReceipt.Received,
-        opId: String,
-        swapPeer: String?,
+        feedback: FeedbackMessage.Clipboard,
     ): ActionFeedback {
         val clip = result.clip
-        val failed = result.write == ClipboardWriteResult.FAILED
+        val swapPeer = feedback.swapPeer
+        val failed = feedback.failed
         val message = when (clip) {
             is RemoteClip.Text -> when (result.write) {
                 ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
@@ -205,7 +194,7 @@ internal object HomeFeedbackMapper {
             id = 0L,
             message = message,
             isError = failed,
-            diagnosticOpId = opId.takeIf { failed },
+            diagnosticOpId = feedback.opId.takeIf { failed },
             openTarget = image,
             shareTarget = when {
                 image != null -> FeedbackShareTarget.Files(listOf(image.uri), image.mimeType)
@@ -213,7 +202,7 @@ internal object HomeFeedbackMapper {
                 clip is RemoteClip.Text && !failed -> FeedbackShareTarget.Text(clip.value)
                 else -> null
             },
-            copyTarget = result.recoveryTarget(opId),
+            copyTarget = feedback.copyTarget,
         )
     }
 
