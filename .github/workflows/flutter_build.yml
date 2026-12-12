@@ -103,7 +103,7 @@ jobs:
           KEY_PATH: key.jks
         working-directory: ./
         run: |
-          ./build_android.sh
+          ./build_android.sh --flutter
         # generate test zip file
         # run: |
         #   mkdir -p ./bin

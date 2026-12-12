@@ -1,4 +1,9 @@
+import com.doraemon.windsend.releaseconfig.AndroidVersionResolver
+import com.doraemon.windsend.releaseconfig.ReleaseSigningResolution
+import com.doraemon.windsend.releaseconfig.ReleaseSigningResolver
+import org.gradle.api.GradleException
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -6,36 +11,43 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val releaseKeystoreProperties = Properties().apply {
-    val propsFile = file("key.properties")
-    if (propsFile.isFile) {
-        propsFile.inputStream().use { load(it) }
-    }
+fun loadOptionalProperties(propsFile: File): Map<String, String> {
+    if (!propsFile.isFile) return emptyMap()
+    return Properties().apply {
+        propsFile.inputStream().use(::load)
+    }.entries.associate { (k, v) -> k.toString() to v.toString() }
 }
 
-fun releaseSigningValue(propKey: String, vararg envKeys: String): String? {
-    releaseKeystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-    for (envKey in envKeys) {
-        System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-    }
-    return null
-}
+val resolvedVersion = AndroidVersionResolver.resolve(
+    gradleVersionName = providers.gradleProperty(AndroidVersionResolver.GRADLE_PROP_VERSION_NAME).orNull,
+    gradleVersionCode = providers.gradleProperty(AndroidVersionResolver.GRADLE_PROP_VERSION_CODE).orNull,
+    env = System.getenv(),
+    versionProperties = loadOptionalProperties(rootProject.file("version.properties")),
+)
 
-val releaseStoreFilePath = releaseSigningValue("storeFile", "WINDSEND_ANDROID_STORE_FILE", "KEY_PATH")
-val releaseStoreFile = releaseStoreFilePath?.let(::file)?.takeIf { it.isFile }
-val releaseStorePassword = releaseSigningValue("storePassword", "WINDSEND_ANDROID_STORE_PASSWORD", "KEY_STORE_PASSWORD")
-val releaseKeyAlias = releaseSigningValue("keyAlias", "WINDSEND_ANDROID_KEY_ALIAS", "ALIAS")
-val releaseKeyPassword = releaseSigningValue("keyPassword", "WINDSEND_ANDROID_KEY_PASSWORD", "KEY_PASSWORD")
-val hasReleaseSigning = releaseStoreFile != null &&
-    releaseStorePassword != null &&
-    releaseKeyAlias != null &&
-    releaseKeyPassword != null
+val keyPropertiesFile = file("key.properties")
 // Explicit opt-in for installing R8-minified release builds on local devices/emulators when no
 // release keystore is configured; default CI `assembleRelease` remains unsigned if unconfigured.
-val signReleaseWithDebug = providers.gradleProperty("windsend.signReleaseWithDebug")
+val signReleaseWithDebug = providers.gradleProperty(ReleaseSigningResolver.GRADLE_PROP_SIGN_WITH_DEBUG)
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
     .get()
+val requireReleaseSigning = providers.gradleProperty(ReleaseSigningResolver.GRADLE_PROP_REQUIRE_SIGNING)
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(
+        providers.environmentVariable(ReleaseSigningResolver.ENV_REQUIRE_SIGNING)
+            .map { it.equals("true", ignoreCase = true) }
+            .orElse(false),
+    )
+    .get()
+val releaseSigning = ReleaseSigningResolver.resolve(
+    requireReleaseSigning = requireReleaseSigning,
+    signReleaseWithDebug = signReleaseWithDebug,
+    keyPropertiesPresent = keyPropertiesFile.isFile,
+    keyProperties = loadOptionalProperties(keyPropertiesFile),
+    env = System.getenv(),
+    storeFileExists = { file(it).isFile },
+)
 
 android {
     namespace = "com.doraemon.windsend"
@@ -48,8 +60,8 @@ android {
         // while still supporting Android 10+ devices. X25519 is handled cross-version in :core:protocol.
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        versionCode = resolvedVersion.versionCode
+        versionName = resolvedVersion.versionName
     }
 
     compileOptions {
@@ -75,12 +87,12 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseSigning) {
+        if (releaseSigning is ReleaseSigningResolution.Configured) {
             create("release") {
-                storeFile = releaseStoreFile
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
+                storeFile = file(releaseSigning.storeFilePath)
+                storePassword = releaseSigning.storePassword
+                keyAlias = releaseSigning.keyAlias
+                keyPassword = releaseSigning.keyPassword
             }
         }
     }
@@ -89,10 +101,12 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = when {
-                hasReleaseSigning -> signingConfigs.getByName("release")
-                signReleaseWithDebug -> signingConfigs.getByName("debug")
-                else -> null
+            signingConfig = when (releaseSigning) {
+                is ReleaseSigningResolution.Configured -> signingConfigs.getByName("release")
+                ReleaseSigningResolution.DebugFallback -> signingConfigs.getByName("debug")
+                ReleaseSigningResolution.Unsigned,
+                is ReleaseSigningResolution.Invalid,
+                -> null
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -105,6 +119,24 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// Validate release signing only when a release packaging task runs so debug/unit-test loops
+// are never blocked by missing or incomplete release credentials.
+val releaseSigningFailureMessage = (releaseSigning as? ReleaseSigningResolution.Invalid)?.reason
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "Fails fast when release signing is incomplete, missing, or required."
+    doLast {
+        if (releaseSigningFailureMessage != null) {
+            throw GradleException(releaseSigningFailureMessage)
+        }
+    }
+}
+tasks.configureEach {
+    if (name == "preReleaseBuild" || name == "assembleRelease" || name == "bundleRelease" || name == "packageRelease") {
+        dependsOn(verifyReleaseSigning)
     }
 }
 

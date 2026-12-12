@@ -7,3 +7,9 @@ local.properties
 captures/
 .cxx/
 .kotlin/
+
+# Never commit release signing credentials or keystores.
+key.properties
+**/key.properties
+**/*.keystore
+**/*.jks

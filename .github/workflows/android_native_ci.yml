@@ -67,7 +67,9 @@ jobs:
 
       - name: Run unit tests across all modules
         working-directory: android
-        run: ./gradlew :core:diagnostics:test :core:protocol:test :app:testDebugUnitTest --stacktrace
+        run: |
+          ./gradlew -p buildSrc test --stacktrace
+          ./gradlew :core:diagnostics:test :core:protocol:test :app:testDebugUnitTest --stacktrace
 
       - name: Run Android Lint
         working-directory: android

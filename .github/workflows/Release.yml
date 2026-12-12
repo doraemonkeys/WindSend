@@ -97,7 +97,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-flutter-
 
-      - name: Cearate Key Store
+      - name: Create Flutter Keystore
+        if: matrix.os == 'ubuntu-latest'
         run: echo "$SIGNING_KEY" | base64 -d >flutter/wind_send/android/app/key.jks
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
@@ -124,7 +125,7 @@ jobs:
         run: |
           chmod +x ./*.sh
           ./build_linux.sh
-          ./build_android.sh
+          ./build_android.sh --flutter
         # generate test zip file
         # run: |
         #   mkdir -p ./bin
@@ -319,8 +320,65 @@ jobs:
             ./bin/*.zip.temp
           if-no-files-found: error
 
+  build-android-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Create Android Release Keystore
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "Error: SIGNING_KEY secret is empty." >&2
+            exit 1
+          fi
+          echo "$SIGNING_KEY" | base64 -d > "${{ runner.temp }}/windsend-release.jks"
+
+      - name: Build Native Android Release APK
+        env:
+          CI_RUNNING: true
+          WINDSEND_ANDROID_STORE_FILE: ${{ runner.temp }}/windsend-release.jks
+          WINDSEND_ANDROID_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          WINDSEND_ANDROID_KEY_ALIAS: ${{ secrets.ALIAS }}
+          WINDSEND_ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        working-directory: ./
+        run: |
+          chmod +x ./*.sh
+          ./build_android.sh --native
+
+      - name: Cleanup Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/windsend-release.jks"
+
+      - name: Archive Native Android APK
+        id: build_archive_android_native
+        uses: actions/upload-artifact@v7
+        with:
+          name: WindSend-Archives-android-native
+          path: ./bin/WindSend-android-native-release.apk
+          if-no-files-found: error
+
+      - name: Archive Native Android R8 Mapping
+        uses: actions/upload-artifact@v7
+        with:
+          name: WindSend-Android-Native-Mapping
+          path: ./bin/WindSend-android-native-release-mapping.txt
+          if-no-files-found: error
+
   release:
-    needs: [build-linux, build-windows, build-macos]
+    needs: [build-linux, build-windows, build-macos, build-android-native]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
