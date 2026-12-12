@@ -5,13 +5,15 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,15 +27,17 @@ import java.nio.file.StandardCopyOption
 sealed interface DeviceStoreState {
     data object Loading : DeviceStoreState
 
-    data class Ready(val devices: List<DeviceProfile>) : DeviceStoreState
+    sealed interface Settled : DeviceStoreState
+    data object Failed : Settled
+    data class Ready(val devices: List<DeviceProfile>) : Settled {
+        fun findById(id: String): DeviceProfile? = devices.firstOrNull { it.id == id }
+    }
 }
 
-/**
- * Atomic, non-blocking JSON repository for persisted [DeviceProfile] records.
- *
- * Keeps [DeviceStoreState.Loading] distinct from an empty [DeviceStoreState.Ready] list so Home
- * never flashes empty-state onboarding while the tiny JSON file hydrates asynchronously off-main.
- */
+// Only wait on a cold read. An empty Ready snapshot is authoritative, a failed read never is.
+suspend fun StateFlow<DeviceStoreState>.awaitSettled(): DeviceStoreState.Settled =
+    value as? DeviceStoreState.Settled ?: filterIsInstance<DeviceStoreState.Settled>().first()
+
 class DeviceRepository(
     private val storageFile: File,
     private val diagnostics: DiagnosticRecorder,
@@ -46,53 +50,19 @@ class DeviceRepository(
         prettyPrint = false
     }
 
-    private var hydrated = false
-    private val hydratedSignal = CompletableDeferred<Unit>()
     private val _state = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
     val state: StateFlow<DeviceStoreState> = _state.asStateFlow()
 
-    val isHydrated: Boolean
-        get() = hydratedSignal.isCompleted
-
-    suspend fun awaitHydrated() {
-        if (hydratedSignal.isCompleted) return
-        hydratedSignal.await()
+    fun currentDevices(): List<DeviceProfile> = checkNotNull((_state.value as? DeviceStoreState.Ready)?.devices) {
+        "Paired devices are unavailable"
     }
 
-    fun currentDevices(): List<DeviceProfile> {
-        return when (val current = _state.value) {
-            DeviceStoreState.Loading -> emptyList()
-            is DeviceStoreState.Ready -> current.devices
-        }
-    }
-
-    fun findById(deviceId: String): DeviceProfile? {
-        return currentDevices().firstOrNull { it.id == deviceId }
-    }
+    fun findById(deviceId: String): DeviceProfile? =
+        (_state.value as? DeviceStoreState.Ready)?.findById(deviceId)
 
     suspend fun hydrate() {
         mutationMutex.withLock {
-            if (hydrated) return
-            val loaded = loadFromDisk()
-            val pendingInMemory = currentDevices()
-            val merged = if (pendingInMemory.isEmpty()) {
-                loaded
-            } else {
-                val pendingIds = pendingInMemory.mapTo(HashSet()) { it.id }
-                loaded.filterNot { it.id in pendingIds } + pendingInMemory
-            }
-            hydrated = true
-            _state.value = DeviceStoreState.Ready(merged)
-            hydratedSignal.complete(Unit)
-            if (pendingInMemory.isNotEmpty()) {
-                persistToDisk(merged)
-            }
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.STORAGE,
-                event = "devices.hydrated",
-                fields = mapOf("count" to merged.size.toString()),
-            )
+            if (_state.value !is DeviceStoreState.Ready) loadLocked()
         }
     }
 
@@ -164,30 +134,38 @@ class DeviceRepository(
     }
 
     private suspend fun ensureHydratedLocked(): List<DeviceProfile> {
-        if (!hydrated) {
-            val loaded = loadFromDisk()
-            hydrated = true
-            _state.value = DeviceStoreState.Ready(loaded)
-            hydratedSignal.complete(Unit)
-            return loaded
-        }
+        if (_state.value == DeviceStoreState.Loading) loadLocked()
+        // Saving over an unreadable file would silently erase all the other pairings.
         return currentDevices()
     }
 
-    private suspend fun loadFromDisk(): List<DeviceProfile> = withContext(ioDispatcher) {
-        if (!storageFile.exists()) return@withContext emptyList()
-        runCatching {
-            val raw = storageFile.readText(StandardCharsets.UTF_8)
-            if (raw.isBlank()) emptyList() else json.decodeFromString<List<DeviceProfile>>(raw)
-        }.getOrElse { err ->
+    private suspend fun loadLocked() {
+        _state.value = DeviceStoreState.Loading
+        _state.value = try {
+            val loaded = withContext(ioDispatcher) {
+                if (Files.notExists(storageFile.toPath())) emptyList()
+                else json.decodeFromString<List<DeviceProfile>>(storageFile.readText(StandardCharsets.UTF_8))
+            }
+            diagnostics.record(
+                level = DiagnosticLevel.INFO,
+                stage = DiagnosticStage.STORAGE,
+                event = "devices.hydrated",
+                fields = mapOf("count" to loaded.size.toString()),
+            )
+            DeviceStoreState.Ready(loaded)
+        } catch (cancelled: CancellationException) {
+            _state.value = DeviceStoreState.Failed
+            throw cancelled
+        } catch (err: Exception) {
+            // Decoder messages can include JSON fragments containing pairing secrets.
             diagnostics.record(
                 level = DiagnosticLevel.ERROR,
                 stage = DiagnosticStage.STORAGE,
                 event = "devices.load.failed",
                 errorKind = DiagnosticErrorKind.IO_SOURCE,
-                fields = mapOf("error" to (err.message ?: err::class.java.simpleName)),
+                fields = mapOf("errorType" to err::class.java.simpleName),
             )
-            emptyList()
+            DeviceStoreState.Failed
         }
     }
 

@@ -38,7 +38,23 @@ class ShareSessionTest {
     private fun CoroutineScope.session(
         target: ShareTarget = ShareTarget.Standard,
         payload: SharedPayload = text,
-    ) = ShareSession(this, devices, target, payload, transport, diagnostics, "share-id", finished::add)
+        retryDeviceLoad: suspend () -> Unit = {},
+    ) = ShareSession(this, devices, target, payload, transport, diagnostics, "share-id", finished::add, retryDeviceLoad)
+
+    @Test
+    fun failedReadEndsLoadingAndRetryPreservesTheExplicitTarget() = runBlocking {
+        devices.value = DeviceStoreState.Loading
+        val share = session(ShareTarget.Direct(b.id)) { devices.value = DeviceStoreState.Ready(listOf(a)) }
+        devices.value = DeviceStoreState.Failed
+        yield()
+        assertTrue(share.state.value is ShareSheetState.DeviceLoadFailed)
+        share.retry()
+        yield()
+        assertEquals(ShareSheetState.SelectDevice(listOf(a), PickerReason.TargetUnavailable), share.state.value)
+        assertTrue(transport.sent.isEmpty())
+        share.cancel()
+        Unit
+    }
 
     @Test
     fun warmSingleAndValidShortcutResolveBeforeFirstFrameWithoutConfirmation() = runBlocking {

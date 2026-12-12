@@ -3,6 +3,8 @@ package com.doraemon.windsend.runtime
 import androidx.core.net.toUri
 import com.doraemon.windsend.data.DeviceNameResolver
 import com.doraemon.windsend.data.DeviceRepository
+import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.data.awaitSettled
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -581,8 +583,10 @@ class DeviceOperations(
     }
 
     private suspend fun awaitEnvironmentForDevice(deviceId: String) {
-        val profile = deviceRepository.findById(deviceId)
-        awaitTransferEnvironmentReady(profile == null || profile.canUseRelay || profile.autoSelect)
+        val devices = deviceRepository.state.awaitSettled()
+        check(devices is DeviceStoreState.Ready) { "Paired devices are unavailable" }
+        val profile = devices.findById(deviceId) ?: return
+        awaitTransferEnvironmentReady(profile.canUseRelay || profile.autoSelect)
     }
 
     private suspend fun persistDiscoveredIp(profile: DeviceProfile, newIp: String): DeviceProfile {

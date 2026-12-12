@@ -1,6 +1,8 @@
 package com.doraemon.windsend.share
 
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.data.awaitSettled
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
@@ -17,8 +19,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -36,35 +36,45 @@ internal interface ShareTransport {
 internal class ShareSession(
     private val scope: CoroutineScope,
     private val devices: StateFlow<DeviceStoreState>,
-    target: ShareTarget,
+    private val target: ShareTarget,
     private val payload: SharedPayload,
     private val transport: ShareTransport,
     private val diagnostics: DiagnosticRecorder,
     private val shareOpId: String,
     private val onFinished: (sentTo: DeviceProfile?) -> Unit,
+    private val retryDeviceLoad: suspend () -> Unit,
 ) {
     private val mutableState = MutableStateFlow<ShareSessionState>(ShareSheetState.LoadingDevices)
     val state = mutableState.asStateFlow()
     private var attemptCount = 0
     private var sendJob: Job? = null
-    private val loadingJob: Job?
+    private var loadingJob: Job?
 
     init {
         // Resolve synchronously before the first composition on a warm process.
         loadingJob = when (val current = devices.value) {
-            is DeviceStoreState.Ready -> {
-                resolve(target, current.devices)
+            is DeviceStoreState.Settled -> {
+                resolve(current)
                 null
             }
-            DeviceStoreState.Loading -> scope.launch {
-                val ready = devices.filterIsInstance<DeviceStoreState.Ready>().first()
-                resolve(target, ready.devices)
-            }
+            DeviceStoreState.Loading -> scope.launch { resolve(devices.awaitSettled()) }
         }
     }
 
-    private fun resolve(target: ShareTarget, available: List<DeviceProfile>) {
+    private fun resolve(snapshot: DeviceStoreState.Settled) {
         if (state.value != ShareSheetState.LoadingDevices) return
+        if (snapshot !is DeviceStoreState.Ready) {
+            diagnostics.record(
+                level = DiagnosticLevel.ERROR,
+                stage = DiagnosticStage.SHARE,
+                event = "share.devices.load_failed",
+                opId = shareOpId,
+                errorKind = DiagnosticErrorKind.IO_SOURCE,
+            )
+            mutableState.value = ShareSheetState.DeviceLoadFailed(shareOpId)
+            return
+        }
+        val available = snapshot.devices
         val route = target.resolve(available)
         val missing = target != ShareTarget.Standard && route !is ShareSheetState.Sending
         diagnostics.record(
@@ -100,6 +110,13 @@ internal class ShareSession(
 
     fun retry() {
         when (val failed = state.value) {
+            is ShareSheetState.DeviceLoadFailed -> {
+                mutableState.value = ShareSheetState.LoadingDevices
+                loadingJob = scope.launch {
+                    retryDeviceLoad()
+                    resolve(devices.awaitSettled())
+                }
+            }
             is ShareSheetState.Failed -> sendToCurrentDevice(failed.device.id)
             is ShareSheetState.CompanionTextFailed ->
                 send(ShareSheetState.Sending(failed.device, ShareSendPhase.CompanionText))

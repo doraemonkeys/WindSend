@@ -83,6 +83,7 @@ fun HomeScreen(
     isDarkTheme: Boolean,
     settings: AppUiSettings,
     deviceStoreState: DeviceStoreState,
+    onRetryDeviceLoad: () -> Unit,
     activeTransfers: Map<String, ActiveTransferState>,
     onPostFeedback: (ActionFeedback) -> Unit,
     nextDiagnosticOpId: () -> String,
@@ -333,7 +334,7 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            if (deviceStoreState is DeviceStoreState.Ready) FloatingActionButton(
                 onClick = { showAddDialog = true },
                 shape = RoundedCornerShape(20.dp),
             ) {
@@ -342,6 +343,18 @@ fun HomeScreen(
         },
     ) { innerPadding ->
         when (deviceStoreState) {
+            DeviceStoreState.Failed -> Column(
+                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(stringResource(R.string.err_device_load_failed), textAlign = TextAlign.Center)
+                TextButton(onClick = onRetryDeviceLoad) { Text(stringResource(R.string.common_retry)) }
+                TextButton(onClick = { onOpenDiagnostics("devices.load.failed") }) {
+                    Text(stringResource(R.string.feedback_action_diagnostics))
+                }
+            }
+
             DeviceStoreState.Loading -> {
                 // Keep surface quiet during ~2-5ms async JSON hydration so empty state never flashes.
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding))

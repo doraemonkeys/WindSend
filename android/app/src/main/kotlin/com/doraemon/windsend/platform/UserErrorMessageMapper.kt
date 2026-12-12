@@ -49,6 +49,7 @@ object UserErrorMessageMapper {
         outcome: TransferOutcome.Failed,
     ): String {
         return when (outcome.failureKind) {
+            TransferFailureKind.DEVICE_LOAD_FAILED -> resources.getString(R.string.err_device_load_failed)
             TransferFailureKind.DEVICE_NOT_FOUND -> resources.getString(R.string.err_device_not_found)
             TransferFailureKind.DEVICE_BUSY_LOCAL -> resources.getString(
                 R.string.err_device_transfer_busy,

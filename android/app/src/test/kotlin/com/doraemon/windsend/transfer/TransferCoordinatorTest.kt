@@ -1,5 +1,6 @@
 package com.doraemon.windsend.transfer
 
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
@@ -51,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -759,9 +761,71 @@ class TransferCoordinatorTest {
         }
     }
 
+    @Test
+    fun restoredUploadClaimsDeviceAndUrisBeforeResolvingTheSavedIdOnce() = runBlocking {
+        val devices = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
+        val target = sampleProfile("saved", "Desktop")
+        val diagnostics = DiagnosticRecorder()
+        val coordinator = createCoordinator(
+            scope = this,
+            devices = devices,
+            diagnostics = diagnostics,
+            connector = SessionConnector { error("empty batch") },
+        )
+        var resolutions = 0
+        val grants = listOf("content://test/restored")
+        val handle = coordinator.startUpload(
+            deviceId = target.id,
+            retainedUriStrings = grants,
+            opId = "picker-id",
+            resolveBatch = {
+                resolutions++
+                assertEquals(target.name, coordinator.activeTransfers.value[target.id]?.deviceName)
+                ResolvedUploadBatch(UploadPlan(emptyList()))
+            },
+        )
+        yield()
+        assertEquals(0, resolutions)
+        assertEquals(TransferPhase.PREPARING, coordinator.activeTransfers.value[target.id]?.phase)
+        assertEquals(grants, coordinator.activeRetainedUriStrings())
+        val duplicate = coordinator.startUpload(target.id, { error("duplicate") }).awaitOutcome()
+        assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (duplicate as TransferOutcome.Failed).failureKind)
+        devices.value = DeviceStoreState.Ready(listOf(sampleProfile("other", "Desk"), target))
+        val result = handle.awaitOutcome() as TransferOutcome.Failed
+        assertEquals(TransferFailureKind.NO_FILES_TO_UPLOAD, result.failureKind)
+        assertEquals("picker-id", result.diagnosticOpId)
+        assertEquals(1, resolutions)
+        assertEquals(1, diagnostics.recentEvents(query = "transfer.awaiting_devices").size)
+        assertTrue(coordinator.activeRetainedUriStrings().isEmpty())
+    }
+
+    @Test
+    fun cancellationFailureAndDeletionWhileLoadingCannotSendToAnotherPeer() = runBlocking {
+        val devices = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
+        val coordinator = createCoordinator(scope = this, devices = devices, connector = SessionConnector { error("unused") })
+        fun start() = coordinator.startUpload("saved", { error("must not read files") })
+        val cancelled = start()
+        yield()
+        cancelled.cancel()
+        assertTrue(cancelled.awaitOutcome() is TransferOutcome.Cancelled)
+        assertTrue(coordinator.activeTransfers.value.isEmpty())
+
+        val failed = start()
+        yield()
+        devices.value = DeviceStoreState.Failed
+        assertEquals(TransferFailureKind.DEVICE_LOAD_FAILED, (failed.awaitOutcome() as TransferOutcome.Failed).failureKind)
+        devices.value = DeviceStoreState.Loading
+        val missing = start()
+        yield()
+        devices.value = DeviceStoreState.Ready(listOf(sampleProfile("other", "Desk")))
+        assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, (missing.awaitOutcome() as TransferOutcome.Failed).failureKind)
+        assertTrue(coordinator.activeTransfers.value.isEmpty())
+    }
+
     private fun createCoordinator(
         scope: CoroutineScope,
-        profiles: Map<String, DeviceProfile>,
+        profiles: Map<String, DeviceProfile> = emptyMap(),
+        devices: MutableStateFlow<DeviceStoreState> = MutableStateFlow(DeviceStoreState.Ready(profiles.values.toList())),
         connector: SessionConnector,
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
         onSingleImageDownloaded: suspend (SavedDownloadItem) -> Boolean = { false },
@@ -792,7 +856,7 @@ class TransferCoordinatorTest {
             uploader = FileUploader(diagnostics = diagnostics),
             downloader = FileDownloader(diagnostics = diagnostics),
             destinationFactoryProvider = { destinationFactory },
-            resolveProfile = { id -> profiles[id] },
+            devices = devices,
             onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
             localDeviceNameProvider = { "Pixel-Unit" },
             connectorFactory = { _, _, _ -> connector },

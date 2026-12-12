@@ -178,6 +178,17 @@ fun ShareSheetContent(
                             }
                         }
 
+                        is ShareSheetState.DeviceLoadFailed -> ShareFailureSection(
+                            title = stringResource(R.string.home_title),
+                            errorMessage = stringResource(R.string.err_device_load_failed),
+                            retryLabel = stringResource(R.string.common_retry),
+                            canSwitchDevice = false,
+                            onRetry = onRetry,
+                            onSwitchDevice = {},
+                            onOpenDiagnostics = onOpenDiagnostics?.let { open -> { open(state.diagnosticOpId) } },
+                            onDismiss = onDismiss,
+                        )
+
                         ShareSheetState.NoDevices -> NoDevicesSection(
                             onOpenMainApp = onOpenMainApp,
                             onDismiss = onDismiss,

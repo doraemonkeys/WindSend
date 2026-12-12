@@ -437,6 +437,7 @@
     </plurals>
 
     <!-- Localized Operational Errors -->
+    <string name="err_device_load_failed">无法读取已配对设备，请重试</string>
     <string name="err_device_not_found">设备已不存在</string>
     <string name="err_device_transfer_busy">%1$s 当前已有进行中的传输</string>
     <string name="err_no_files_to_upload">没有可上传的文件或文件夹</string>

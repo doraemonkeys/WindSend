@@ -26,6 +26,7 @@ sealed interface ShareSheetState : ShareSessionState {
     data object LoadingDevices : ShareSheetState
 
     data object NoDevices : ShareSheetState
+    data class DeviceLoadFailed(val diagnosticOpId: String) : ShareSheetState
 
     data class SelectDevice(
         val devices: List<DeviceProfile>,

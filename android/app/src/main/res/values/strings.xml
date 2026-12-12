@@ -457,6 +457,7 @@
     </plurals>
 
     <!-- Localized Operational Errors -->
+    <string name="err_device_load_failed">Couldn’t load paired devices. Try again.</string>
     <string name="err_device_not_found">Device no longer exists</string>
     <string name="err_device_transfer_busy">Another transfer is already running for %1$s</string>
     <string name="err_no_files_to_upload">No files or folders available to upload</string>

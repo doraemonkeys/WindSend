@@ -51,6 +51,7 @@ sealed interface CompletedTransfer {
 
 enum class TransferFailureKind {
     DEVICE_NOT_FOUND,
+    DEVICE_LOAD_FAILED,
     DEVICE_BUSY_LOCAL,
     NO_FILES_TO_UPLOAD,
     NO_FILES_TO_DOWNLOAD,

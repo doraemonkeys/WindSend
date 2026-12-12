@@ -25,10 +25,8 @@ class DeviceRepositoryTest {
         val repo = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
 
         assertTrue(repo.state.value is DeviceStoreState.Loading)
-        assertFalse(repo.isHydrated)
         repo.hydrate()
-        assertTrue(repo.isHydrated)
-        repo.awaitHydrated()
+        assertEquals(DeviceStoreState.Ready(emptyList()), repo.state.awaitSettled())
         assertEquals(emptyList<DeviceProfile>(), repo.currentDevices())
 
         val added = DeviceProfile(
@@ -104,14 +102,21 @@ class DeviceRepositoryTest {
     }
 
     @Test
-    fun recoversGracefullyFromCorruptedJsonFile() = runBlocking {
+    fun unreadablePairingsRejectMutationsUntilAnExplicitSuccessfulReload() = runBlocking {
         val storage = File(tempFolder.root, "corrupt.json")
         storage.writeText("{not valid json")
         val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
 
         repo.hydrate()
-        assertTrue(repo.state.value is DeviceStoreState.Ready)
-        assertTrue(repo.currentDevices().isEmpty())
+        assertEquals(DeviceStoreState.Failed, repo.state.awaitSettled())
+        val peer = DeviceProfile("id", "Desktop", "127.0.0.1", secretKeyHex = "11".repeat(32), trustedCertificatePem = "test")
+        assertTrue(runCatching { repo.upsert(peer) }.isFailure)
+        assertEquals("{not valid json", storage.readText())
+        storage.writeText("[]")
+        repo.hydrate()
+        assertEquals(DeviceStoreState.Ready(emptyList()), repo.state.value)
+        repo.upsert(peer)
+        assertEquals(peer, repo.findById(peer.id))
     }
 
     @Test

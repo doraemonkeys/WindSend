@@ -199,6 +199,7 @@ internal fun MainAppContent(
                         isDarkTheme = effectiveDark,
                         settings = settings,
                         deviceStoreState = deviceStoreState,
+                        onRetryDeviceLoad = { graph.retryDeviceLoad() },
                         activeTransfers = activeTransfers,
                         onPostFeedback = ::postFeedback,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,

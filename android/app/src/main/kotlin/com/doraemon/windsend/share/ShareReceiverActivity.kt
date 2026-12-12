@@ -87,6 +87,7 @@ class ShareReceiverActivity : ComponentActivity() {
             diagnostics = graph.diagnostics,
             shareOpId = shareOpId,
             onFinished = ::completeAndFinish,
+            retryDeviceLoad = { graph.retryDeviceLoad().join() },
         )
         // Back can arrive before Compose has installed any handlers on a cold start.
         onBackPressedDispatcher.addCallback(this) { dismissWithAnimation() }

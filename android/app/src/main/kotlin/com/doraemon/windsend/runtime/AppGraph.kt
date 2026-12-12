@@ -8,6 +8,7 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.data.awaitSettled
 import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
 import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.CrashMarkerStore
@@ -57,6 +58,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -299,7 +301,7 @@ class AppGraph(
             uploader = fileUploader,
             downloader = fileDownloader,
             destinationFactoryProvider = downloadStorageStore::createBatchDestinationFactory,
-            resolveProfile = { deviceId -> deviceRepository.findById(deviceId) },
+            devices = deviceStoreState,
             onIpDiscovered = { profile, newIp ->
                 deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
             },
@@ -393,7 +395,7 @@ class AppGraph(
             isAppForeground = { foregroundTracker.isAnyActivityForeground },
             isTransferActive = { activeTransfers.value.isNotEmpty() },
             resolvePrimaryDevice = {
-                val devices = deviceRepository.currentDevices()
+                val devices = (deviceStoreState.value as? DeviceStoreState.Ready)?.devices.orEmpty()
                 // Prewarming never reads the clipboard. Keep manual actions fast with pull sync disabled.
                 settings.value.pullSyncTarget.resolve(devices) ?: devices.firstOrNull()
             },
@@ -457,7 +459,7 @@ class AppGraph(
         )
         backgroundScope.launch {
             startupReady.await()
-            shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+            (deviceStoreState.value as? DeviceStoreState.Ready)?.let { shareShortcuts.syncDevicesAsync(it.devices) }
             uploadResolver.cleanupOrphanedSpoolFiles()
             diagnosticExportManager.cleanupStaleExports()
             checkPendingCrashMarker()
@@ -497,7 +499,7 @@ class AppGraph(
     }
 
     val isUiHydrated: Boolean
-        get() = settingsStore.isHydrated && deviceRepository.isHydrated
+        get() = settingsStore.isHydrated && deviceStoreState.value is DeviceStoreState.Settled
 
     /**
      * Suspends strictly on local UI hydration (settings + paired devices JSON), never waiting on
@@ -505,7 +507,12 @@ class AppGraph(
      */
     suspend fun awaitUiHydrated() {
         settingsStore.awaitHydrated()
-        deviceRepository.awaitHydrated()
+        deviceStoreState.awaitSettled()
+    }
+
+    fun retryDeviceLoad(): Job = backgroundScope.launch {
+        deviceRepository.hydrate()
+        (deviceStoreState.value as? DeviceStoreState.Ready)?.let { shareShortcuts.syncDevicesAsync(it.devices) }
     }
 
     /**
@@ -632,7 +639,7 @@ class AppGraph(
             diagnostics = diagnostics,
             firstFrameMillisProvider = { _startupMetrics.value.firstFrameMillis },
             deviceNamesByIdProvider = {
-                deviceRepository.currentDevices().associate { it.id to it.name }
+                (deviceStoreState.value as? DeviceStoreState.Ready)?.devices.orEmpty().associate { it.id to it.name }
             },
         )
     }
