@@ -87,6 +87,7 @@
     <string name="transfer_received_text_copied">Text copied, file saved · %1$s (%2$s)</string>
     <string name="transfer_received_file_copied">File copied and saved · %1$s (%2$s)</string>
     <string name="transfer_received_newer_clip">Kept newer clipboard, file saved · %1$s (%2$s)</string>
+    <string name="transfer_received_unverified_clip">File saved · Clipboard unavailable · %1$s (%2$s)</string>
     <string name="transfer_received_clipboard_failed">Copy failed, file saved · %1$s (%2$s)</string>
     <string name="transfer_target_device">the selected device</string>
     <string name="transfer_cancelled">Cancelled upload to %1$s</string>

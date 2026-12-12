@@ -34,6 +34,16 @@ internal fun prepareDownloadClip(item: SavedDownloadItem, input: InputStream): D
     return DownloadClip.Text(text)
 }
 
+internal inline fun PrimaryClipMetadata.publishIfCurrent(
+    requestedAtMillis: Long,
+    write: () -> DownloadClipboardResult,
+): DownloadClipboardResult = when (this) {
+    PrimaryClipMetadata.Empty -> write()
+    is PrimaryClipMetadata.Unavailable -> DownloadClipboardResult.UNVERIFIED_CLIP
+    is PrimaryClipMetadata.Timestamped ->
+        if (timestampMillis > requestedAtMillis) DownloadClipboardResult.NEWER_CLIP else write()
+}
+
 internal suspend fun DownloadClip.publish(
     write: suspend (DownloadClip) -> DownloadClipboardResult,
     mirror: suspend () -> String?,

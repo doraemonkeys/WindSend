@@ -13,6 +13,7 @@ internal fun CompletedTransfer.Downloaded.summary(resources: Resources, deviceNa
         DownloadClipboardResult.TEXT -> R.string.transfer_received_text_copied
         DownloadClipboardResult.FILE -> R.string.transfer_received_file_copied
         DownloadClipboardResult.NEWER_CLIP -> R.string.transfer_received_newer_clip
+        DownloadClipboardResult.UNVERIFIED_CLIP -> R.string.transfer_received_unverified_clip
         DownloadClipboardResult.FAILED -> R.string.transfer_received_clipboard_failed
         DownloadClipboardResult.NOT_APPLICABLE -> null
     }

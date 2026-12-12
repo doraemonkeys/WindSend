@@ -76,11 +76,36 @@ class DownloadClipTest {
         for ((clip, outcome) in listOf(
             file to DownloadClipboardResult.FILE,
             file to DownloadClipboardResult.NEWER_CLIP,
+            file to DownloadClipboardResult.UNVERIFIED_CLIP,
             large to DownloadClipboardResult.FAILED,
             DownloadClip.Text("hello") to DownloadClipboardResult.FAILED,
         )) {
             assertEquals(outcome, clip.publish(write = { outcome }) { error("unexpected mirror") })
         }
+    }
+
+    @Test
+    fun switchingAppsDuringMirrorPreventsRetryFromOverwritingTheOtherApp() = runBlocking {
+        val clip = fileClip(sample.copy(mimeType = "application/pdf"))
+        var focused = true
+        var writes = 0
+        val result = clip.publish(write = {
+            val metadata = readPrimaryClipMetadata(
+                descriptionTimestamp = { null },
+                focusAllowsRead = { focused },
+                isDeviceLocked = { false },
+                hasPrimaryClip = { false },
+            )
+            metadata.publishIfCurrent(requestedAtMillis = 1234L) {
+                writes++
+                DownloadClipboardResult.FAILED
+            }
+        }) {
+            focused = false
+            "content://local/1"
+        }
+        assertEquals(1, writes)
+        assertEquals(DownloadClipboardResult.UNVERIFIED_CLIP, result)
     }
 
     private fun fileClip(item: SavedDownloadItem) =

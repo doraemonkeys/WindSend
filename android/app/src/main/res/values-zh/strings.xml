@@ -85,6 +85,7 @@
     <string name="transfer_received_text_copied">已复制正文并保存文件 · %1$s（%2$s）</string>
     <string name="transfer_received_file_copied">已复制并保存文件 · %1$s（%2$s）</string>
     <string name="transfer_received_newer_clip">保留了新剪贴板，文件已保存 · %1$s（%2$s）</string>
+    <string name="transfer_received_unverified_clip">剪贴板不可用，仅保存文件 · %1$s（%2$s）</string>
     <string name="transfer_received_clipboard_failed">复制失败，文件已保存 · %1$s（%2$s）</string>
     <string name="transfer_target_device">所选设备</string>
     <string name="transfer_cancelled">已取消向 %1$s 上传</string>

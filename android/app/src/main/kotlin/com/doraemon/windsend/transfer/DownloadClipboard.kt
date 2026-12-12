@@ -13,6 +13,7 @@ enum class DownloadClipboardResult {
     TEXT,
     FILE,
     NEWER_CLIP,
+    UNVERIFIED_CLIP,
     FAILED,
 }
 

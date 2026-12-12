@@ -249,10 +249,12 @@ class AndroidClipboardBridge(
             pngBytes
         }
 
-    override fun writeText(label: String, text: String, opId: String?): Boolean {
-        val manager = clipboardManager ?: return false
+    override fun writeText(label: String, text: String, opId: String?): Boolean =
+        clipboardManager?.setTextClip(label, text, opId) ?: false
+
+    private fun ClipboardManager.setTextClip(label: String, text: String, opId: String?): Boolean {
         return setPrimaryClipSafely(
-            manager = manager,
+            manager = this,
             clip = ClipData.newPlainText(label, text),
             kind = "text",
             charLength = text.length,
@@ -272,12 +274,7 @@ class AndroidClipboardBridge(
             if (wroteHtml) return true
             // Fall back to plain text when rich HTML pushes the Binder parcel over Android's ~1 MiB limit.
         }
-        return setPrimaryClipSafely(
-            manager = manager,
-            clip = ClipData.newPlainText(label, text),
-            kind = "text",
-            charLength = text.length,
-        )
+        return manager.setTextClip(label, text, opId = null)
     }
 
     override fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit {
@@ -334,18 +331,28 @@ class AndroidClipboardBridge(
         clip: DownloadClip,
         requestedAtMillis: Long,
     ): DownloadClipboardResult = withContext(mainDispatcher) {
-        // Recheck after any slow provider I/O without reading the user's clipboard payload.
-        val timestamp = readPrimaryClipTimestamp()
-        if (timestamp != null && timestamp > requestedAtMillis) {
-            return@withContext DownloadClipboardResult.NEWER_CLIP
+        val manager = clipboardManager ?: return@withContext DownloadClipboardResult.UNVERIFIED_CLIP
+        val opId = currentDiagnosticOpId()
+        // Check immediately before each write, including after a slow FileProvider fallback.
+        val metadata = context.readPrimaryClipMetadata(manager)
+        if (metadata is PrimaryClipMetadata.Unavailable) {
+            diagnostics?.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.CLIPBOARD,
+                event = "clipboard.download.unverified",
+                opId = opId,
+                fields = mapOf("reason" to metadata.name),
+            )
         }
-        when (clip) {
-            is DownloadClip.Text -> if (writeText(CLIP_LABEL, clip.value, currentDiagnosticOpId())) {
-                DownloadClipboardResult.TEXT
-            } else DownloadClipboardResult.FAILED
-            is DownloadClip.File -> if (setClipboardUri(clip.uri.toUri(), clip.mimeType) != null) {
-                DownloadClipboardResult.FILE
-            } else DownloadClipboardResult.FAILED
+        metadata.publishIfCurrent(requestedAtMillis) {
+            when (clip) {
+                is DownloadClip.Text -> if (manager.setTextClip(CLIP_LABEL, clip.value, opId)) {
+                    DownloadClipboardResult.TEXT
+                } else DownloadClipboardResult.FAILED
+                is DownloadClip.File -> if (manager.setUriClip(clip.uri.toUri(), clip.mimeType, opId)) {
+                    DownloadClipboardResult.FILE
+                } else DownloadClipboardResult.FAILED
+            }
         }
     }
 
@@ -408,21 +415,22 @@ class AndroidClipboardBridge(
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target, fileName)
         }
 
-    private suspend fun setClipboardUri(contentUri: Uri, mimeType: String): Uri? {
-        val effectiveMime = mimeType.ifBlank { FileActionLauncher.DEFAULT_MIME_TYPE }
-        return withContext(mainDispatcher) {
+    private suspend fun setClipboardUri(contentUri: Uri, mimeType: String): Uri? =
+        withContext(mainDispatcher) {
             val manager = clipboardManager ?: return@withContext null
-            val description = ClipDescription(CLIP_LABEL, arrayOf(effectiveMime))
-            val clipData = ClipData(description, ClipData.Item(contentUri))
-            val wrote = setPrimaryClipSafely(
-                manager = manager,
-                clip = clipData,
-                kind = "file_uri",
-                opId = currentDiagnosticOpId(),
-                charLength = null,
-            )
-            if (wrote) contentUri else null
+            if (manager.setUriClip(contentUri, mimeType, currentDiagnosticOpId())) contentUri else null
         }
+
+    private fun ClipboardManager.setUriClip(contentUri: Uri, mimeType: String, opId: String?): Boolean {
+        val effectiveMime = mimeType.ifBlank { FileActionLauncher.DEFAULT_MIME_TYPE }
+        val description = ClipDescription(CLIP_LABEL, arrayOf(effectiveMime))
+        return setPrimaryClipSafely(
+            manager = this,
+            clip = ClipData(description, ClipData.Item(contentUri)),
+            kind = "file_uri",
+            opId = opId,
+            charLength = null,
+        )
     }
 
     private fun setPrimaryClipSafely(
