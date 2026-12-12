@@ -61,11 +61,9 @@ fun ShareSheetContent(
     payload: SharedPayload,
     activeTransfer: ActiveTransferState?,
     onSelectDevice: (DeviceProfile) -> Unit,
-    onRetry: (DeviceProfile) -> Unit,
-    onRetryCompanionText: (DeviceProfile, String) -> Unit = { _, _ -> },
-    onSwitchDevice: (List<DeviceProfile>) -> Unit,
+    onRetry: () -> Unit,
+    onSwitchDevice: () -> Unit,
     onContinueInBackground: (() -> Unit)?,
-    onCancelTransfer: () -> Unit,
     onOpenMainApp: () -> Unit,
     onOpenDiagnostics: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -187,6 +185,7 @@ fun ShareSheetContent(
 
                         is ShareSheetState.SelectDevice -> SelectDeviceSection(
                             devices = state.devices,
+                            reason = state.reason,
                             payload = payload,
                             onSelectDevice = onSelectDevice,
                             onDismiss = onDismiss,
@@ -195,10 +194,10 @@ fun ShareSheetContent(
                         is ShareSheetState.Sending -> SendingSection(
                             device = state.device,
                             payload = payload,
-                            companionTextOnly = state.companionTextOnly,
+                            companionTextOnly = state.phase == ShareSendPhase.CompanionText,
                             activeTransfer = activeTransfer,
                             onContinueInBackground = onContinueInBackground,
-                            onCancel = onCancelTransfer,
+                            onCancel = onDismiss,
                         )
 
                         is ShareSheetState.Failed -> {
@@ -219,9 +218,9 @@ fun ShareSheetContent(
                                 title = stringResource(R.string.share_failed_title, state.device.name),
                                 errorMessage = localizedMessage,
                                 retryLabel = stringResource(R.string.share_retry),
-                                canSwitchDevice = state.allDevices.size > 1,
-                                onRetry = { onRetry(state.device) },
-                                onSwitchDevice = { onSwitchDevice(state.allDevices) },
+                                canSwitchDevice = state.canSwitchDevice,
+                                onRetry = onRetry,
+                                onSwitchDevice = onSwitchDevice,
                                 onOpenDiagnostics = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
                                     { onOpenDiagnostics(opId) }
                                 } else {
@@ -243,7 +242,7 @@ fun ShareSheetContent(
                                 errorMessage = stringResource(R.string.share_companion_text_failed_body, localizedError),
                                 retryLabel = stringResource(R.string.share_retry_text),
                                 canSwitchDevice = false,
-                                onRetry = { onRetryCompanionText(state.device, state.companionText) },
+                                onRetry = onRetry,
                                 onSwitchDevice = {},
                                 onOpenDiagnostics = if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
                                     { onOpenDiagnostics(opId) }

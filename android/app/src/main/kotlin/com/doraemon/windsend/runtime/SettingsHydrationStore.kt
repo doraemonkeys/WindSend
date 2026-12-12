@@ -4,21 +4,11 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.FilePickerPreference
-import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
-/**
- * Explicit pull-to-refresh clipboard sync target policy on the Home canvas.
- */
-enum class PullSyncPolicy {
-    FIRST_DEVICE,
-    SPECIFIC_DEVICE,
-    DISABLED,
-}
 
 data class AppUiSettings(
     val themePreference: ThemePreference = ThemePreference.FOLLOW_SYSTEM,
@@ -30,8 +20,8 @@ data class AppUiSettings(
     val fileSaveTreeUri: String? = null,
     val imageSaveTreeUri: String? = null,
     val filePickerPreference: FilePickerPreference = FilePickerPreference.SystemDocument,
-    val pullSyncPolicy: PullSyncPolicy = PullSyncPolicy.FIRST_DEVICE,
-    val pullSyncDeviceId: String? = null,
+    // Devices may be ready before preferences. Never guess a clipboard recipient during that gap.
+    val pullSyncTarget: PullSyncTarget = PullSyncTarget.Disabled,
     val notificationPermissionPrompted: Boolean = false,
     // Used on API 26-32; on API 33+ platform LocaleManager is the source of truth.
     val appLanguage: AppLanguage = AppLanguage.FOLLOW_SYSTEM,
@@ -39,17 +29,6 @@ data class AppUiSettings(
     val historyMaxDays: Int = HistoryRetentionPolicy.DEFAULT_MAX_DAYS,
     val historyMaxCount: Int = HistoryRetentionPolicy.DEFAULT_MAX_COUNT,
 ) {
-    fun resolvePullSyncTarget(devices: List<DeviceProfile>): DeviceProfile? {
-        return when (pullSyncPolicy) {
-            PullSyncPolicy.DISABLED -> null
-            PullSyncPolicy.FIRST_DEVICE -> devices.firstOrNull()
-            PullSyncPolicy.SPECIFIC_DEVICE -> {
-                val targetId = pullSyncDeviceId
-                devices.firstOrNull { it.id == targetId } ?: devices.firstOrNull()
-            }
-        }
-    }
-
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
     }
@@ -90,6 +69,13 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         }
     }
 
+    fun disablePullSyncForDeletedDevice(deviceId: String): Boolean = synchronized(lock) {
+        val target = _settings.value.pullSyncTarget
+        if (target !is PullSyncTarget.Specific || target.deviceId != deviceId) return false
+        mutate(SettingField.PULL_SYNC_TARGET) { it.copy(pullSyncTarget = PullSyncTarget.Disabled) }
+        true
+    }
+
     fun applyHydrated(
         themePreference: ThemePreference?,
         colorSeed: AppColorSeed?,
@@ -99,8 +85,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
         filePickerPreference: FilePickerPreference? = null,
-        pullSyncPolicy: PullSyncPolicy? = null,
-        pullSyncDeviceId: String? = null,
+        pullSyncTarget: PullSyncTarget = PullSyncTarget.FirstDevice,
         notificationPermissionPrompted: Boolean? = null,
         appLanguage: AppLanguage? = null,
         historyMaxDays: Int? = null,
@@ -108,19 +93,6 @@ class SettingsHydrationStore(initial: AppUiSettings) {
     ): AppUiSettings {
         synchronized(lock) {
             val current = _settings.value
-            val pullSyncDirty = SettingField.PULL_SYNC_TARGET in dirtyFields
-            val resolvedPolicy = if (pullSyncDirty) {
-                current.pullSyncPolicy
-            } else {
-                pullSyncPolicy ?: current.pullSyncPolicy
-            }
-            val resolvedSyncDeviceId = if (pullSyncDirty) {
-                current.pullSyncDeviceId
-            } else if (resolvedPolicy == PullSyncPolicy.SPECIFIC_DEVICE) {
-                pullSyncDeviceId?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
             val merged = AppUiSettings(
                 themePreference = if (SettingField.THEME_PREFERENCE in dirtyFields) {
                     current.themePreference
@@ -162,8 +134,11 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                 } else {
                     filePickerPreference ?: current.filePickerPreference
                 },
-                pullSyncPolicy = resolvedPolicy,
-                pullSyncDeviceId = resolvedSyncDeviceId,
+                pullSyncTarget = if (SettingField.PULL_SYNC_TARGET in dirtyFields) {
+                    current.pullSyncTarget
+                } else {
+                    pullSyncTarget
+                },
                 notificationPermissionPrompted = if (SettingField.NOTIFICATION_PERMISSION_PROMPTED in dirtyFields) {
                     current.notificationPermissionPrompted
                 } else {

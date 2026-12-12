@@ -21,10 +21,10 @@ sealed interface SharedPayload {
  * intents, merging `EXTRA_STREAM` with `ClipData` URIs while preserving selection order.
  */
 object ShareIntentParser {
-    fun extractDirectShareDeviceId(intent: Intent?): String? {
-        if (intent == null) return null
-        val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
-        return ShareShortcutPlanner.deviceIdFromShortcutId(shortcutId)
+    internal fun target(intent: Intent): ShareTarget {
+        val key = ShortcutManagerCompat.EXTRA_SHORTCUT_ID
+        if (!intent.hasExtra(key)) return ShareTarget.Standard
+        return ShareTarget.fromShortcut(intent.getStringExtra(key))
     }
 
     fun parse(intent: Intent?): SharedPayload {

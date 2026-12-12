@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,18 +80,55 @@ class SettingsHydrationStoreTest {
         val dev2 = dev1.copy(id = "d2", name = "Home")
         val list = listOf(dev1, dev2)
 
-        assertEquals(dev1, AppUiSettings(pullSyncPolicy = PullSyncPolicy.FIRST_DEVICE).resolvePullSyncTarget(list))
-        assertEquals(
-            dev2,
-            AppUiSettings(pullSyncPolicy = PullSyncPolicy.SPECIFIC_DEVICE, pullSyncDeviceId = "d2")
-                .resolvePullSyncTarget(list),
-        )
-        assertEquals(
-            dev1,
-            AppUiSettings(pullSyncPolicy = PullSyncPolicy.SPECIFIC_DEVICE, pullSyncDeviceId = "deleted-id")
-                .resolvePullSyncTarget(list),
-        )
-        assertNull(AppUiSettings(pullSyncPolicy = PullSyncPolicy.DISABLED).resolvePullSyncTarget(list))
+        assertEquals(dev1, PullSyncTarget.FirstDevice.resolve(list))
+        assertEquals(dev2, PullSyncTarget.FirstDevice.resolve(list.reversed()))
+        assertEquals(dev2, PullSyncTarget.Specific("d2").resolve(list))
+        assertNull(PullSyncTarget.Specific("deleted-id").resolve(list))
+        assertNull(PullSyncTarget.Disabled.resolve(list))
+        assertNull(PullSyncTarget.FirstDevice.resolve(emptyList()))
+    }
+
+    @Test
+    fun onlyNewPreferencesAndExplicitFirstDeviceFollowTheFirstPeer() {
+        assertEquals(PullSyncTarget.FirstDevice, PullSyncTarget.fromPersisted(null, null))
+        assertEquals(PullSyncTarget.FirstDevice, PullSyncTarget.fromPersisted("FIRST_DEVICE", null))
+        assertEquals(PullSyncTarget.Specific("d2"), PullSyncTarget.fromPersisted("SPECIFIC_DEVICE", "d2"))
+        for ((policy, id) in listOf(
+            "DISABLED" to null,
+            "SPECIFIC_DEVICE" to null,
+            "SPECIFIC_DEVICE" to "  ",
+            "FIRST_DEVICE" to "d2",
+            null to "d2",
+            "unknown" to null,
+        )) {
+            assertEquals(PullSyncTarget.Disabled, PullSyncTarget.fromPersisted(policy, id))
+        }
+    }
+
+    @Test
+    fun coldStartNeverGuessesAndAnEarlySelectionSurvivesHydration() {
+        val store = SettingsHydrationStore(AppUiSettings())
+        assertEquals(PullSyncTarget.Disabled, store.settings.value.pullSyncTarget)
+        val selected = PullSyncTarget.Specific("d2")
+        store.mutate(SettingField.PULL_SYNC_TARGET) { it.copy(pullSyncTarget = selected) }
+        val hydrated = store.applyHydrated(null, null, null, null, null, pullSyncTarget = PullSyncTarget.FirstDevice)
+        assertEquals(selected, hydrated.pullSyncTarget)
+    }
+
+    @Test
+    fun deletionDisablesOnlyTheSpecificPeerStillSelected() {
+        val store = SettingsHydrationStore(AppUiSettings())
+        val selected = PullSyncTarget.Specific("d2")
+        store.applyHydrated(null, null, null, null, null, pullSyncTarget = selected)
+        assertFalse(store.disablePullSyncForDeletedDevice("d1"))
+        assertEquals(selected, store.settings.value.pullSyncTarget)
+        assertTrue(store.disablePullSyncForDeletedDevice("d2"))
+        assertEquals(PullSyncTarget.Disabled, store.settings.value.pullSyncTarget)
+        assertFalse(store.disablePullSyncForDeletedDevice("d2"))
+
+        store.mutate(SettingField.PULL_SYNC_TARGET) { it.copy(pullSyncTarget = PullSyncTarget.FirstDevice) }
+        assertFalse(store.disablePullSyncForDeletedDevice("d2"))
+        assertEquals(PullSyncTarget.FirstDevice, store.settings.value.pullSyncTarget)
     }
 
     @Test

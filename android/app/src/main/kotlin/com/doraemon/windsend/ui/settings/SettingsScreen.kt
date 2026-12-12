@@ -62,7 +62,7 @@ import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
-import com.doraemon.windsend.runtime.PullSyncPolicy
+import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.history.formatRetentionCount
@@ -86,7 +86,7 @@ fun SettingsScreen(
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
     onFilePickerPreferenceChanged: (FilePickerPreference) -> Unit,
-    onPullSyncTargetChanged: (PullSyncPolicy, String?) -> Unit,
+    onPullSyncTargetChanged: (PullSyncTarget) -> Unit,
     onEnableTransferNotifications: () -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
     onFollowSystemThemeChanged: (Boolean) -> Unit,
@@ -107,6 +107,9 @@ fun SettingsScreen(
     var showLevelMenu by remember { mutableStateOf(false) }
     var showDeviceNameDialog by remember { mutableStateOf(false) }
     var showFilePickerDialog by remember { mutableStateOf(false) }
+    val syncTarget = settings.pullSyncTarget
+    val syncDevice = (syncTarget as? PullSyncTarget.Specific)?.resolve(devices)
+    val followsFirstDevice = syncTarget == PullSyncTarget.FirstDevice
     var showPullSyncDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showHistoryDaysDialog by remember { mutableStateOf(false) }
@@ -315,13 +318,10 @@ fun SettingsScreen(
                         },
                     )
                     HorizontalDivider()
-                    val pullSyncLabel = when (settings.pullSyncPolicy) {
-                        PullSyncPolicy.DISABLED -> stringResource(R.string.settings_pull_sync_disabled)
-                        PullSyncPolicy.FIRST_DEVICE -> stringResource(R.string.settings_pull_sync_first)
-                        PullSyncPolicy.SPECIFIC_DEVICE -> {
-                            devices.firstOrNull { it.id == settings.pullSyncDeviceId }?.name
-                                ?: stringResource(R.string.settings_pull_sync_first)
-                        }
+                    val pullSyncLabel = when {
+                        followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
+                        syncDevice != null -> syncDevice.name
+                        else -> stringResource(R.string.settings_pull_sync_disabled)
                     }
                     ListItem(
                         modifier = Modifier.clickable { showPullSyncDialog = true },
@@ -548,28 +548,27 @@ fun SettingsScreen(
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     PullSyncRadioRow(
                         label = stringResource(R.string.settings_pull_sync_first),
-                        selected = settings.pullSyncPolicy == PullSyncPolicy.FIRST_DEVICE,
+                        selected = followsFirstDevice,
                         onSelect = {
-                            onPullSyncTargetChanged(PullSyncPolicy.FIRST_DEVICE, null)
+                            onPullSyncTargetChanged(PullSyncTarget.FirstDevice)
                             showPullSyncDialog = false
                         },
                     )
                     devices.forEach { device ->
                         PullSyncRadioRow(
                             label = device.name,
-                            selected = settings.pullSyncPolicy == PullSyncPolicy.SPECIFIC_DEVICE &&
-                                settings.pullSyncDeviceId == device.id,
+                            selected = syncDevice?.id == device.id,
                             onSelect = {
-                                onPullSyncTargetChanged(PullSyncPolicy.SPECIFIC_DEVICE, device.id)
+                                onPullSyncTargetChanged(PullSyncTarget.Specific(device.id))
                                 showPullSyncDialog = false
                             },
                         )
                     }
                     PullSyncRadioRow(
                         label = stringResource(R.string.settings_pull_sync_disabled),
-                        selected = settings.pullSyncPolicy == PullSyncPolicy.DISABLED,
+                        selected = !followsFirstDevice && syncDevice == null,
                         onSelect = {
-                            onPullSyncTargetChanged(PullSyncPolicy.DISABLED, null)
+                            onPullSyncTargetChanged(PullSyncTarget.Disabled)
                             showPullSyncDialog = false
                         },
                     )

@@ -19,6 +19,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Off-main SharedPreferences store for application-level UI, storage, diagnostic, and sync
@@ -42,6 +44,7 @@ class AppSettingsStore(
         ),
     )
 
+    private val pullSyncWrites = Mutex()
     private val hydrated = CompletableDeferred<Unit>()
 
     val settings: StateFlow<AppUiSettings> = store.settings
@@ -74,9 +77,10 @@ class AppSettingsStore(
             } else {
                 null
             }
-            val pullSyncPolicy = prefs.getString(KEY_PULL_SYNC_POLICY, null)
-                ?.let { name -> PullSyncPolicy.entries.firstOrNull { it.name == name } }
-            val pullSyncDeviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null)
+            val pullSyncTarget = PullSyncTarget.fromPersisted(
+                policy = prefs.getString(KEY_PULL_SYNC_POLICY, null),
+                deviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null),
+            )
             val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
             val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
             val effectiveLanguage = AppLocaleManager.currentLanguage(
@@ -95,8 +99,7 @@ class AppSettingsStore(
                 fileSaveTreeUri = fileSaveTree,
                 imageSaveTreeUri = imageSaveTree,
                 filePickerPreference = filePickerPreference,
-                pullSyncPolicy = pullSyncPolicy,
-                pullSyncDeviceId = pullSyncDeviceId,
+                pullSyncTarget = pullSyncTarget,
                 notificationPermissionPrompted = notificationPrompted,
                 appLanguage = effectiveLanguage,
                 historyMaxDays = historyMaxDays,
@@ -265,32 +268,47 @@ class AppSettingsStore(
         )
     }
 
-    fun updatePullSyncTarget(policy: PullSyncPolicy, deviceId: String? = null) {
-        val effectiveId = if (policy == PullSyncPolicy.SPECIFIC_DEVICE) {
-            deviceId?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val effectivePolicy = if (policy == PullSyncPolicy.SPECIFIC_DEVICE && effectiveId == null) {
-            PullSyncPolicy.FIRST_DEVICE
-        } else {
-            policy
-        }
-        store.mutate(SettingField.PULL_SYNC_TARGET) {
-            it.copy(pullSyncPolicy = effectivePolicy, pullSyncDeviceId = effectiveId)
-        }
-        backgroundScope.launch {
-            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putString(KEY_PULL_SYNC_POLICY, effectivePolicy.name)
-                if (effectiveId == null) remove(KEY_PULL_SYNC_DEVICE_ID) else putString(KEY_PULL_SYNC_DEVICE_ID, effectiveId)
-            }
-        }
+    fun updatePullSyncTarget(target: PullSyncTarget) {
+        store.mutate(SettingField.PULL_SYNC_TARGET) { it.copy(pullSyncTarget = target) }
+        persistPullSyncTargetAsync()
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.UI,
+            event = "ui.pull_sync.changed",
+            opId = diagnostics.nextOperationId(),
+            deviceId = (target as? PullSyncTarget.Specific)?.deviceId,
+            fields = mapOf("policy" to target.wirePolicy),
+        )
     }
 
-    fun onDeviceDeleted(deviceId: String) {
-        val current = settings.value
-        if (current.pullSyncPolicy == PullSyncPolicy.SPECIFIC_DEVICE && current.pullSyncDeviceId == deviceId) {
-            updatePullSyncTarget(PullSyncPolicy.FIRST_DEVICE, null)
+    suspend fun onDeviceDeleted(deviceId: String) {
+        awaitHydrated()
+        if (!store.disablePullSyncForDeletedDevice(deviceId)) return
+        persistPullSyncTargetAsync()
+        diagnostics.record(
+            level = DiagnosticLevel.INFO,
+            stage = DiagnosticStage.UI,
+            event = "ui.pull_sync.device_deleted",
+            opId = diagnostics.nextOperationId(),
+            deviceId = deviceId,
+        )
+    }
+
+    private fun persistPullSyncTargetAsync() {
+        backgroundScope.launch {
+            // Deletion and a new selection can race on different dispatchers. A late writer must
+            // persist the current choice, never restore a stale device or undo the new selection.
+            pullSyncWrites.withLock {
+                val target = settings.value.pullSyncTarget
+                applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                    putString(KEY_PULL_SYNC_POLICY, target.wirePolicy)
+                    if (target is PullSyncTarget.Specific) {
+                        putString(KEY_PULL_SYNC_DEVICE_ID, target.deviceId)
+                    } else {
+                        remove(KEY_PULL_SYNC_DEVICE_ID)
+                    }
+                }
+            }
         }
     }
 

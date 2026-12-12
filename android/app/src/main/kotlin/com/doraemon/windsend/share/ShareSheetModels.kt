@@ -1,6 +1,7 @@
 package com.doraemon.windsend.share
 
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferOutcome
 
 sealed interface ShareFailure {
@@ -8,22 +9,38 @@ sealed interface ShareFailure {
     data class Error(val throwable: Throwable) : ShareFailure
 }
 
-sealed interface ShareSheetState {
+enum class PickerReason { ChooseDevice, TargetUnavailable }
+
+sealed interface ShareSendPhase {
+    data object Payload : ShareSendPhase
+    data class Uploading(val handle: TransferHandle) : ShareSendPhase
+    data object CompanionText : ShareSendPhase
+}
+
+sealed interface ShareSessionState {
+    // Keep rendering the outgoing sheet during its exit animation, with no live actions.
+    data class Closed(val lastSheet: ShareSheetState) : ShareSessionState
+}
+
+sealed interface ShareSheetState : ShareSessionState {
     data object LoadingDevices : ShareSheetState
 
     data object NoDevices : ShareSheetState
 
-    data class SelectDevice(val devices: List<DeviceProfile>) : ShareSheetState
+    data class SelectDevice(
+        val devices: List<DeviceProfile>,
+        val reason: PickerReason,
+    ) : ShareSheetState
 
     data class Sending(
         val device: DeviceProfile,
-        val companionTextOnly: Boolean = false,
+        val phase: ShareSendPhase = ShareSendPhase.Payload,
     ) : ShareSheetState
 
     data class Failed(
         val device: DeviceProfile,
         val failure: ShareFailure,
-        val allDevices: List<DeviceProfile>,
+        val canSwitchDevice: Boolean,
         val diagnosticOpId: String? = null,
     ) : ShareSheetState
 
@@ -34,7 +51,6 @@ sealed interface ShareSheetState {
      */
     data class CompanionTextFailed(
         val device: DeviceProfile,
-        val companionText: String,
         val error: Throwable,
         val diagnosticOpId: String? = null,
     ) : ShareSheetState

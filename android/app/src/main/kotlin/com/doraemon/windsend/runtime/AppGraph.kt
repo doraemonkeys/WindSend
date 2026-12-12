@@ -394,7 +394,8 @@ class AppGraph(
             isTransferActive = { activeTransfers.value.isNotEmpty() },
             resolvePrimaryDevice = {
                 val devices = deviceRepository.currentDevices()
-                settings.value.resolvePullSyncTarget(devices) ?: devices.firstOrNull()
+                // Prewarming never reads the clipboard. Keep manual actions fast with pull sync disabled.
+                settings.value.pullSyncTarget.resolve(devices) ?: devices.firstOrNull()
             },
             directPing = { profile, endpoint, timeoutMs ->
                 client.ping(

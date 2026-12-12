@@ -350,7 +350,7 @@ fun HomeScreen(
             is DeviceStoreState.Ready -> if (deviceStoreState.devices.isEmpty()) {
                 EmptyDevicesCanvas(modifier = Modifier.fillMaxSize().padding(innerPadding))
             } else {
-                val pullSyncTarget = settings.resolvePullSyncTarget(deviceStoreState.devices)
+                val pullSyncTarget = settings.pullSyncTarget.resolve(deviceStoreState.devices)
                 val listContentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,

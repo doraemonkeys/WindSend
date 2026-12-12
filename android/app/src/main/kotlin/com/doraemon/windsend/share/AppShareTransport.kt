@@ -1,0 +1,25 @@
+package com.doraemon.windsend.share
+
+import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.transfer.TransferHandle
+
+internal class AppShareTransport(private val graph: AppGraph) : ShareTransport {
+    override fun reportDeviceUsed(deviceId: String) = graph.shareShortcuts.reportDeviceUsedAsync(deviceId)
+
+    override suspend fun awaitReady(device: DeviceProfile) {
+        // Only a route that could change with network availability should wait for the first snapshot.
+        graph.awaitTransferEnvironmentReady(needsNetworkSnapshot = device.canUseRelay || device.autoSelect)
+    }
+
+    override suspend fun sendText(deviceId: String, text: String) =
+        graph.deviceOperations.sendTextToDevice(deviceId, text)
+
+    override fun upload(deviceId: String, files: SharedPayload.Files, opId: String): TransferHandle =
+        graph.startFileUpload(
+            deviceId = deviceId,
+            uris = files.uris,
+            emitGlobalCompletionEvent = false,
+            opId = opId,
+        )
+}

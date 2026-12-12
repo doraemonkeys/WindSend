@@ -104,6 +104,7 @@
         <item quantity="other">%1$d active transfers</item>
     </plurals>
     <string name="share_select_device_title">Send with WindSend</string>
+    <string name="share_target_unavailable">The selected device is unavailable. Choose another device.</string>
     <string name="share_payload_text_label">Shared text</string>
     <plurals name="share_payload_files_label">
         <item quantity="one">%1$d file</item>

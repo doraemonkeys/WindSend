@@ -55,6 +55,7 @@ import com.doraemon.windsend.transfer.TransferPhase
 @Composable
 internal fun ColumnScope.SelectDeviceSection(
     devices: List<DeviceProfile>,
+    reason: PickerReason,
     payload: SharedPayload,
     onSelectDevice: (DeviceProfile) -> Unit,
     onDismiss: () -> Unit,
@@ -84,6 +85,13 @@ internal fun ColumnScope.SelectDeviceSection(
                 text = stringResource(R.string.share_select_device_title),
                 style = MaterialTheme.typography.titleMedium,
             )
+            if (reason == PickerReason.TargetUnavailable) {
+                Text(
+                    text = stringResource(R.string.share_target_unavailable),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             PayloadSubtitle(payload = payload)
         }
         IconButton(onClick = onDismiss) {
