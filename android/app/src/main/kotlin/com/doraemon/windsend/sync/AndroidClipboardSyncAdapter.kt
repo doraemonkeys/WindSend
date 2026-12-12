@@ -93,9 +93,13 @@ class AndroidClipboardSyncAdapter(
             return true
         }
 
-        val content = runCatching {
-            withContext(mainDispatcher) { clipboardBridge.readContent() }
-        }.getOrNull() ?: return false
+        val content = try {
+            clipboardBridge.readContent()
+        } catch (err: CancellationException) {
+            throw err
+        } catch (_: Exception) {
+            return false
+        }
 
         return when (content) {
             is LocalClipboardContent.Text -> {
@@ -130,7 +134,7 @@ class AndroidClipboardSyncAdapter(
         }
 
         val content = try {
-            withContext(mainDispatcher) { clipboardBridge.readContent() }
+            clipboardBridge.readContent()
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {

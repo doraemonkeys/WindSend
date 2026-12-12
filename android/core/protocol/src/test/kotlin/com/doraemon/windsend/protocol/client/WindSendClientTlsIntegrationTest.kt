@@ -86,18 +86,26 @@ class WindSendClientTlsIntegrationTest {
 
                 server.clipboardFiles.set(
                     listOf(
-                        RouteTransferInfo(
-                            remotePath = "/work/report.pdf",
-                            size = 4096L,
-                            type = PathType.FILE,
-                            savePath = "",
-                        ),
+                        RouteTransferInfo("/work", 0L, PathType.DIR),
+                        RouteTransferInfo("/work/report.pdf", 4096L, PathType.FILE, "work"),
+                        RouteTransferInfo("/work/empty", 0L, PathType.DIR, """work\empty"""),
+                        RouteTransferInfo("", 4L, PathType.FILE),
                     ),
                 )
                 val copiedFiles = client.copy(profile = profile, localDeviceName = "Pixel-Native")
                 assertTrue(copiedFiles is CopyPayload.Files)
-                assertEquals(4096L, (copiedFiles as CopyPayload.Files).totalFileSize)
-                assertEquals(1, copiedFiles.items.size)
+                assertEquals(4100L, (copiedFiles as CopyPayload.Files).reportedTotalBytes)
+                val plan = copiedFiles.plan
+                assertEquals(4096L, plan.totalBytes)
+                assertEquals("work/report.pdf", plan.files.single().relativePath)
+                assertEquals(listOf("work"), plan.populatedDirectories)
+                assertEquals(listOf("work/empty"), plan.emptyDirectories)
+                val received = diagnostics.recentEvents().single {
+                    it.event == "rpc.copy.received" && it.fields["dataType"] == "files"
+                }
+                assertEquals("1", received.fields["fileCount"])
+                assertEquals("2", received.fields["directoryCount"])
+                assertEquals("4096", received.fields["totalBytes"])
 
                 // 7. Persistent multi-request session + setRelayServer + orderly `endConnection`
                 server.clipboardFiles.set(null)

@@ -1,7 +1,7 @@
 package com.doraemon.windsend.protocol.client
 
-import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
 
 data class ClientTimeouts(
     val connectMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
@@ -60,8 +60,8 @@ sealed interface CopyPayload {
     }
 
     data class Files(
-        val items: List<RouteTransferInfo>,
-        val totalFileSize: Long,
+        val plan: DownloadPlan,
+        val reportedTotalBytes: Long?,
     ) : CopyPayload
 }
 

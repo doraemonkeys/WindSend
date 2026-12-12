@@ -28,7 +28,6 @@ import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
-import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferStartKind
@@ -367,10 +366,10 @@ class DeviceOperations(
             }
 
             is CopyPayload.Files -> {
-                val plan = DownloadPlan.fromServerItems(payload.items)
+                val plan = payload.plan
                 transferCoordinator.startDownload(
                     deviceId = deviceId,
-                    items = payload.items,
+                    plan = plan,
                     emitGlobalCompletionEvent = true,
                     operation = opId?.let { DiagnosticOperationContext(it) },
                 )
@@ -416,9 +415,7 @@ class DeviceOperations(
      * (never `syncClipboard`, which swaps and wastes bandwidth PNG-encoding the desktop clipboard).
      */
     suspend fun pushClipboardToDevice(deviceId: String): PushActionResult {
-        val content = withContext(Dispatchers.Main.immediate) {
-            clipboardBridge.readContent()
-        }
+        val content = clipboardBridge.readContent()
         return when (content) {
             LocalClipboardContent.Empty -> PushActionResult.EmptyClipboard
 
@@ -466,9 +463,7 @@ class DeviceOperations(
      * either direction.
      */
     suspend fun syncClipboardWithDevice(deviceId: String): SyncActionResult {
-        val localContent = withContext(Dispatchers.Main.immediate) {
-            clipboardBridge.readContent()
-        }
+        val localContent = clipboardBridge.readContent()
         var sentImageMeta: SentImageHistoryMeta? = null
         val (sentKind, syncInput, sentText) = when (localContent) {
             is LocalClipboardContent.Image -> {

@@ -74,9 +74,8 @@ data class EncodedClipboardImage(
 }
 
 interface ClipboardBridge {
-    fun readContent(): LocalClipboardContent
-
-    fun readText(): String?
+    /** Takes one snapshot and resolves it without blocking the caller on content providers. */
+    suspend fun readContent(): LocalClipboardContent
 
     suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage
 
@@ -140,47 +139,56 @@ class AndroidClipboardBridge(
     private val clipboardShareDir: File
         get() = File(context.cacheDir, CLIPBOARD_SHARE_DIR)
 
-    override fun readContent(): LocalClipboardContent {
-        val manager = clipboardManager ?: return LocalClipboardContent.Empty
-        val clip = manager.primaryClip ?: return LocalClipboardContent.Empty
-        if (clip.itemCount <= 0) return LocalClipboardContent.Empty
+    override suspend fun readContent(): LocalClipboardContent {
+        val clip = withContext(mainDispatcher) { clipboardManager?.primaryClip }
+            ?: return LocalClipboardContent.Empty
+        if (clip.itemCount == 0) return LocalClipboardContent.Empty
 
-        val description = clip.description
-        val uriItems = ArrayList<Pair<Uri, String?>>(clip.itemCount)
-        for (index in 0 until clip.itemCount) {
-            val uri = clip.getItemAt(index)?.uri ?: continue
-            if (!isLocalStorageUriScheme(uri.scheme)) continue
-            val resolvedMime = resolveUriMimeType(uri, description)
-            uriItems.add(uri to resolvedMime)
-        }
-        if (uriItems.isNotEmpty()) {
-            if (uriItems.size == 1) {
-                val (uri, mime) = uriItems.first()
-                if (mime != null && mime.startsWith("image/", ignoreCase = true)) {
-                    return LocalClipboardContent.Image(uri = uri, mimeType = mime)
-                }
+        // A ready-made string needs no provider access, conversion or worker round trip.
+        // With multiple items a later URI must still take precedence over the first text.
+        if (clip.itemCount == 1) {
+            val item = clip.getItemAt(0)
+            val text = item.text
+            if (item.uri == null && text is String && text.isNotEmpty() && item.htmlText.isNullOrEmpty()) {
+                return LocalClipboardContent.Text(text)
             }
-            return LocalClipboardContent.Files(uris = uriItems.map { it.first })
         }
-
-        val firstItem = clip.getItemAt(0) ?: return LocalClipboardContent.Empty
-        // Avoid coerceToText when an item carries a URI (already handled above) so content:// URIs
-        // are never pushed as literal URI strings.
-        val htmlText = firstItem.htmlText?.takeIf { it.isNotBlank() }
-        val directText = firstItem.text?.toString()
-        if (!directText.isNullOrEmpty()) {
-            return LocalClipboardContent.Text(text = directText, html = htmlText)
-        }
-        val coerced = runCatching { firstItem.coerceToText(context)?.toString() }.getOrNull()
-        return if (!coerced.isNullOrEmpty()) {
-            LocalClipboardContent.Text(text = coerced, html = htmlText)
-        } else {
-            LocalClipboardContent.Empty
-        }
+        return withContext(ioDispatcher) { resolveContent(clip) }
     }
 
-    override fun readText(): String? {
-        return (readContent() as? LocalClipboardContent.Text)?.text
+    private suspend fun resolveContent(clip: ClipData): LocalClipboardContent {
+        val uris = ArrayList<Uri>(clip.itemCount)
+        for (index in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(index)?.uri ?: continue
+            if (isLocalStorageUriScheme(uri.scheme)) uris.add(uri)
+        }
+        if (uris.isEmpty()) return resolveText(clip.getItemAt(0))
+
+        val imageMime = singleImageMime(uris) { resolveUriMimeType(it, clip.description) }
+        val content = if (imageMime != null) {
+            LocalClipboardContent.Image(uris.single(), imageMime)
+        } else {
+            LocalClipboardContent.Files(uris)
+        }
+        diagnostics?.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.CLIPBOARD,
+            event = "clipboard.read.uris",
+            opId = currentDiagnosticOpId(),
+            fields = mapOf(
+                "uriCount" to uris.size.toString(),
+                "kind" to if (content is LocalClipboardContent.Image) "image" else "files",
+                "mimeLookup" to (uris.size == 1).toString(),
+            ),
+        )
+        return content
+    }
+
+    private fun resolveText(firstItem: ClipData.Item): LocalClipboardContent {
+        val text = firstItem.text?.toString()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { firstItem.coerceToText(context)?.toString() }.getOrNull()
+        if (text.isNullOrEmpty()) return LocalClipboardContent.Empty
+        return LocalClipboardContent.Text(text, firstItem.htmlText?.takeIf { it.isNotBlank() })
     }
 
     override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
@@ -660,6 +668,10 @@ class AndroidClipboardBridge(
                 sample *= 2
             }
         }
+
+        // Upload preparation owns per-file metadata for batches, even when every URI is an image.
+        internal inline fun <T : Any> singleImageMime(uris: List<T>, resolveMime: (T) -> String?): String? =
+            uris.singleOrNull()?.let(resolveMime)?.takeIf { it.startsWith("image/", ignoreCase = true) }
 
         fun isLocalStorageUriScheme(scheme: String?): Boolean {
             return scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ||

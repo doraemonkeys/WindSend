@@ -52,6 +52,28 @@ class StorageAndClipboardHelpersTest {
     }
 
     @Test
+    fun probesMimeOnlyForASingleLocalClipboardUri() {
+        val image = "content://photos/1"
+        val probes = mutableListOf<String>()
+        fun classify(uris: List<String>, mime: String?) =
+            AndroidClipboardBridge.singleImageMime(uris) { uri ->
+                probes.add(uri)
+                mime
+            }
+
+        assertNull(classify(emptyList(), "image/png"))
+        assertNull(classify(listOf(image, image), "image/png"))
+        assertNull(classify(List(32) { "content://photos/$it" }, "image/png"))
+        assertTrue(probes.isEmpty())
+
+        assertEquals("image/png", classify(listOf(image), "image/png"))
+        assertEquals(listOf(image), probes)
+        assertEquals("image/*", classify(listOf(image), "image/*"))
+        assertNull(classify(listOf(image), "application/pdf"))
+        assertNull(classify(listOf(image), null))
+    }
+
+    @Test
     fun classifiesServerSupportedClipboardImageMimesAccurately() {
         assertTrue(AndroidClipboardBridge.isServerSupportedImageMime("image/png"))
         assertTrue(AndroidClipboardBridge.isServerSupportedImageMime("IMAGE/JPEG; charset=utf-8"))

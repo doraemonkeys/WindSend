@@ -35,6 +35,7 @@ import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
@@ -148,7 +149,7 @@ class TransferCoordinatorTest {
 
             val busyDownload = coordinator.startDownload(
                 deviceId = "dev-1",
-                items = listOf(RouteTransferInfo("/tmp/a.txt", 10L, PathType.FILE)),
+                plan = singleDownloadPlan("/tmp/a.txt", 10L),
             ).awaitOutcome()
             assertTrue(busyDownload is TransferOutcome.Failed)
             assertEquals(TransferDirection.DOWNLOAD, busyDownload.direction)
@@ -277,14 +278,7 @@ class TransferCoordinatorTest {
 
             val outcome = coordinator.startDownload(
                 deviceId = dev.id,
-                items = listOf(
-                    RouteTransferInfo(
-                        remotePath = remoteImagePath,
-                        size = imagePayload.size.toLong(),
-                        type = PathType.FILE,
-                        savePath = "",
-                    ),
-                ),
+                plan = singleDownloadPlan(remoteImagePath, imagePayload.size.toLong()),
             ).awaitOutcome()
 
             assertTrue("Expected download success, got $outcome", outcome is TransferOutcome.Success)
@@ -686,7 +680,7 @@ class TransferCoordinatorTest {
             val downloadOutcome = coordinator.startDownload(
                 deviceId = dev.id,
                 operation = DiagnosticOperationContext("op-dl-hist"),
-                items = listOf(RouteTransferInfo(remotePath, fileBytes.size.toLong(), PathType.FILE)),
+                plan = singleDownloadPlan(remotePath, fileBytes.size.toLong()),
             ).awaitOutcome()
             assertTrue(downloadOutcome is TransferOutcome.Success)
 
@@ -900,6 +894,9 @@ class TransferCoordinatorTest {
             }
         }
     }
+
+    private fun singleDownloadPlan(remotePath: String, size: Long): DownloadPlan =
+        DownloadPlan.fromServerItems(listOf(RouteTransferInfo(remotePath, size, PathType.FILE)))
 
     private fun singleFilePlan(name: String, payload: ByteArray): UploadPlan {
         return UploadPlan(

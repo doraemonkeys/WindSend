@@ -19,6 +19,7 @@ import com.doraemon.windsend.protocol.sync.ClipboardSyncTransport
 import com.doraemon.windsend.protocol.sync.StreamClipboardSyncTransport
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -88,7 +89,11 @@ class WindSendSession(
         }
     }
 
-    suspend fun copy(readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS): CopyPayload {
+    // Stay on the session worker through decoding and planning. Returning the raw frame to
+    // the caller would put work proportional to the file count back on the UI thread.
+    suspend fun copy(
+        readTimeoutMs: Int = ClientTimeouts.DEFAULT_READ_TIMEOUT_MS,
+    ): CopyPayload = withContext(ioDispatcher) {
         val auth = authGenerator.generate(targetIp)
         val request = RouteRequestHead(
             action = RouteAction.COPY,
@@ -103,7 +108,7 @@ class WindSendSession(
             maxResponseBodyBytes = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
         )
         ensureOk(response.head)
-        return when (response.head.dataType) {
+        when (response.head.dataType) {
             RouteDataType.TEXT, RouteDataType.UNKNOWN -> {
                 CopyPayload.Text(String(response.body, StandardCharsets.UTF_8))
             }
@@ -117,13 +122,16 @@ class WindSendSession(
 
             RouteDataType.FILES -> {
                 val jsonText = String(response.body, StandardCharsets.UTF_8)
-                val items = runCatching {
+                val items = try {
                     WireFrameCodec.wireJson.decodeFromString<List<RouteTransferInfo>>(jsonText)
-                }.getOrElse { err ->
+                } catch (err: IllegalArgumentException) {
                     throw ProtocolException.Framing("Malformed copy files metadata JSON", err)
                 }
-                val totalBytes = response.head.totalFileSize ?: items.sumOf { it.size }
-                CopyPayload.Files(items = items, totalFileSize = totalBytes)
+                ensureActive()
+                CopyPayload.Files(
+                    plan = DownloadPlan.fromServerItems(items),
+                    reportedTotalBytes = response.head.totalFileSize,
+                )
             }
 
             RouteDataType.BINARY -> {

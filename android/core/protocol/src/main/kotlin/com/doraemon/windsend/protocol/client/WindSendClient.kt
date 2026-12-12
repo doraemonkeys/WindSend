@@ -281,11 +281,13 @@ class WindSendClient(
                         "byteLength" to payload.pngBytes.size.toString(),
                     )
 
-                    is CopyPayload.Files -> mapOf(
-                        "dataType" to "files",
-                        "fileCount" to payload.items.size.toString(),
-                        "totalBytes" to payload.totalFileSize.toString(),
-                    )
+                    is CopyPayload.Files -> buildMap {
+                        put("dataType", "files")
+                        put("fileCount", payload.plan.totalFiles.toString())
+                        put("directoryCount", payload.plan.directories.size.toString())
+                        put("totalBytes", payload.plan.totalBytes.toString())
+                        payload.reportedTotalBytes?.let { put("reportedTotalBytes", it.toString()) }
+                    }
                 },
             )
             payload

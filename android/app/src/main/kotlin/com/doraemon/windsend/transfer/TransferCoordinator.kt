@@ -13,7 +13,6 @@ import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
-import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.client.TransportRouter
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -117,11 +116,10 @@ class TransferCoordinator(
 
     fun startDownload(
         deviceId: String,
-        items: List<RouteTransferInfo>,
+        plan: DownloadPlan,
         emitGlobalCompletionEvent: Boolean = true,
         operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
-        val plan = DownloadPlan.fromServerItems(items)
         return launchDeviceTransfer(
             deviceId = deviceId,
             direction = TransferDirection.DOWNLOAD,

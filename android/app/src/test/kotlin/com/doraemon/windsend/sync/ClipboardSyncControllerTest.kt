@@ -401,12 +401,11 @@ class ClipboardSyncControllerTest {
         var platformListener: (() -> Unit)? = null
         var watcherFiredCount = 0
         val fakeBridge = object : ClipboardBridge {
-            override fun readContent(): LocalClipboardContent {
+            override suspend fun readContent(): LocalClipboardContent {
                 readContentCalls++
                 return LocalClipboardContent.Text(clipText)
             }
 
-            override fun readText(): String = clipText
             override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
                 error("unused")
 
@@ -565,8 +564,7 @@ class ClipboardSyncControllerTest {
     @Test
     fun `android sync adapter reports failure cleanly when clipboard bridge rejects oversized text`() = runBlocking {
         val rejectingBridge = object : ClipboardBridge {
-            override fun readContent(): LocalClipboardContent = LocalClipboardContent.Empty
-            override fun readText(): String? = null
+            override suspend fun readContent(): LocalClipboardContent = LocalClipboardContent.Empty
             override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage = error("unused")
             override fun writeText(label: String, text: String, opId: String?): Boolean = false
             override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean = false
