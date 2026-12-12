@@ -14,7 +14,7 @@ class WindSendApplication : Application() {
         private set
 
     override fun onCreate() {
-        val processAnchorNanos = SystemClock.elapsedRealtimeNanos()
+        val processAnchorMs = SystemClock.elapsedRealtime()
         super.onCreate()
         val foregroundTracker = ProcessForegroundTracker()
         registerActivityLifecycleCallbacks(foregroundTracker)
@@ -23,7 +23,7 @@ class WindSendApplication : Application() {
         // no database opens, and lazy background initialization for rolling log files.
         appGraph = AppGraph(
             applicationContext = applicationContext,
-            appCreateMonotonicNanos = processAnchorNanos,
+            appCreateMonotonicMs = processAnchorMs,
             foregroundTracker = foregroundTracker,
         )
         CrashDiagnosticHandler.installDefault(

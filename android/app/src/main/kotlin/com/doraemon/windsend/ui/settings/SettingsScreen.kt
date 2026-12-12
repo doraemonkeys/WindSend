@@ -471,7 +471,7 @@ fun SettingsScreen(
                     HorizontalDivider()
                     val startupSummary = startupMetrics.firstFrameMillis?.let {
                         stringResource(R.string.settings_first_frame_ms, it)
-                    } ?: stringResource(R.string.settings_measuring_cold_start)
+                    } ?: stringResource(R.string.settings_measuring_first_frame)
                     ListItem(
                         modifier = Modifier.clickable(onClick = onOpenDiagnostics),
                         colors = listItemColorsForEnabled(true),

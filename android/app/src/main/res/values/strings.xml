@@ -296,7 +296,7 @@
         <item quantity="other">%1$d events · %2$s</item>
     </plurals>
     <string name="settings_first_frame_ms">%1$d ms first frame</string>
-    <string name="settings_measuring_cold_start">Measuring cold start</string>
+    <string name="settings_measuring_first_frame">Measuring first frame</string>
 
     <!-- Transfer History -->
     <string name="history_title">Transfer History</string>
@@ -427,7 +427,8 @@
     </plurals>
     <string name="diagnostics_clear_title">Clear diagnostic logs?</string>
     <string name="diagnostics_clear_message">Removes in-memory events and rotated JSONL log files on disk.</string>
-    <string name="diagnostics_cold_start_label">Cold start first frame: %1$s</string>
+    <string name="diagnostics_main_frame_label">Main screen first frame: %1$s</string>
+    <string name="diagnostics_home_ready">Home device cards ready: %1$d ms</string>
     <string name="diagnostics_live_tail_on">Live</string>
     <string name="diagnostics_live_tail_paused">Paused</string>
     <string name="diagnostics_live_tail_toggle_desc">Toggle live log streaming</string>

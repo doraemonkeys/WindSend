@@ -76,7 +76,7 @@ internal fun StatsSummaryCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.diagnostics_cold_start_label, firstFrame),
+                    text = stringResource(R.string.diagnostics_main_frame_label, firstFrame),
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -89,6 +89,12 @@ internal fun StatsSummaryCard(
                         onClick = onToggleLiveTail,
                     )
                 }
+            }
+            startupMetrics.homeReadyMillis?.let { elapsed ->
+                Text(
+                    text = stringResource(R.string.diagnostics_home_ready, elapsed),
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             Text(
                 text = stringResource(

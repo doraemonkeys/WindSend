@@ -2,7 +2,6 @@ package com.doraemon.windsend.runtime
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
@@ -65,12 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-
-data class StartupMetrics(
-    val firstFrameMillis: Long? = null,
-)
 
 /**
  * Lightweight composition root created in `Application.onCreate()`.
@@ -83,7 +77,7 @@ data class StartupMetrics(
  */
 class AppGraph(
     private val applicationContext: Context,
-    private val appCreateMonotonicNanos: Long,
+    appCreateMonotonicMs: Long,
     val foregroundTracker: ProcessForegroundTracker,
 ) {
     private val firstFrameRecorded = AtomicBoolean(false)
@@ -151,8 +145,8 @@ class AppGraph(
     )
     val settings: StateFlow<AppUiSettings> = settingsStore.settings
 
-    private val _startupMetrics = MutableStateFlow(StartupMetrics())
-    val startupMetrics: StateFlow<StartupMetrics> = _startupMetrics.asStateFlow()
+    internal val launches = ActivityLaunchTracker(diagnostics, appCreateMonotonicMs, SystemClock::elapsedRealtime)
+    val startupMetrics = launches.metrics
 
     val deviceRepository: DeviceRepository = DeviceRepository(
         storageFile = devicesFile,
@@ -441,22 +435,8 @@ class AppGraph(
         }
     }
 
-    fun recordFirstFrameDrawn() {
+    fun onFirstMainFrame() {
         if (!firstFrameRecorded.compareAndSet(false, true)) return
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(
-            (SystemClock.elapsedRealtimeNanos() - appCreateMonotonicNanos).coerceAtLeast(0L),
-        )
-        _startupMetrics.value = StartupMetrics(firstFrameMillis = elapsedMs)
-        diagnostics.record(
-            level = DiagnosticLevel.INFO,
-            stage = DiagnosticStage.STARTUP,
-            event = "first_frame.drawn",
-            durationMs = elapsedMs,
-            fields = mapOf(
-                "sdkInt" to Build.VERSION.SDK_INT.toString(),
-                "model" to Build.MODEL,
-            ),
-        )
         backgroundScope.launch {
             startupReady.await()
             (deviceStoreState.value as? DeviceStoreState.Ready)?.let { shareShortcuts.syncDevicesAsync(it.devices) }
@@ -637,7 +617,7 @@ class AppGraph(
         DiagnosticExportManager(
             exportDir = exportDir,
             diagnostics = diagnostics,
-            firstFrameMillisProvider = { _startupMetrics.value.firstFrameMillis },
+            startupMetricsProvider = { startupMetrics.value },
             deviceNamesByIdProvider = {
                 (deviceStoreState.value as? DeviceStoreState.Ready)?.devices.orEmpty().associate { it.id to it.name }
             },

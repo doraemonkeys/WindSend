@@ -17,7 +17,7 @@ import java.io.File
 internal class DiagnosticExportManager(
     private val exportDir: File,
     private val diagnostics: DiagnosticRecorder,
-    private val firstFrameMillisProvider: () -> Long?,
+    private val startupMetricsProvider: () -> StartupMetrics,
     private val deviceNamesByIdProvider: () -> Map<String, String>,
 ) {
     suspend fun exportFullBundle(): File = withContext(Dispatchers.IO) {
@@ -75,7 +75,8 @@ internal class DiagnosticExportManager(
         "versionCode" to BuildConfig.VERSION_CODE.toString(),
         "androidSdk" to Build.VERSION.SDK_INT.toString(),
         "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}",
-        "firstFrameMs" to (firstFrameMillisProvider()?.toString() ?: "pending"),
+        "mainFirstFrameMs" to (startupMetricsProvider().firstFrameMillis?.toString() ?: "pending"),
+        "homeCardsReadyMs" to (startupMetricsProvider().homeReadyMillis?.toString() ?: "unavailable"),
         "configuredDevices" to configuredDeviceCount.toString(),
     )
 

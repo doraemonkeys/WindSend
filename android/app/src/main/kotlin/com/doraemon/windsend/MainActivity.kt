@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,8 @@ import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.EntryPoint
+import com.doraemon.windsend.runtime.HomeCards
 import com.doraemon.windsend.runtime.StartupSplashGate
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -58,12 +61,18 @@ class MainActivity : ComponentActivity() {
     private val pendingDiagnosticsDeepLink = mutableStateOf<PendingDiagnosticsDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val startedMs = SystemClock.elapsedRealtime()
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val graph = (application as WindSendApplication).appGraph
         appGraph = graph
+        val launch = graph.launches.begin(
+            entry = if (extractDiagnosticsQuery(intent) == null) EntryPoint.HOME else EntryPoint.DIAGNOSTICS,
+            startedMs = startedMs,
+            recreated = savedInstanceState != null,
+        )
         val settingsStore = graph.settingsStore
 
         // Hold splash strictly for local UI hydration (settings + devices.json, never network IPC)
@@ -104,16 +113,21 @@ class MainActivity : ComponentActivity() {
             ),
         )
 
+        var homeCards = HomeCards.LOADING
         val contentView = findViewById<View>(android.R.id.content)
         contentView.viewTreeObserver.addOnPreDrawListener(
             object : ViewTreeObserver.OnPreDrawListener {
+                private var reported = false
+
                 override fun onPreDraw(): Boolean {
                     if (splashGate.shouldKeepOnScreen()) {
                         return true
                     }
-                    if (contentView.viewTreeObserver.isAlive) {
+                    if (launch.onPreDraw(homeCards) && contentView.viewTreeObserver.isAlive) {
                         contentView.viewTreeObserver.removeOnPreDrawListener(this)
                     }
+                    if (reported) return true
+                    reported = true
                     if (!splashGate.initialWasHydrated) {
                         graph.diagnostics.record(
                             level = DiagnosticLevel.DEBUG,
@@ -125,7 +139,7 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     }
-                    graph.recordFirstFrameDrawn()
+                    graph.onFirstMainFrame()
                     reportFullyDrawn()
                     return true
                 }
@@ -195,6 +209,15 @@ class MainActivity : ComponentActivity() {
             }
 
             val devices = (deviceStoreState as? DeviceStoreState.Ready)?.devices.orEmpty()
+            // Only committed content can be tapped. A repository update alone can lead Compose by a frame.
+            SideEffect {
+                homeCards = when {
+                    route != AppRoute.Home || deepLink != null -> HomeCards.NOT_APPLICABLE
+                    deviceStoreState == DeviceStoreState.Loading -> HomeCards.LOADING
+                    devices.isEmpty() -> HomeCards.NOT_APPLICABLE
+                    else -> HomeCards.AVAILABLE
+                }
+            }
             val systemDark = isSystemInDarkTheme()
             val effectiveDark = when (settings.themePreference) {
                 ThemePreference.FOLLOW_SYSTEM -> systemDark

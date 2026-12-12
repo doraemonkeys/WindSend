@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,6 +15,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.lifecycleScope
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
@@ -23,6 +25,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -41,12 +44,15 @@ class ShareReceiverActivity : ComponentActivity() {
     private lateinit var session: ShareSession
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val startedMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         suppressActivityOpenTransition()
         enableEdgeToEdge()
 
         graph = (application as WindSendApplication).appGraph
         val shareOpId = graph.diagnostics.nextOperationId()
+        val launch = graph.launches.begin(EntryPoint.SHARE, startedMs, savedInstanceState != null, shareOpId)
+        window.decorView.doOnPreDraw { launch.onPreDraw() }
         val payload = ShareIntentParser.parse(intent)
 
         if (payload == SharedPayload.Empty) {
