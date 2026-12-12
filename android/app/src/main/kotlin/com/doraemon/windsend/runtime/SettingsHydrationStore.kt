@@ -85,7 +85,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
         filePickerPreference: FilePickerPreference? = null,
-        pullSyncTarget: PullSyncTarget = PullSyncTarget.FirstDevice,
+        pullSyncTarget: PullSyncTarget = PullSyncTarget.Disabled,
         notificationPermissionPrompted: Boolean? = null,
         appLanguage: AppLanguage? = null,
         historyMaxDays: Int? = null,

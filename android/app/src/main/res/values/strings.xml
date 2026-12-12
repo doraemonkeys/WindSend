@@ -194,7 +194,8 @@
     <string name="cert_detail_sni_selected">Selected SNI: %1$s</string>
 
     <string name="device_sort_title">Sort Devices</string>
-    <string name="device_sort_hint">Drag the handle or use arrows to reorder devices on the home screen and share sheet. The top device is used by default for pull-to-refresh clipboard sync.</string>
+    <string name="device_sort_hint">Drag the handle or use the arrows to reorder devices on the home screen and share sheet.</string>
+    <string name="device_sort_pull_sync_hint">Pulling down on the home screen swaps clipboards with the first device in this list.</string>
     <string name="device_sort_drag_handle">Drag to reorder</string>
     <string name="device_sort_move_up">Move up</string>
     <string name="device_sort_move_down">Move down</string>
@@ -263,9 +264,9 @@
     <string name="settings_file_picker_package_hint">e.g. pl.solidexplorer2</string>
     <string name="settings_file_picker_package_invalid">Enter a valid Android package name (e.g. com.example.files)</string>
     <string name="settings_file_picker_package_not_found_hint">No matching file picker activity detected on this device; tapping Files may fail until installed.</string>
-    <string name="settings_pull_sync_device">Pull-to-refresh sync device</string>
-    <string name="settings_pull_sync_first">First device (Default)</string>
-    <string name="settings_pull_sync_disabled">Disabled</string>
+    <string name="settings_pull_sync_device">Pull down to swap clipboards</string>
+    <string name="settings_pull_sync_first">First device in the list</string>
+    <string name="settings_pull_sync_disabled">Off</string>
     <string name="settings_transfer_notifications">Background transfer notifications</string>
     <string name="settings_transfer_notifications_disabled">Off · Tap to show background progress and completion alerts</string>
     <string name="settings_section_appearance">Appearance</string>

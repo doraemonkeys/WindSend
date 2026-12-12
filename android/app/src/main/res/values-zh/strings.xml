@@ -189,7 +189,8 @@
     <string name="cert_detail_sni_selected">已选用 SNI：%1$s</string>
 
     <string name="device_sort_title">设备排序</string>
-    <string name="device_sort_hint">按住右侧手柄拖拽或点击箭头调整首页与系统分享面板中的设备顺序。默认下拉同步将使用排在首位的设备。</string>
+    <string name="device_sort_hint">拖动手柄或点击箭头，调整首页和分享面板中的设备顺序。</string>
+    <string name="device_sort_pull_sync_hint">已启用“跟随列表首位”。在首页下拉时，将与排在首位的设备交换剪贴板。</string>
     <string name="device_sort_drag_handle">按住拖拽排序</string>
     <string name="device_sort_move_up">上移</string>
     <string name="device_sort_move_down">下移</string>
@@ -258,9 +259,9 @@
     <string name="settings_file_picker_package_hint">例如 bin.mt.plus 或 pl.solidexplorer2</string>
     <string name="settings_file_picker_package_invalid">请输入有效的安卓包名（如 com.example.files）</string>
     <string name="settings_file_picker_package_not_found_hint">当前设备未检测到支持选文件的该包名，仍可保存，但未安装时无法打开。</string>
-    <string name="settings_pull_sync_device">下拉同步默认设备</string>
-    <string name="settings_pull_sync_first">首个设备（默认）</string>
-    <string name="settings_pull_sync_disabled">已禁用</string>
+    <string name="settings_pull_sync_device">首页下拉交换剪贴板</string>
+    <string name="settings_pull_sync_first">跟随列表首位</string>
+    <string name="settings_pull_sync_disabled">禁用</string>
     <string name="settings_transfer_notifications">后台传输通知</string>
     <string name="settings_transfer_notifications_disabled">未开启 · 点击开启以查看后台进度条与完成提醒</string>
     <string name="settings_section_appearance">外观</string>

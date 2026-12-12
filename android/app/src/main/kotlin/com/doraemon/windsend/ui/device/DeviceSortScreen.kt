@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.launch
@@ -128,6 +129,7 @@ internal fun reconcileOrderedDeviceIds(
 @Composable
 fun DeviceSortScreen(
     devices: List<DeviceProfile>,
+    pullSyncTarget: PullSyncTarget,
     onBack: () -> Unit,
     onConfirmOrder: (List<String>) -> Unit,
 ) {
@@ -243,8 +245,13 @@ fun DeviceSortScreen(
                     .centeredMaxContentWidth()
                     .fillMaxSize(),
             ) {
+                val sortHint = stringResource(R.string.device_sort_hint)
                 Text(
-                    text = stringResource(R.string.device_sort_hint),
+                    text = if (pullSyncTarget == PullSyncTarget.FirstDevice) {
+                        sortHint + "\n" + stringResource(R.string.device_sort_pull_sync_hint)
+                    } else {
+                        sortHint
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),

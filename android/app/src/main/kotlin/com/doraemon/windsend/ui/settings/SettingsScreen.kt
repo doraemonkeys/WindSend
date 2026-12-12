@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -516,14 +520,14 @@ fun SettingsScreen(
             onDismissRequest = { showLanguageDialog = false },
             title = { Text(stringResource(R.string.settings_language)) },
             text = {
-                Column {
+                Column(modifier = Modifier.selectableGroup()) {
                     val options = listOf(
                         AppLanguage.FOLLOW_SYSTEM to R.string.settings_language_system,
                         AppLanguage.ENGLISH to R.string.settings_language_english,
                         AppLanguage.CHINESE to R.string.settings_language_chinese,
                     )
                     options.forEach { (option, labelRes) ->
-                        PullSyncRadioRow(
+                        SettingsRadioRow(
                             label = stringResource(labelRes),
                             selected = settings.appLanguage == option,
                             onSelect = {
@@ -547,33 +551,29 @@ fun SettingsScreen(
             onDismissRequest = { showPullSyncDialog = false },
             title = { Text(stringResource(R.string.settings_pull_sync_device)) },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    PullSyncRadioRow(
-                        label = stringResource(R.string.settings_pull_sync_first),
-                        selected = followsFirstDevice,
-                        onSelect = {
-                            onPullSyncTargetChanged(PullSyncTarget.FirstDevice)
-                            showPullSyncDialog = false
-                        },
-                    )
-                    devices.forEach { device ->
-                        PullSyncRadioRow(
-                            label = device.name,
-                            selected = syncDevice?.id == device.id,
-                            onSelect = {
-                                onPullSyncTargetChanged(PullSyncTarget.Specific(device.id))
-                                showPullSyncDialog = false
-                            },
-                        )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    fun select(target: PullSyncTarget) {
+                        onPullSyncTargetChanged(target)
+                        showPullSyncDialog = false
                     }
-                    PullSyncRadioRow(
+
+                    SettingsRadioRow(
                         label = stringResource(R.string.settings_pull_sync_disabled),
                         selected = !followsFirstDevice && syncDevice == null,
-                        onSelect = {
-                            onPullSyncTargetChanged(PullSyncTarget.Disabled)
-                            showPullSyncDialog = false
-                        },
+                        onSelect = { select(PullSyncTarget.Disabled) },
                     )
+                    SettingsRadioRow(
+                        label = stringResource(R.string.settings_pull_sync_first),
+                        selected = followsFirstDevice,
+                        onSelect = { select(PullSyncTarget.FirstDevice) },
+                    )
+                    devices.forEach { device ->
+                        SettingsRadioRow(
+                            label = device.name,
+                            selected = syncDevice?.id == device.id,
+                            onSelect = { select(PullSyncTarget.Specific(device.id)) },
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -647,7 +647,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun PullSyncRadioRow(
+private fun SettingsRadioRow(
     label: String,
     selected: Boolean,
     onSelect: () -> Unit,
@@ -655,17 +655,16 @@ private fun PullSyncRadioRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(vertical = 8.dp),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 8.dp, horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
+        RadioButton(selected = selected, onClick = null)
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 8.dp),
+            modifier = Modifier.padding(start = 16.dp),
         )
     }
 }

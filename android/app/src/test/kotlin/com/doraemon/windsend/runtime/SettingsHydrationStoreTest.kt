@@ -80,20 +80,25 @@ class SettingsHydrationStoreTest {
         val dev2 = dev1.copy(id = "d2", name = "Home")
         val list = listOf(dev1, dev2)
 
-        assertEquals(dev1, PullSyncTarget.FirstDevice.resolve(list))
-        assertEquals(dev2, PullSyncTarget.FirstDevice.resolve(list.reversed()))
-        assertEquals(dev2, PullSyncTarget.Specific("d2").resolve(list))
-        assertNull(PullSyncTarget.Specific("deleted-id").resolve(list))
-        assertNull(PullSyncTarget.Disabled.resolve(list))
+        val followFirst = PullSyncTarget.fromPersisted("FIRST_DEVICE", null)
+        val fixed = PullSyncTarget.fromPersisted("SPECIFIC_DEVICE", dev2.id)
+        val unconfigured = PullSyncTarget.fromPersisted(null, null)
+        for (order in listOf(list, list.reversed())) {
+            assertEquals(order.first(), followFirst.resolve(order))
+            assertEquals(dev2, fixed.resolve(order))
+            assertNull(unconfigured.resolve(order))
+            assertNull(PullSyncTarget.Disabled.resolve(order))
+        }
+        assertNull(fixed.resolve(listOf(dev1)))
         assertNull(PullSyncTarget.FirstDevice.resolve(emptyList()))
     }
 
     @Test
-    fun onlyNewPreferencesAndExplicitFirstDeviceFollowTheFirstPeer() {
-        assertEquals(PullSyncTarget.FirstDevice, PullSyncTarget.fromPersisted(null, null))
+    fun onlyExplicitValidPreferencesEnablePullSync() {
         assertEquals(PullSyncTarget.FirstDevice, PullSyncTarget.fromPersisted("FIRST_DEVICE", null))
         assertEquals(PullSyncTarget.Specific("d2"), PullSyncTarget.fromPersisted("SPECIFIC_DEVICE", "d2"))
         for ((policy, id) in listOf(
+            null to null,
             "DISABLED" to null,
             "SPECIFIC_DEVICE" to null,
             "SPECIFIC_DEVICE" to "  ",
@@ -103,6 +108,13 @@ class SettingsHydrationStoreTest {
         )) {
             assertEquals(PullSyncTarget.Disabled, PullSyncTarget.fromPersisted(policy, id))
         }
+    }
+
+    @Test
+    fun hydrationWithoutAPreferenceKeepsPullSyncDisabled() {
+        val store = SettingsHydrationStore(AppUiSettings())
+        val hydrated = store.applyHydrated(null, null, null, null, null)
+        assertEquals(PullSyncTarget.Disabled, hydrated.pullSyncTarget)
     }
 
     @Test

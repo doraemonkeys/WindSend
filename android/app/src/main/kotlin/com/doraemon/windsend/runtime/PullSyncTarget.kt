@@ -24,8 +24,7 @@ sealed class PullSyncTarget(val wirePolicy: String) {
         private const val DISABLED = "DISABLED"
 
         fun fromPersisted(policy: String?, deviceId: String?): PullSyncTarget = when {
-            // Only an untouched preference gets the default. Incomplete records fail closed.
-            policy == null && deviceId == null -> FirstDevice
+            // A pull can send clipboard contents. Only an explicit choice authorizes a recipient.
             policy == FIRST_DEVICE && deviceId == null -> FirstDevice
             policy == SPECIFIC_DEVICE && !deviceId.isNullOrBlank() -> Specific(deviceId)
             else -> Disabled

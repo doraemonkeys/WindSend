@@ -416,6 +416,7 @@ internal fun MainAppContent(
 
                     AppRoute.DeviceSort -> DeviceSortScreen(
                         devices = devices,
+                        pullSyncTarget = settings.pullSyncTarget,
                         onBack = { onRouteChange(AppRoute.Home) },
                         onConfirmOrder = { orderedIds ->
                             graph.deviceOperations.reorderDevicesAsync(orderedIds)
