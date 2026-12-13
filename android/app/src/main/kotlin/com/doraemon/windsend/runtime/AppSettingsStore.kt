@@ -44,7 +44,7 @@ class AppSettingsStore(
         ),
     )
 
-    private val pullSyncWrites = Mutex()
+    private val preferenceWrites = Mutex()
     private val hydrated = CompletableDeferred<Unit>()
 
     val settings: StateFlow<AppUiSettings> = store.settings
@@ -94,6 +94,7 @@ class AppSettingsStore(
                 themePreference = theme,
                 colorSeed = seed,
                 useDynamicColor = dynamic,
+                preferVpnBypass = prefs.getString(KEY_PREFER_VPN_BYPASS, null)?.toBooleanStrictOrNull(),
                 diagnosticMinLevel = level,
                 localDeviceName = localName,
                 fileSaveTreeUri = fileSaveTree,
@@ -168,6 +169,18 @@ class AppSettingsStore(
     fun updateUseDynamicColor(enabled: Boolean) {
         store.mutate(SettingField.USE_DYNAMIC_COLOR) { it.copy(useDynamicColor = enabled) }
         persistSettingAsync(KEY_DYNAMIC_COLOR, enabled.toString())
+    }
+
+    fun updatePreferVpnBypass(enabled: Boolean) {
+        store.mutate(SettingField.PREFER_VPN_BYPASS) { it.copy(preferVpnBypass = enabled) }
+        backgroundScope.launch {
+            // An out-of-order write must never re-enable bypass after the user turns it off.
+            preferenceWrites.withLock {
+                applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                    putString(KEY_PREFER_VPN_BYPASS, settings.value.preferVpnBypass.toString())
+                }
+            }
+        }
     }
 
     fun updateDiagnosticMinLevel(level: DiagnosticLevel) {
@@ -298,7 +311,7 @@ class AppSettingsStore(
         backgroundScope.launch {
             // Deletion and a new selection can race on different dispatchers. A late writer must
             // persist the current choice, never restore a stale device or undo the new selection.
-            pullSyncWrites.withLock {
+            preferenceWrites.withLock {
                 val target = settings.value.pullSyncTarget
                 applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
                     putString(KEY_PULL_SYNC_POLICY, target.wirePolicy)
@@ -348,6 +361,7 @@ class AppSettingsStore(
         private const val KEY_THEME_PREF = "theme_pref"
         private const val KEY_COLOR_SEED = "color_seed"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_PREFER_VPN_BYPASS = "prefer_vpn_bypass"
         private const val KEY_LOG_LEVEL = "diagnostic_min_level"
         private const val KEY_LOCAL_DEVICE_NAME = "local_device_name"
         private const val KEY_FILE_SAVE_TREE_URI = "file_save_tree_uri"

@@ -21,6 +21,9 @@ import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
+import com.doraemon.windsend.protocol.transport.SocketRoute
+import com.doraemon.windsend.protocol.transport.SocketRouteSelector
+import com.doraemon.windsend.protocol.transport.TcpDialer
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -178,12 +181,29 @@ class RelayProtocolIntegrationTest {
             ).use { relayServer ->
                 val diagnostics = DiagnosticRecorder()
                 val tlsConnector = JvmTlsSocketConnector()
+                // The relay is resolvable only on the selected network, for both ping and tunnel.
+                val relayEndpoint = DeviceEndpoint("relay.invalid", relayServer.port)
+                val bound = AtomicInteger()
+                val route = object : SocketRoute {
+                    override val name = "lan"
+                    override fun bind(socket: Socket) {
+                        assertTrue(!socket.isConnected)
+                        bound.incrementAndGet()
+                    }
+                    override fun resolve(host: String): InetAddress {
+                        assertEquals(relayEndpoint.host, host)
+                        return InetAddress.getByName("127.0.0.1")
+                    }
+                }
+                val routes = SocketRouteSelector { _, mode ->
+                    assertEquals(ConnectionMode.RELAY, mode)
+                    route
+                }
                 val client = WindSendClient(
                     connectionFactory = tlsConnector,
                     diagnostics = diagnostics,
-                    relayConnector = RelayConnector(tlsConnector, diagnostics),
+                    relayConnector = RelayConnector(tlsConnector, diagnostics, tcpDialer = TcpDialer(routes)),
                 )
-                val relayEndpoint = DeviceEndpoint("127.0.0.1", relayServer.port)
                 client.pingRelay(relayEndpoint = relayEndpoint, relaySecretKey = null)
 
                 val profile = DeviceProfile(
@@ -199,6 +219,7 @@ class RelayProtocolIntegrationTest {
                 )
                 client.pasteText(profile, "via-open-relay", "Pixel")
                 assertEquals("via-open-relay", desktopServer.clipboardText.get())
+                assertEquals(2, bound.get())
             }
         }
     }

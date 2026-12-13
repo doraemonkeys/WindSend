@@ -14,6 +14,7 @@ data class AppUiSettings(
     val themePreference: ThemePreference = ThemePreference.FOLLOW_SYSTEM,
     val colorSeed: AppColorSeed = AppColorSeed.BASELINE,
     val useDynamicColor: Boolean = false,
+    val preferVpnBypass: Boolean = false,
     val diagnosticMinLevel: DiagnosticLevel = DiagnosticLevel.DEBUG,
     val localDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
@@ -38,6 +39,7 @@ enum class SettingField {
     THEME_PREFERENCE,
     COLOR_SEED,
     USE_DYNAMIC_COLOR,
+    PREFER_VPN_BYPASS,
     DIAGNOSTIC_MIN_LEVEL,
     LOCAL_DEVICE_NAME,
     FILE_SAVE_TREE_URI,
@@ -82,6 +84,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         useDynamicColor: Boolean?,
         diagnosticMinLevel: DiagnosticLevel?,
         localDeviceName: String?,
+        preferVpnBypass: Boolean? = null,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
         filePickerPreference: FilePickerPreference? = null,
@@ -108,6 +111,11 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     current.useDynamicColor
                 } else {
                     useDynamicColor ?: current.useDynamicColor
+                },
+                preferVpnBypass = if (SettingField.PREFER_VPN_BYPASS in dirtyFields) {
+                    current.preferVpnBypass
+                } else {
+                    preferVpnBypass ?: current.preferVpnBypass
                 },
                 diagnosticMinLevel = if (SettingField.DIAGNOSTIC_MIN_LEVEL in dirtyFields) {
                     current.diagnosticMinLevel

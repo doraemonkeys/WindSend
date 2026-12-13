@@ -14,6 +14,23 @@ import org.junit.Test
 
 class SettingsHydrationStoreTest {
     @Test
+    fun vpnBypassIsOptInAndDelayedHydrationCannotUndoRevocation() {
+        val store = SettingsHydrationStore(AppUiSettings())
+        assertFalse(store.settings.value.preferVpnBypass)
+        fun hydrate() = store.applyHydrated(
+            themePreference = null,
+            colorSeed = null,
+            useDynamicColor = null,
+            diagnosticMinLevel = null,
+            localDeviceName = null,
+            preferVpnBypass = true,
+        )
+        assertTrue(hydrate().preferVpnBypass)
+        store.mutate(SettingField.PREFER_VPN_BYPASS) { it.copy(preferVpnBypass = false) }
+        assertFalse(hydrate().preferVpnBypass)
+    }
+
+    @Test
     fun coldStartMutationIsNotClobberedByDelayedDiskHydration() {
         val store = SettingsHydrationStore(
             initial = AppUiSettings(

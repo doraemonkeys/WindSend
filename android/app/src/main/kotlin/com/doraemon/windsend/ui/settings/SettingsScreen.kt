@@ -88,6 +88,7 @@ fun SettingsScreen(
     recordedEventCount: Long,
     onBack: () -> Unit,
     onLocalDeviceNameChanged: (String) -> Unit,
+    onPreferVpnBypassChanged: (Boolean) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
     onFilePickerPreferenceChanged: (FilePickerPreference) -> Unit,
@@ -342,6 +343,16 @@ fun SettingsScreen(
                         trailingContent = {
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
+                    )
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        headlineContent = { Text(stringResource(R.string.settings_prefer_vpn_bypass)) },
+                        supportingContent = { Text(stringResource(R.string.settings_prefer_vpn_bypass_summary)) },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_security), contentDescription = null)
+                        },
+                        checked = settings.preferVpnBypass,
+                        onCheckedChange = onPreferVpnBypassChanged,
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
                         HorizontalDivider()

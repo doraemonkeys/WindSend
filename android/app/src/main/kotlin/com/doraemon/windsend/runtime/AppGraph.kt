@@ -35,10 +35,12 @@ import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
+import com.doraemon.windsend.protocol.discovery.NioLanTcpProber
 import com.doraemon.windsend.protocol.relay.RelayConnector
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.protocol.transport.TcpDialer
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
@@ -154,7 +156,7 @@ class AppGraph(
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
 
-    val networkMonitor: AndroidNetworkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics)
+    val networkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics) { settings.value.preferVpnBypass }
 
     private val activeTransfersStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = activeTransfersStore.asStateFlow()
@@ -200,10 +202,12 @@ class AppGraph(
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
     }
     val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
-    val tlsConnector: JvmTlsSocketConnector by lazy { JvmTlsSocketConnector() }
+    private val tcpDialer by lazy { TcpDialer(networkMonitor, diagnostics) }
+    val tlsConnector: JvmTlsSocketConnector by lazy { JvmTlsSocketConnector(tcpDialer = tcpDialer) }
     val relayConnector: RelayConnector by lazy {
         RelayConnector(
             tlsUpgrader = tlsConnector,
+            tcpDialer = tcpDialer,
             diagnostics = diagnostics,
         )
     }
@@ -225,6 +229,7 @@ class AppGraph(
     val discoveryService: LanDiscoveryService by lazy {
         LanDiscoveryService(
             client = client,
+            tcpProber = NioLanTcpProber(routes = networkMonitor),
             diagnostics = diagnostics,
         )
     }
@@ -515,7 +520,7 @@ class AppGraph(
      */
     suspend fun awaitTransferEnvironmentReady(needsNetworkSnapshot: Boolean) {
         settingsStore.awaitHydrated()
-        if (needsNetworkSnapshot) {
+        if (needsNetworkSnapshot || settings.value.preferVpnBypass) {
             networkMonitor.awaitInitialSnapshot()
         }
     }

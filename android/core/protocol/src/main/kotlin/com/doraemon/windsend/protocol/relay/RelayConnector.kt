@@ -13,6 +13,8 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.TlsSocketUpgrader
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.TcpDialer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -27,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.IOException
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -70,6 +71,7 @@ class RelayConnector(
     private val secureRandom: SecureRandom = SecureRandom(),
     private val maxBusyRetries: Int = DEFAULT_MAX_BUSY_RETRIES,
     private val busyRetryDelayMs: Long = DEFAULT_BUSY_RETRY_DELAY_MS,
+    private val tcpDialer: TcpDialer = TcpDialer(),
 ) : RelayTransportConnector {
 
     override suspend fun pingRelay(
@@ -268,11 +270,8 @@ class RelayConnector(
 
                 try {
                     val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
-                    val socket = Socket()
-                    activeSocket.set(socket)
+                    val socket = tcpDialer.connect(relayEndpoint, ConnectionMode.RELAY, deadlineNanos, activeSocket::set)
                     try {
-                        socket.tcpNoDelay = true
-                        socket.connect(InetSocketAddress(relayEndpoint.host, relayEndpoint.port), timeoutMs)
                         val handshake = performHandshakeBlocking(
                             socket = socket,
                             relaySecretKey = relaySecretKey,
@@ -367,11 +366,8 @@ class RelayConnector(
 
                 try {
                     val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
-                    val socket = Socket()
-                    activeSocket.set(socket)
+                    val socket = tcpDialer.connect(endpoint, ConnectionMode.RELAY, deadlineNanos, activeSocket::set)
                     socket.use { live ->
-                        live.tcpNoDelay = true
-                        live.connect(InetSocketAddress(endpoint.host, endpoint.port), timeoutMs)
                         val out = block(live, deadlineNanos)
                         completed.set(true)
                         out

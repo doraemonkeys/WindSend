@@ -344,6 +344,7 @@ internal fun MainAppContent(
                         recordedEventCount = graph.diagnostics.recordedCount(),
                         onBack = { onRouteChange(AppRoute.Home) },
                         onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
+                        onPreferVpnBypassChanged = settingsStore::updatePreferVpnBypass,
                         onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
                         onImageSaveTreeChanged = settingsStore::updateImageSaveTreeUri,
                         onFilePickerPreferenceChanged = settingsStore::updateFilePickerPreference,

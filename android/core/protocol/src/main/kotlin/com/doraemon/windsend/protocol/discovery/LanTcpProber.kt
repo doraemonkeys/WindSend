@@ -1,5 +1,7 @@
 package com.doraemon.windsend.protocol.discovery
 
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -91,6 +93,7 @@ class NioLanTcpProber(
     private val maxConcurrentSockets: Int = DEFAULT_MAX_CONCURRENT_SOCKETS,
     private val priorityHeadStartMs: Long = DEFAULT_PRIORITY_HEAD_START_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val routes: SocketRouteSelector = SocketRouteSelector.System,
 ) : LanTcpProber {
     init {
         require(maxConcurrentSockets > 0) {
@@ -297,7 +300,7 @@ class NioLanTcpProber(
     ): ProbeLaunchOutcome {
         var channel: SocketChannel? = null
         return try {
-            val created = SocketChannel.open()
+            val created = openProbeChannel(ip)
             channel = created
             created.configureBlocking(false)
             val connected = created.connect(address)
@@ -319,6 +322,21 @@ class NioLanTcpProber(
         } catch (_: Throwable) {
             runCatching { channel?.close() }
             ProbeLaunchOutcome.FAILED_IMMEDIATELY
+        }
+    }
+
+    private fun openProbeChannel(ip: String): SocketChannel {
+        val channel = SocketChannel.open()
+        try {
+            val route = routes.preferredRoute(ip, ConnectionMode.DIRECT)
+            if (route != null) route.bind(channel.socket())
+            return channel
+        } catch (err: Throwable) {
+            runCatching { channel.close() }
+            if (err !is IOException && err !is SecurityException) throw err
+            // A VPN may forbid binding. Keep the scan usable on the default route without
+            // reusing the failed socket or logging one warning for each address in the subnet.
+            return SocketChannel.open()
         }
     }
 

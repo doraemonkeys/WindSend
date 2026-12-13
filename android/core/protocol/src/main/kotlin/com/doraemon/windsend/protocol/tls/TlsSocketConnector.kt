@@ -3,6 +3,8 @@ package com.doraemon.windsend.protocol.tls
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.HexEncoding
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.TcpDialer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -17,7 +19,6 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -82,6 +83,7 @@ fun interface TlsSocketUpgrader {
 class JvmTlsSocketConnector(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxCachedContexts: Int = DEFAULT_MAX_CACHED_CONTEXTS,
+    private val tcpDialer: TcpDialer = TcpDialer(),
 ) : TlsConnectionFactory, TlsSocketUpgrader {
     private val cacheLock = Any()
     private val pinnedCache = object : LinkedHashMap<String, CompiledPinnedTls>(16, 0.75f, true) {
@@ -181,7 +183,7 @@ class JvmTlsSocketConnector(
         }
     }
 
-    private fun connectBlocking(
+    private suspend fun connectBlocking(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int,
@@ -193,12 +195,8 @@ class JvmTlsSocketConnector(
             TlsTrustPolicy.BootstrapPairing -> null
         }
 
-        val tcpSocket = Socket()
-        activeSocket.set(tcpSocket)
+        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadlineNanos, activeSocket::set)
         try {
-            tcpSocket.tcpNoDelay = true
-            tcpSocket.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
-
             val remainingMs = remainingMillis(deadlineNanos)
             if (remainingMs <= 0) {
                 throw SocketTimeoutException("TLS handshake deadline exceeded after TCP connect")
