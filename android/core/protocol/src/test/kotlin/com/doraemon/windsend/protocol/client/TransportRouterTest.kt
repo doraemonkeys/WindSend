@@ -16,6 +16,8 @@ import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.RouteIdentity
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -61,13 +63,17 @@ class TransportRouterTest {
             val relayCalls = AtomicInteger(0)
             val fallbackHookCalls = AtomicInteger(0)
 
+            // A cold VPN may publish its first LAN paths while the dialer waits for readiness.
+            val firstLink = NetworkSnapshot(generation = 10L, hasLanTransport = true)
             val directFactory = object : TlsConnectionFactory {
                 override suspend fun connect(
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
-                    directCalls.incrementAndGet()
+                    if (directCalls.incrementAndGet() == 1) networkRef.set(firstLink)
+                    attempt.selected(RouteIdentity(null, networkRef.get().generation))
                     if (!directShouldSucceed.get()) {
                         throw ProtocolException.Timeout("direct timeout")
                     }
@@ -85,6 +91,7 @@ class TransportRouterTest {
 
                 override suspend fun openRelayTunnel(
                     profile: DeviceProfile,
+                    attempt: RouteAttempt,
                     timeoutMs: Int,
                     onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit,
                 ): TransportConnection {
@@ -114,7 +121,7 @@ class TransportRouterTest {
                 relayServerAddress = "relay.example.com:6778",
             )
 
-            // 1. On Wi-Fi (gen 1): direct fails -> falls back to relay + fires async LAN rediscovery hook.
+            // 1. On Wi-Fi after initial link readiness: direct fails -> falls back to relay + fires async LAN rediscovery hook.
             val first = router.openSession(
                 profile = profile,
                 localDeviceName = "Pixel",
@@ -125,7 +132,7 @@ class TransportRouterTest {
             assertEquals(1, relayCalls.get())
             assertEquals(1, fallbackHookCalls.get())
 
-            // 2. Rapid 2nd tap within 45s on same Wi-Fi (gen 1): skips 2s direct timeout and uses relay first!
+            // 2. Rapid 2nd tap within 45s on same Wi-Fi: skips 2s direct timeout and uses relay first!
             nowMs.addAndGet(5_000L)
             val second = router.openSession(profile = profile, localDeviceName = "Pixel")
             assertEquals(ConnectionMode.RELAY, second.mode)

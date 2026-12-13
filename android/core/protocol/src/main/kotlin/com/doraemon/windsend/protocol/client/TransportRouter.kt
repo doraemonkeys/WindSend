@@ -22,6 +22,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.ConnectionPreference
 import com.doraemon.windsend.protocol.transfer.OpenedSession
 import com.doraemon.windsend.protocol.transfer.SessionConnector
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,7 @@ class TransportRouter(
         tlsPolicy: TlsTrustPolicy.PinnedCa,
         localDeviceName: String,
         connectTimeoutMs: Int = ClientTimeouts.DEFAULT_CONNECT_TIMEOUT_MS,
+        attempt: RouteAttempt = RouteAttempt(),
     ): WindSendSession {
         val cipher = AesGcmCipher.fromHex(secretKeyHex)
         val authGenerator = AuthHeaderGenerator(cipher = cipher, clock = wallClock)
@@ -65,6 +67,7 @@ class TransportRouter(
             endpoint = endpoint,
             trustPolicy = tlsPolicy,
             connectTimeoutMs = connectTimeoutMs,
+            attempt = attempt,
         )
         return WindSendSession(
             connection = connection,
@@ -240,7 +243,8 @@ class TransportRouter(
             ?: throw ProtocolException.NetworkUnreachable(
                 "Direct LAN address is not configured for ${profile.name}",
             )
-        val networkGen = networkEnvironment.snapshot().generation
+        val attempt = RouteAttempt()
+        val initialGeneration = networkEnvironment.snapshot().generation
         val runtimeState = runtimeRegistry.stateFor(profile.id)
         return try {
             val session = openDirectSession(
@@ -249,13 +253,14 @@ class TransportRouter(
                 tlsPolicy = profile.tlsPolicy,
                 localDeviceName = localDeviceName,
                 connectTimeoutMs = connectTimeoutMs,
+                attempt = attempt,
             )
-            runtimeState.recordDirectSuccess(diagnosticClock.epochMillis(), networkGen)
+            runtimeState.recordDirectSuccess(diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
             OpenedSession(session = session, mode = ConnectionMode.DIRECT)
         } catch (err: CancellationException) {
             throw err
         } catch (err: ProtocolException) {
-            runtimeState.recordDirectFailure(err.errorKind, diagnosticClock.epochMillis(), networkGen)
+            runtimeState.recordDirectFailure(err.errorKind, diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
             throw err
         }
     }
@@ -275,13 +280,15 @@ class TransportRouter(
                 "Relay transport is not enabled for ${profile.name}",
             )
         }
-        val networkGen = networkEnvironment.snapshot().generation
+        val attempt = RouteAttempt()
+        val initialGeneration = networkEnvironment.snapshot().generation
         val runtimeState = runtimeRegistry.stateFor(profile.id)
         return try {
             val cipher = AesGcmCipher.fromHex(profile.secretKeyHex)
             val authGenerator = AuthHeaderGenerator(cipher = cipher, clock = wallClock)
             val connection = connector.openRelayTunnel(
                 profile = profile,
+                attempt = attempt,
                 timeoutMs = timeoutMs,
                 onKdfCacheUpdated = { updatedCache -> onKdfCacheUpdated(profile, updatedCache) },
             )
@@ -293,12 +300,12 @@ class TransportRouter(
                 authGenerator = authGenerator,
                 ioDispatcher = ioDispatcher,
             )
-            runtimeState.recordRelaySuccess(diagnosticClock.epochMillis(), networkGen)
+            runtimeState.recordRelaySuccess(diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
             OpenedSession(session = session, mode = ConnectionMode.RELAY)
         } catch (err: CancellationException) {
             throw err
         } catch (err: ProtocolException) {
-            runtimeState.recordRelayFailure(err.errorKind, diagnosticClock.epochMillis(), networkGen)
+            runtimeState.recordRelayFailure(err.errorKind, diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
             throw err
         }
     }

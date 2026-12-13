@@ -9,11 +9,13 @@ import java.net.InetAddress
 enum class VpnRouting {
     SYSTEM,
     LAN_ONLY,
+    RELAY_ONLY,
     LAN_AND_RELAY;
 
     internal fun allows(mode: ConnectionMode): Boolean = when (this) {
         SYSTEM -> false
         LAN_ONLY -> mode == ConnectionMode.DIRECT
+        RELAY_ONLY -> mode == ConnectionMode.RELAY
         LAN_AND_RELAY -> true
     }
 
@@ -24,7 +26,7 @@ enum class VpnRouting {
 
 internal enum class LinkType { LAN, CELLULAR }
 
-internal enum class VpnUnderlay(val relayLink: LinkType?) {
+internal enum class VpnTransportHint(val relayLink: LinkType?) {
     NO_VPN(null),
     LAN(LinkType.LAN),
     CELLULAR(LinkType.CELLULAR),
@@ -45,7 +47,7 @@ internal enum class VpnUnderlay(val relayLink: LinkType?) {
 internal data class DefaultNetwork(
     val handle: Long? = null,
     val hasLanTransport: Boolean = true,
-    val underlay: VpnUnderlay = VpnUnderlay.NO_VPN,
+    val underlay: VpnTransportHint = VpnTransportHint.NO_VPN,
 )
 
 internal fun interface LocalSubnet {
@@ -65,7 +67,7 @@ internal data class VpnRoutes(
     val policy: VpnRouting = VpnRouting.SYSTEM,
     val links: Map<Long, PhysicalLink> = emptyMap(),
 ) {
-    val vpnActive: Boolean get() = active.underlay != VpnUnderlay.NO_VPN
+    val vpnActive: Boolean get() = active.underlay != VpnTransportHint.NO_VPN
 
     // Include the LAN identity behind a stable VPN even under system routing. Ignore validation
     // churn and standby cellular changes: neither alters direct LAN reachability.
@@ -75,7 +77,7 @@ internal data class VpnRoutes(
         emptyMap()
     }
 
-    val relayRoute = if (policy == VpnRouting.LAN_AND_RELAY) {
+    val relayRoute = if (policy.allows(ConnectionMode.RELAY)) {
         active.underlay.relayLink?.let { type ->
             links.values.singleOrNull { it.type == type && it.validatedInternet }?.route
         }

@@ -4,6 +4,7 @@ import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.HexEncoding
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import com.doraemon.windsend.protocol.transport.TcpDialer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -53,6 +54,7 @@ interface TlsConnectionFactory {
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+        attempt: RouteAttempt = RouteAttempt(),
     ): TransportConnection
 
     companion object {
@@ -98,6 +100,7 @@ class JvmTlsSocketConnector(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int,
+        attempt: RouteAttempt,
     ): TransportConnection {
         require(connectTimeoutMs > 0) { "connectTimeoutMs must be > 0, got $connectTimeoutMs" }
         val activeSocket = AtomicReference<Closeable?>(null)
@@ -118,7 +121,15 @@ class JvmTlsSocketConnector(
                 }
 
                 try {
-                    val conn = connectBlocking(endpoint, trustPolicy, connectTimeoutMs, activeSocket)
+                    val conn = when (trustPolicy) {
+                        is TlsTrustPolicy.PinnedCa -> attempt.verify {
+                            connectTls(endpoint, trustPolicy, connectTimeoutMs, activeSocket, attempt)
+                        }
+                        // Quick Pair authenticates the CA in the match response.
+                        TlsTrustPolicy.BootstrapPairing -> connectTls(
+                            endpoint, trustPolicy, connectTimeoutMs, activeSocket, attempt,
+                        )
+                    }
                     if (!completed.compareAndSet(false, true)) {
                         runCatching { conn.close() }
                         throw CancellationException("TLS connection cancelled during completion")
@@ -142,6 +153,7 @@ class JvmTlsSocketConnector(
         handshakeTimeoutMs: Int,
     ): TransportConnection {
         require(handshakeTimeoutMs > 0) { "handshakeTimeoutMs must be > 0, got $handshakeTimeoutMs" }
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(handshakeTimeoutMs.toLong())
         val activeSocket = AtomicReference<Closeable?>(socket)
         val completed = AtomicBoolean(false)
 
@@ -164,7 +176,7 @@ class JvmTlsSocketConnector(
                         endpointPort = peerLabel.port,
                         compiledPinned = compiled,
                         fallbackHost = peerLabel.host,
-                        handshakeTimeoutMs = handshakeTimeoutMs,
+                        deadlineNanos = deadlineNanos,
                         activeSocket = activeSocket,
                     )
                     if (!completed.compareAndSet(false, true)) {
@@ -183,11 +195,12 @@ class JvmTlsSocketConnector(
         }
     }
 
-    private suspend fun connectBlocking(
+    private suspend fun connectTls(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int,
         activeSocket: AtomicReference<Closeable?>,
+        attempt: RouteAttempt,
     ): TransportConnection {
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(connectTimeoutMs.toLong())
         val compiledPinned = when (trustPolicy) {
@@ -195,7 +208,7 @@ class JvmTlsSocketConnector(
             TlsTrustPolicy.BootstrapPairing -> null
         }
 
-        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadlineNanos, activeSocket::set)
+        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadlineNanos, attempt, activeSocket::set)
         try {
             val remainingMs = remainingMillis(deadlineNanos)
             if (remainingMs <= 0) {
@@ -207,7 +220,7 @@ class JvmTlsSocketConnector(
                 endpointPort = endpoint.port,
                 compiledPinned = compiledPinned,
                 fallbackHost = endpoint.host,
-                handshakeTimeoutMs = remainingMs,
+                deadlineNanos = deadlineNanos,
                 activeSocket = activeSocket,
             )
         } catch (err: Throwable) {
@@ -221,7 +234,7 @@ class JvmTlsSocketConnector(
         endpointPort: Int,
         compiledPinned: CompiledPinnedTls?,
         fallbackHost: String,
-        handshakeTimeoutMs: Int,
+        deadlineNanos: Long,
         activeSocket: AtomicReference<Closeable?>,
     ): TransportConnection {
         var sslSocket: SSLSocket? = null
@@ -261,8 +274,11 @@ class JvmTlsSocketConnector(
                 }
             }
             wrapped.sslParameters = params
-            wrapped.soTimeout = handshakeTimeoutMs
+            val remaining = remainingMillis(deadlineNanos)
+            if (remaining == 0) throw SocketTimeoutException("TLS handshake deadline exceeded")
+            wrapped.soTimeout = remaining
             wrapped.startHandshake()
+            if (remainingMillis(deadlineNanos) == 0) throw SocketTimeoutException("TLS handshake deadline exceeded")
 
             val peerCerts = runCatching {
                 wrapped.session.peerCertificates.filterIsInstance<X509Certificate>()

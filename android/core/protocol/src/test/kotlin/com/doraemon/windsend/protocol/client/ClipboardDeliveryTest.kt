@@ -15,6 +15,7 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -212,9 +213,10 @@ class ClipboardDeliveryTest {
             endpoint: DeviceEndpoint,
             trustPolicy: TlsTrustPolicy,
             connectTimeoutMs: Int,
+            attempt: RouteAttempt,
         ): TransportConnection {
             if (endpoint.host == STALE_IP) throw ProtocolException.Timeout("connect timeout")
-            return wrapConnection(tls.connect(endpoint, trustPolicy, connectTimeoutMs))
+            return wrapConnection(tls.connect(endpoint, trustPolicy, connectTimeoutMs, attempt))
         }
 
         // Only the loopback peer is a candidate, independent of the host's network interfaces.

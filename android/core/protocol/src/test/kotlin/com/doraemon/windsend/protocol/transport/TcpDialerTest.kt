@@ -31,26 +31,29 @@ class TcpDialerTest {
     fun `a rejected network bind closes the socket and falls back on a tracked fresh socket`() = runBlocking {
         val recorder = DiagnosticRecorder()
         val sockets = mutableListOf<Socket>()
-        val route = TestRoute { throw SecurityException("VPN policy") }
-        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> route }), recorder)
+        lateinit var rejected: Socket
+        val route = TestRoute {
+            rejected = it
+            throw SecurityException("VPN policy")
+        }
+        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }), recorder)
         ServerSocket(0, 1, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
-            dialer.connect(endpoint, ConnectionMode.DIRECT, deadline(), sockets::add).use { live ->
-                assertEquals(2, sockets.size)
-                assertTrue(sockets.first().isClosed)
-                assertTrue(live === sockets.last() && live.isConnected)
+            dialer.connect(endpoint, ConnectionMode.DIRECT, deadline(), trackSocket = sockets::add).use { live ->
+                assertTrue(rejected.isClosed)
+                assertTrue(live === sockets.single() && live.isConnected)
             }
         }
-        assertEquals("tcp.network.fallback_default", recorder.recentEvents().single().event)
+        assertEquals("tcp.network.fallback_default", recorder.recentEvents().first().event)
     }
 
     @Test
     fun `cancellation never starts a second dial`() = runBlocking {
         val sockets = mutableListOf<Socket>()
-        val route = TestRoute { throw CancellationException("cancelled") }
-        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> route }))
+        val route = TestRoute { sockets.add(it); throw CancellationException("cancelled") }
+        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }))
         assertFailsWith<CancellationException> {
-            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.RELAY, deadline(), sockets::add)
+            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
         }
         assertTrue(sockets.single().isClosed)
     }
@@ -60,7 +63,7 @@ class TcpDialerTest {
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> error("route selection after deadline") }))
         val sockets = mutableListOf<Socket>()
         assertFailsWith<SocketTimeoutException> {
-            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, System.nanoTime(), sockets::add)
+            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, System.nanoTime(), trackSocket = sockets::add)
         }
         assertTrue(sockets.isEmpty())
     }
@@ -77,7 +80,7 @@ class TcpDialerTest {
             val routes = SocketRouteSelector { host, mode ->
                 assertEquals(loopback.hostAddress, host)
                 assertEquals(ConnectionMode.DIRECT, mode)
-                route
+                RouteIdentity(route)
             }
             ServerSocket(0, 1, loopback).use { server ->
                 val summary = NioLanTcpProber(routes = TcpRoutes(routes)).scanReachable(
@@ -97,8 +100,9 @@ class TcpDialerTest {
         val blocker = CountDownLatch(1)
         val legacyDns = BlockingDns()
         val started = CountDownLatch(1)
+        lateinit var bound: Socket
         val route = TestRoute(lookup = {
-            legacyDns.resolve {
+            legacyDns.resolveOnNetwork("localhost", 1L) {
                 started.countDown()
                 // Simulate a native resolver that will not return on thread interruption.
                 while (blocker.count > 0) {
@@ -110,17 +114,17 @@ class TcpDialerTest {
                 }
                 loopback
             }
-        }) {}
-        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> route }))
+        }) { bound = it }
+        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }))
         val sockets = mutableListOf<Socket>()
         try {
             ServerSocket(0).use { server ->
                 val endpoint = DeviceEndpoint("localhost", server.localPort)
-                dialer.connect(endpoint, ConnectionMode.RELAY, deadline(), sockets::add).use { live ->
+                dialer.connect(endpoint, ConnectionMode.RELAY, deadline(), trackSocket = sockets::add).use { live ->
                     assertTrue(live.isConnected)
                     assertEquals(0L, started.count)
-                    assertEquals(2, sockets.size)
-                    assertTrue(sockets.first().isClosed)
+                    assertEquals(listOf(live), sockets)
+                    assertTrue(bound.isClosed)
                 }
             }
         } finally {
@@ -131,14 +135,14 @@ class TcpDialerTest {
     @Test
     fun `caller cancellation during DNS closes the socket without trying the system route`() = runBlocking {
         val entered = CompletableDeferred<Unit>()
+        val sockets = mutableListOf<Socket>()
         val route = TestRoute(lookup = {
             entered.complete(Unit)
             awaitCancellation()
-        }) {}
-        val sockets = mutableListOf<Socket>()
-        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> route }))
+        }) { sockets.add(it) }
+        val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }))
         val job = async {
-            dialer.connect(DeviceEndpoint("localhost"), ConnectionMode.RELAY, deadline(), sockets::add)
+            dialer.connect(DeviceEndpoint("localhost"), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
         }
         withTimeout(1_000) { entered.await() }
         job.cancelAndJoin()
@@ -154,12 +158,13 @@ class TcpDialerTest {
             throw SocketException("network unavailable")
         }
         var selected = rejectedRoute()
-        val routes = TcpRoutes(SocketRouteSelector { _, _ -> selected }) { now }
+        val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(selected) }) { now }
         val dialer = TcpDialer(routes)
         ServerSocket(0, 16, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
             suspend fun connect(mode: ConnectionMode = ConnectionMode.DIRECT) {
-                dialer.connect(endpoint, mode, deadline()) {}.close()
+                val attempt = RouteAttempt()
+                attempt.verify { dialer.connect(endpoint, mode, deadline(), attempt) {}.close() }
             }
             connect()
             now = TimeUnit.SECONDS.toNanos(25)
@@ -180,21 +185,21 @@ class TcpDialerTest {
     @Test
     fun `a stale cached default cannot authorize a physical retry after revocation`() {
         var selected: SocketRoute? = TestRoute {}
-        val routes = TcpRoutes(SocketRouteSelector { _, _ -> selected })
+        val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(selected) })
         val endpoint = DeviceEndpoint(loopback.hostAddress)
         fun plan() = routes.plan(endpoint, ConnectionMode.DIRECT)
         val original = requireNotNull(plan())
         assertFalse(original.systemFirst)
         // Both attempts failing must not promote the system network.
         assertFalse(requireNotNull(plan()).systemFirst)
-        routes.connected(original, original.fallbackRoute)
+        routes.record(original, original.fallback, RouteOutcome.VERIFIED)
         val cached = requireNotNull(plan())
         assertTrue(cached.systemFirst)
-        assertTrue(routes.canRetry(cached))
-        routes.connected(cached, cached.fallbackRoute)
+        assertTrue(routes.current(cached))
+        routes.record(cached, cached.fallback, RouteOutcome.VERIFIED)
         assertFalse(requireNotNull(plan()).systemFirst)
         selected = null
-        assertFalse(routes.canRetry(cached))
+        assertFalse(routes.current(cached))
         assertNull(plan())
     }
 
@@ -205,18 +210,20 @@ class TcpDialerTest {
             binds++
             it.close()
         }
-        val routes = TcpRoutes(SocketRouteSelector { _, _ -> route })
+        val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) })
         val prober = NioLanTcpProber(maxConcurrentSockets = 1, routes = routes)
         ServerSocket(0, 4, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
             val hits = mutableListOf<String>()
+            var hint: RouteHint? = null
             val summary = prober.scanReachable(
                 LanProbePlan(listOf(endpoint.host), emptyList()), endpoint.port, 600, 1_500,
-            ) { hits.add(it.ip) }
+            ) { hits.add(it.ip); hint = it.hint }
             assertEquals(1, summary.probesStarted)
             assertEquals(1, summary.routeRetries)
             assertEquals(listOf(endpoint.host), hits)
-            TcpDialer(routes).connect(endpoint, ConnectionMode.DIRECT, deadline()) {}.close()
+            assertFalse(routes.plan(endpoint, ConnectionMode.DIRECT)!!.systemFirst)
+            TcpDialer(routes).connect(endpoint, ConnectionMode.DIRECT, deadline(), RouteAttempt(hint)) {}.close()
             assertEquals(1, binds)
         }
     }

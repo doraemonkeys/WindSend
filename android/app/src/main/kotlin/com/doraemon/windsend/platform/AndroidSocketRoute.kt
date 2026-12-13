@@ -24,7 +24,7 @@ internal data class AndroidSocketRoute(val network: Network, val type: LinkType)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             resolveCancellable(network, host)
         } else {
-            legacyDns.resolve { network.getByName(host) }
+            legacyDns.resolveOnNetwork(host, network) { network.getByName(host) }
         }
 
     private companion object {

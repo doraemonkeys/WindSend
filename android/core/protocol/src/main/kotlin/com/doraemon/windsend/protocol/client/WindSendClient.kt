@@ -28,6 +28,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.ConnectionPreference
 import com.doraemon.windsend.protocol.transfer.OpenedSession
 import com.doraemon.windsend.protocol.transfer.SessionConnector
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ class WindSendClient(
         localDeviceName: String,
         timeoutMs: Int = ClientTimeouts.DEFAULT_MATCH_TIMEOUT_MS,
         emitDiagnostics: Boolean = true,
+        attempt: RouteAttempt = RouteAttempt(),
     ): MatchOutcome {
         val trace = if (emitDiagnostics) {
             diagnostics.startOperation(
@@ -86,70 +88,73 @@ class WindSendClient(
             null
         }
 
-        return try {
-            val connection = connectionFactory.connect(
-                endpoint = endpoint,
-                trustPolicy = TlsTrustPolicy.BootstrapPairing,
-                connectTimeoutMs = timeoutMs,
-            )
-            trace?.milestone(
-                event = "rpc.match.tls_connected",
-                fields = mapOf("peerCertCount" to connection.peerCertificates.size.toString()),
-            )
-
-            val response = try {
-                val request = RouteRequestHead(
-                    action = RouteAction.MATCH,
-                    deviceName = localDeviceName,
-                    timeIp = MATCH_PLACEHOLDER_TIME_IP,
-                    aad = "",
+        return attempt.verify {
+            try {
+                val connection = connectionFactory.connect(
+                    attempt = attempt,
+                    endpoint = endpoint,
+                    trustPolicy = TlsTrustPolicy.BootstrapPairing,
+                    connectTimeoutMs = timeoutMs,
                 )
-                runCancellableBlockingIo(connection, timeoutMs, ioDispatcher) {
-                    WireFrameCodec.writeRequestFrame(connection.output, request)
-                    WireFrameCodec.readResponseFrame(connection.input, WireFrameCodec.MAX_CONTROL_BODY_BYTES)
+                trace?.milestone(
+                    event = "rpc.match.tls_connected",
+                    fields = mapOf("peerCertCount" to connection.peerCertificates.size.toString()),
+                )
+
+                val response = try {
+                    val request = RouteRequestHead(
+                        action = RouteAction.MATCH,
+                        deviceName = localDeviceName,
+                        timeIp = MATCH_PLACEHOLDER_TIME_IP,
+                        aad = "",
+                    )
+                    runCancellableBlockingIo(connection, timeoutMs, ioDispatcher) {
+                        WireFrameCodec.writeRequestFrame(connection.output, request)
+                        WireFrameCodec.readResponseFrame(connection.input, WireFrameCodec.MAX_CONTROL_BODY_BYTES)
+                    }
+                } finally {
+                    // SSLSocket.close() writes TLS close_notify; keep it strictly off the caller's
+                    // dispatcher (e.g. Android Main) to prevent NetworkOnMainThreadException.
+                    withContext(NonCancellable + ioDispatcher) {
+                        runCatching { connection.close() }
+                    }
                 }
-            } finally {
-                // SSLSocket.close() writes TLS close_notify; keep it strictly off the caller's
-                // dispatcher (e.g. Android Main) to prevent NetworkOnMainThreadException.
-                withContext(NonCancellable + ioDispatcher) {
-                    runCatching { connection.close() }
+
+                if (response.head.isUnauthorized) {
+                    throw ProtocolException.PairingRejected(
+                        statusCode = response.head.code,
+                        message = response.head.msg.ifBlank { "Pairing is not enabled on remote device" },
+                    )
                 }
-            }
+                if (!response.head.isSuccess) {
+                    throw ProtocolException.PairingRejected(
+                        statusCode = response.head.code,
+                        message = response.head.msg.ifBlank { "Pairing rejected with code ${response.head.code}" },
+                    )
+                }
 
-            if (response.head.isUnauthorized) {
-                throw ProtocolException.PairingRejected(
-                    statusCode = response.head.code,
-                    message = response.head.msg.ifBlank { "Pairing is not enabled on remote device" },
+                val body = parseAndValidateMatchBody(
+                    rawMsg = response.head.msg,
+                    peerCerts = connection.peerCertificates,
+                    endpoint = endpoint,
                 )
-            }
-            if (!response.head.isSuccess) {
-                throw ProtocolException.PairingRejected(
-                    statusCode = response.head.code,
-                    message = response.head.msg.ifBlank { "Pairing rejected with code ${response.head.code}" },
+                trace?.complete(
+                    event = "rpc.match.complete",
+                    fields = mapOf("remoteDevice" to body.deviceName),
                 )
+                body
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val protocolErr = mapSessionIoError(err)
+                trace?.fail(
+                    errorKind = protocolErr.errorKind,
+                    event = "rpc.match.failed",
+                    throwable = protocolErr,
+                    fields = mapOf("endpoint" to endpoint.authority),
+                )
+                throw protocolErr
             }
-
-            val body = parseAndValidateMatchBody(
-                rawMsg = response.head.msg,
-                peerCerts = connection.peerCertificates,
-                endpoint = endpoint,
-            )
-            trace?.complete(
-                event = "rpc.match.complete",
-                fields = mapOf("remoteDevice" to body.deviceName),
-            )
-            body
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: Throwable) {
-            val protocolErr = mapSessionIoError(err)
-            trace?.fail(
-                errorKind = protocolErr.errorKind,
-                event = "rpc.match.failed",
-                throwable = protocolErr,
-                fields = mapOf("endpoint" to endpoint.authority),
-            )
-            throw protocolErr
         }
     }
 
@@ -210,11 +215,13 @@ class WindSendClient(
         endpointOverride: DeviceEndpoint? = null,
         timeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
         emitDiagnostics: Boolean = true,
+        attempt: RouteAttempt = RouteAttempt(),
     ) {
         if (endpointOverride != null) {
             // Direct LAN probe used by LanDiscoveryService.findServer: never routes via relay.
             val session = router.openDirectSession(
                 endpoint = endpointOverride,
+                attempt = attempt,
                 secretKeyHex = profile.secretKeyHex,
                 tlsPolicy = profile.tlsPolicy,
                 localDeviceName = localDeviceName,

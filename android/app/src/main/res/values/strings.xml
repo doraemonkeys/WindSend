@@ -250,8 +250,9 @@
     <string name="settings_vpn_routing">VPN routing</string>
     <string name="settings_vpn_system">Follow system</string>
     <string name="settings_vpn_lan">Prefer bypassing VPN for LAN only</string>
+    <string name="settings_vpn_relay">Prefer bypassing VPN for relay only</string>
     <string name="settings_vpn_lan_and_relay">Prefer bypassing VPN for LAN and relay</string>
-    <string name="settings_vpn_routing_hint">Applies to new connections. LAN includes discovery and direct IPv4 connections on your subnet. If you include relay, relay connections and DNS lookups may use mobile data outside the VPN. WindSend tries the system network if bypass fails.</string>
+    <string name="settings_vpn_routing_hint">Applies to new connections when your VPN allows bypass. WindSend may fall back to the system network while establishing TCP. LAN includes discovery and direct connections to private IPv4 addresses on your subnet. Relay connections and DNS lookups outside the VPN may use mobile data.</string>
     <string name="settings_local_device_name">Local device name</string>
     <string name="settings_local_device_name_hint">Shown in desktop notifications when pushing content</string>
     <string name="settings_file_save_dir">File save folder</string>

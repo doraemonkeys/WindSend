@@ -21,7 +21,7 @@ class VpnRoutesTest {
     private val subnet = LocalSubnet { it.hostAddress == LAN_IP }
     private val wifi = PhysicalLink(TestRoute("wifi"), LinkType.LAN, true, setOf(subnet))
     private val mobile = PhysicalLink(TestRoute("mobile"), LinkType.CELLULAR, true)
-    private val vpn = DefaultNetwork(handle = 1, underlay = VpnUnderlay.LAN)
+    private val vpn = DefaultNetwork(handle = 1, underlay = VpnTransportHint.LAN)
     private val routes = VpnRoutes(vpn, VpnRouting.LAN_AND_RELAY, mapOf(2L to mobile, 3L to wifi))
 
     @Test
@@ -41,6 +41,14 @@ class VpnRoutesTest {
     }
 
     @Test
+    fun relayOnlyLeavesDiscoveryAndDirectConnectionsOnSystem() {
+        val relayOnly = routes.copy(policy = VpnRouting.RELAY_ONLY)
+        assertNull(relayOnly.preferredRoute(LAN_IP, DIRECT))
+        assertSame(wifi.route, relayOnly.preferredRoute(RELAY_HOST, RELAY))
+        assertSame(wifi.route, relayOnly.preferredRoute(LAN_IP, RELAY))
+    }
+
+    @Test
     fun onlyOnLinkPrivateAddressesUseTheLanEvenWithoutInternet() {
         val localOnly = routes.copy(links = mapOf(3L to wifi.copy(validatedInternet = false)))
         assertSame(wifi.route, localOnly.preferredRoute(LAN_IP, DIRECT))
@@ -57,12 +65,12 @@ class VpnRoutesTest {
     @Test
     fun relayNeverGuessesTheUnderlyingTransportOrActivatesStandbyMobileData() {
         assertSame(wifi.route, routes.preferredRoute(RELAY_HOST, RELAY))
-        val onMobile = routes.copy(active = vpn.copy(underlay = VpnUnderlay.CELLULAR))
+        val onMobile = routes.copy(active = vpn.copy(underlay = VpnTransportHint.CELLULAR))
         assertSame(mobile.route, onMobile.preferredRoute(RELAY_HOST, RELAY))
         assertNull(routes.copy(links = mapOf(2L to mobile)).preferredRoute(RELAY_HOST, RELAY))
         for (ambiguous in listOf(
-            VpnUnderlay.classify(vpn = true, lan = true, cellular = true),
-            VpnUnderlay.classify(vpn = true, lan = false, cellular = false),
+            VpnTransportHint.classify(vpn = true, lan = true, cellular = true),
+            VpnTransportHint.classify(vpn = true, lan = false, cellular = false),
         )) {
             val unclear = routes.copy(active = vpn.copy(underlay = ambiguous))
             assertNull(unclear.preferredRoute(RELAY_HOST, RELAY))
@@ -88,7 +96,7 @@ class VpnRoutesTest {
         routing.updateDefault(vpn)
         start.await()
         fun ready(host: String, relay: Boolean = false) = async(start = CoroutineStart.UNDISPATCHED) {
-            routing.awaitReady(host, if (relay) RELAY else DIRECT)
+            routing.readiness(host, if (relay) RELAY else DIRECT)?.invoke()
         }
         assertTrue(ready(LAN_IP).isCompleted)
         routing.updatePolicy(VpnRouting.LAN_ONLY)
@@ -111,24 +119,36 @@ class VpnRoutesTest {
             routing.updateDefault(vpn)
             routing.updateLink(3L, wifi)
             val snapshot = routing.snapshot()
-            val direct = routing.preferredRoute(LAN_IP, DIRECT)
-            val relay = routing.preferredRoute(RELAY_HOST, RELAY)
+            val direct = routing.select(LAN_IP, DIRECT)
+            val relay = routing.select(RELAY_HOST, RELAY)
             routing.updateLink(2L, mobile)
             routing.updateLink(2L, mobile.copy(validatedInternet = false))
             routing.updateLink(2L, null)
             assertEquals(snapshot, routing.snapshot())
-            assertEquals(relay, routing.preferredRoute(RELAY_HOST, RELAY))
+            assertEquals(relay, routing.select(RELAY_HOST, RELAY))
             routing.updateLink(3L, wifi.copy(validatedInternet = false))
             assertEquals(snapshot, routing.snapshot())
-            assertEquals(direct, routing.preferredRoute(LAN_IP, DIRECT))
-            assertNull(routing.preferredRoute(RELAY_HOST, RELAY))
+            assertEquals(direct, routing.select(LAN_IP, DIRECT))
+            assertNull(routing.select(RELAY_HOST, RELAY).physical)
             routing.updateLink(3L, wifi)
-            if (relay != null) assertNotEquals(relay, routing.preferredRoute(RELAY_HOST, RELAY))
+            if (relay.physical != null) assertNotEquals(relay, routing.select(RELAY_HOST, RELAY))
             routing.updateLink(3L, null)
             routing.updateLink(4L, wifi)
             assertTrue(routing.snapshot().generation > snapshot.generation)
-            if (direct != null) assertNotEquals(direct, routing.preferredRoute(LAN_IP, DIRECT))
+            if (direct.physical != null) assertNotEquals(direct, routing.select(LAN_IP, DIRECT))
         }
+    }
+
+    @Test
+    fun firstLanMetadataOnSystemRouteKeepsEarlyObservationsButSwitchingLanInvalidatesThem() {
+        val routing = NetworkRouting(DiagnosticRecorder())
+        routing.updateDefault(vpn)
+        val first = routing.select(LAN_IP, DIRECT)
+        routing.updateLink(3L, wifi)
+        assertEquals(first, routing.select(LAN_IP, DIRECT))
+        routing.updateLink(3L, null)
+        routing.updateLink(4L, wifi)
+        assertNotEquals(first, routing.select(LAN_IP, DIRECT))
     }
 
     @Test
@@ -137,12 +157,12 @@ class VpnRoutesTest {
         routing.updateDefault(vpn)
         routing.updateLink(3L, wifi)
         routing.updatePolicy(VpnRouting.LAN_ONLY)
-        val direct = requireNotNull(routing.preferredRoute(LAN_IP, DIRECT))
+        val direct = routing.select(LAN_IP, DIRECT)
         val before = routing.snapshot()
         routing.updatePolicy(VpnRouting.LAN_AND_RELAY)
         assertEquals(before, routing.snapshot())
-        assertEquals(direct, routing.preferredRoute(LAN_IP, DIRECT))
-        assertEquals("wifi", routing.preferredRoute(RELAY_HOST, RELAY)?.name)
+        assertEquals(direct, routing.select(LAN_IP, DIRECT))
+        assertEquals("wifi", routing.select(RELAY_HOST, RELAY).physical?.name)
     }
 
     @Test
@@ -151,17 +171,17 @@ class VpnRoutesTest {
         routing.updateDefault(vpn)
         routing.updateLink(3L, wifi)
         routing.updatePolicy(VpnRouting.LAN_ONLY)
-        val original = requireNotNull(routing.preferredRoute(LAN_IP, DIRECT))
+        val original = routing.select(LAN_IP, DIRECT)
         routing.updatePolicy(VpnRouting.SYSTEM)
-        assertNull(routing.preferredRoute(LAN_IP, DIRECT))
+        assertNull(routing.select(LAN_IP, DIRECT).physical)
         routing.updatePolicy(VpnRouting.LAN_ONLY)
-        val enabled = requireNotNull(routing.preferredRoute(LAN_IP, DIRECT))
+        val enabled = routing.select(LAN_IP, DIRECT)
         assertNotEquals(original, enabled)
         routing.updateDefault(vpn.copy(handle = 5))
         routing.lostDefault(1)
-        assertNotEquals(enabled, requireNotNull(routing.preferredRoute(LAN_IP, DIRECT)))
+        assertNotEquals(enabled, routing.select(LAN_IP, DIRECT))
         routing.lostDefault(5)
-        assertNull(routing.preferredRoute(LAN_IP, DIRECT))
+        assertNull(routing.select(LAN_IP, DIRECT).physical)
     }
 
     private class TestRoute(override val name: String) : SocketRoute {

@@ -2,15 +2,17 @@ package com.doraemon.windsend.protocol.discovery
 
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.Path
+import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.RoutePlan
 import com.doraemon.windsend.protocol.transport.TcpRoutes
 import com.doraemon.windsend.protocol.transport.numericAddress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -18,11 +20,19 @@ import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
 
 data class TcpReachableHost(
     val ip: String,
     val wave: String,
+    val hint: RouteHint? = null,
 )
+
+fun interface TcpScanListener {
+    fun onReachable(host: TcpReachableHost)
+    fun onInterrupted(summary: TcpScanSummary) {}
+}
 
 data class TcpScanSummary(
     val probesStarted: Int,
@@ -44,7 +54,7 @@ interface LanTcpProber {
         port: Int,
         tcpConnectTimeoutMs: Int,
         scanDeadlineMs: Long,
-        onReachable: (TcpReachableHost) -> Unit,
+        listener: TcpScanListener,
     ): TcpScanSummary
 
     /**
@@ -57,18 +67,18 @@ interface LanTcpProber {
             port: Int,
             tcpConnectTimeoutMs: Int,
             scanDeadlineMs: Long,
-            onReachable: (TcpReachableHost) -> Unit,
+            listener: TcpScanListener,
         ): TcpScanSummary {
             var count = 0
             for (ip in plan.priorityIps) {
                 currentCoroutineContext().ensureActive()
                 count++
-                onReachable(TcpReachableHost(ip = ip, wave = WAVE_PRIORITY))
+                listener.onReachable(TcpReachableHost(ip = ip, wave = WAVE_PRIORITY))
             }
             for (ip in plan.remainingIps) {
                 currentCoroutineContext().ensureActive()
                 count++
-                onReachable(TcpReachableHost(ip = ip, wave = WAVE_REMAINING))
+                listener.onReachable(TcpReachableHost(ip = ip, wave = WAVE_REMAINING))
             }
             return TcpScanSummary(probesStarted = count, tcpHits = count, reachedDeadline = false)
         }
@@ -112,7 +122,7 @@ class NioLanTcpProber(
         port: Int,
         tcpConnectTimeoutMs: Int,
         scanDeadlineMs: Long,
-        onReachable: (TcpReachableHost) -> Unit,
+        listener: TcpScanListener,
     ): TcpScanSummary {
         require(port in 1..65_535) { "port must be in 1..65535, got $port" }
         require(tcpConnectTimeoutMs > 0) { "tcpConnectTimeoutMs must be > 0, got $tcpConnectTimeoutMs" }
@@ -121,54 +131,59 @@ class NioLanTcpProber(
             return TcpScanSummary(probesStarted = 0, tcpHits = 0, reachedDeadline = false)
         }
 
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(scanDeadlineMs)
         return withContext(ioDispatcher) {
-            routes.awaitReady(plan.priorityIps.firstOrNull() ?: plan.remainingIps.first(), ConnectionMode.DIRECT)
-            runSelectorLoop(
-                plan = plan,
-                port = port,
-                tcpConnectTimeoutMs = tcpConnectTimeoutMs,
-                scanDeadlineMs = scanDeadlineMs,
-                onReachable = onReachable,
-            )
+            val first = plan.priorityIps.firstOrNull() ?: plan.remainingIps.first()
+            if (!routes.awaitReady(first, ConnectionMode.DIRECT, deadline)) {
+                return@withContext TcpScanSummary(0, 0, reachedDeadline = true)
+            }
+            val ctx = currentCoroutineContext()
+            Selector.open().use { selector ->
+                suspendCancellableCoroutine { continuation ->
+                    // A completion handler on the scan job runs too late to wake its own select.
+                    continuation.invokeOnCancellation { selector.wakeup() }
+                    continuation.resume(runSelectorLoop(ctx, selector, plan, port, tcpConnectTimeoutMs, deadline, listener))
+                }
+            }
         }
     }
 
-    private suspend fun runSelectorLoop(
+    private fun runSelectorLoop(
+        ctx: CoroutineContext,
+        selector: Selector,
         plan: LanProbePlan,
         port: Int,
         tcpConnectTimeoutMs: Int,
-        scanDeadlineMs: Long,
-        onReachable: (TcpReachableHost) -> Unit,
+        scanDeadlineNanos: Long,
+        listener: TcpScanListener,
     ): TcpScanSummary {
-        val ctx = currentCoroutineContext()
-        val selector = Selector.open()
-        val cancelHandle = ctx[Job]?.invokeOnCompletion { selector.wakeup() }
-
         val priorityQueue = ArrayDeque(plan.priorityIps)
         val remainingQueue = ArrayDeque(plan.remainingIps)
         val inFlight = HashMap<SelectionKey, PendingProbe>(maxConcurrentSockets)
 
         val scanStartNanos = System.nanoTime()
         val tcpTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(tcpConnectTimeoutMs.toLong())
-        val scanDeadlineNanos = scanStartNanos + TimeUnit.MILLISECONDS.toNanos(scanDeadlineMs)
         val priorityReleaseNanos = scanStartNanos + TimeUnit.MILLISECONDS.toNanos(priorityHeadStartMs)
         var remainingReleased = priorityQueue.isEmpty() || priorityHeadStartMs == 0L
 
         val retries = ArrayDeque<PendingProbe>()
+        val delayedRetries = ArrayDeque<PendingProbe>()
         var probesStarted = 0
         var routeRetries = 0
         var tcpHits = 0
         var reachedDeadline = false
 
-        fun complete(probe: PendingProbe, connected: Boolean) {
+        fun complete(probe: PendingProbe, connected: Boolean, timedOut: Boolean = false) {
             if (connected) {
-                probe.plan?.let { routes.connected(it, probe.route) }
+                val hint = probe.plan?.let { RouteHint(it.key, probe.path) }
                 tcpHits++
-                onReachable(TcpReachableHost(probe.ip, probe.wave))
+                listener.onReachable(TcpReachableHost(probe.ip, probe.wave, hint))
             } else if (probe.plan != null && !probe.retry) {
-                // A failed bind, refused connection and silent timeout all release their descriptor
-                // before the alternative competes for a slot under the original host deadline.
-                retries.addLast(probe.copy(retry = true, deadlineNanos = probe.hostDeadlineNanos))
+                // Each network needs its own ARP / Wi-Fi wakeup window. The scan still shares
+                // one absolute deadline and one descriptor limit across both paths.
+                // Empty addresses on a silent subnet should not starve the next subnet's first pass.
+                val queue = if (timedOut && probe.wave == LanTcpProber.WAVE_REMAINING) delayedRetries else retries
+                queue.addLast(probe.copy(retry = true))
             }
         }
 
@@ -176,7 +191,7 @@ class NioLanTcpProber(
             while (ctx.isActive) {
                 val now = System.nanoTime()
                 if (now >= scanDeadlineNanos) {
-                    reachedDeadline = inFlight.isNotEmpty() || retries.isNotEmpty() ||
+                    reachedDeadline = inFlight.isNotEmpty() || retries.isNotEmpty() || delayedRetries.isNotEmpty() ||
                         priorityQueue.isNotEmpty() || remainingQueue.isNotEmpty()
                     break
                 }
@@ -189,11 +204,21 @@ class NioLanTcpProber(
                 while (ctx.isActive && inFlight.size < maxConcurrentSockets) {
                     val start = System.nanoTime()
                     if (start >= scanDeadlineNanos) break
-                    val probe = if (retries.isNotEmpty()) {
-                        val pending = retries.removeFirst()
-                        if (start >= pending.deadlineNanos) continue
-                        if (pending.retry && !routes.canRetry(requireNotNull(pending.plan))) continue
-                        pending
+                    val end = minOf(start + tcpTimeoutNanos, scanDeadlineNanos)
+                    val queued = retries.removeFirstOrNull() ?: if (priorityQueue.isEmpty() && remainingQueue.isEmpty()) {
+                        delayedRetries.removeFirstOrNull()
+                    } else null
+                    val probe = if (queued != null) {
+                        val previous = queued.plan
+                        if (previous != null && !routes.current(previous)) {
+                            if (queued.retry && queued.path == Path.PHYSICAL) continue
+                            // A descriptor shortage may have delayed the first dial. A system
+                            // fallback remains safe but must not advertise the stale path.
+                            val fresh = if (queued.retry) null else routes.plan(previous.key.endpoint, ConnectionMode.DIRECT)
+                            queued.copy(plan = fresh, deadlineNanos = end)
+                        } else {
+                            queued.copy(deadlineNanos = end)
+                        }
                     } else {
                         val ip: String
                         val wave: String
@@ -208,8 +233,7 @@ class NioLanTcpProber(
                         }
                         val address = resolveNumericSocketAddress(ip, port) ?: continue
                         val selection = routes.plan(DeviceEndpoint(ip, port), ConnectionMode.DIRECT)
-                        val end = minOf(start + tcpTimeoutNanos, scanDeadlineNanos)
-                        PendingProbe(ip, wave, address, selection, end, selection?.firstDeadline(start, end) ?: end)
+                        PendingProbe(ip, wave, address, selection, end)
                     }
                     val outcome = openAndStartProbe(selector, probe, inFlight)
                     if (outcome == ProbeLaunchOutcome.RETRY_AFTER_DRAIN) {
@@ -223,7 +247,7 @@ class NioLanTcpProber(
                 }
                 if (!ctx.isActive) break
                 if (inFlight.isEmpty()) {
-                    if (priorityQueue.isEmpty() && remainingQueue.isEmpty() && retries.isEmpty()) break
+                    if (priorityQueue.isEmpty() && remainingQueue.isEmpty() && retries.isEmpty() && delayedRetries.isEmpty()) break
                     continue
                 }
 
@@ -262,14 +286,13 @@ class NioLanTcpProber(
                     if (afterSelect >= probe.deadlineNanos) {
                         pending.remove()
                         closeKeyAndChannel(key, key.channel() as SocketChannel)
-                        complete(probe, connected = false)
+                        complete(probe, connected = false, timedOut = true)
                     }
                 }
             }
         } finally {
-            cancelHandle?.dispose()
             for (key in inFlight.keys) closeKeyAndChannel(key, key.channel() as SocketChannel)
-            runCatching { selector.close() }
+            if (!ctx.isActive) listener.onInterrupted(TcpScanSummary(probesStarted, tcpHits, reachedDeadline, routeRetries))
         }
 
         ctx.ensureActive()
@@ -343,11 +366,11 @@ class NioLanTcpProber(
         val wave: String,
         val address: InetSocketAddress,
         val plan: RoutePlan?,
-        val hostDeadlineNanos: Long,
         val deadlineNanos: Long,
         val retry: Boolean = false,
     ) {
-        val route get() = if (retry) plan?.fallbackRoute else plan?.firstRoute
+        val path get() = plan?.let { if (retry) it.fallback else it.first } ?: Path.SYSTEM
+        val route get() = plan?.route(path)
     }
 
     companion object {

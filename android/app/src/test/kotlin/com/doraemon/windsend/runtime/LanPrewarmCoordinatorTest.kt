@@ -37,7 +37,7 @@ class LanPrewarmCoordinatorTest {
                 runtimeRegistry = DeviceRuntimeRegistry(),
                 isAppForeground = { true },
                 resolvePrimaryDevice = { profileRef.get() },
-                directPing = { _, _, _ -> pingCalls.incrementAndGet() },
+                directPing = { _, _, _, _ -> pingCalls.incrementAndGet() },
                 backgroundRediscover = { null },
             )
 
@@ -75,7 +75,7 @@ class LanPrewarmCoordinatorTest {
                 runtimeRegistry = registry,
                 isAppForeground = { true },
                 resolvePrimaryDevice = { profile },
-                directPing = { _, _, _ -> pingCalls.incrementAndGet() },
+                directPing = { _, _, _, _ -> pingCalls.incrementAndGet() },
                 backgroundRediscover = { rediscoverCalls.incrementAndGet(); null },
                 clockEpochMs = { nowMs.get() },
                 cooldownMs = 60_000L,
@@ -119,7 +119,7 @@ class LanPrewarmCoordinatorTest {
                 runtimeRegistry = registry,
                 isAppForeground = { true },
                 resolvePrimaryDevice = { profile },
-                directPing = { _, _, _ -> throw ProtocolException.Timeout("probe timed out") },
+                directPing = { _, _, _, _ -> throw ProtocolException.Timeout("probe timed out") },
                 backgroundRediscover = {
                     rediscoverCalls.incrementAndGet()
                     "192.168.1.42"
@@ -153,7 +153,7 @@ class LanPrewarmCoordinatorTest {
                 runtimeRegistry = DeviceRuntimeRegistry(),
                 isAppForeground = { true },
                 resolvePrimaryDevice = { profile },
-                directPing = { _, _, _ -> throw ProtocolException.TlsHandshake("cert mismatch") },
+                directPing = { _, _, _, _ -> throw ProtocolException.TlsHandshake("cert mismatch") },
                 backgroundRediscover = {
                     rediscoverCalls.incrementAndGet()
                     "192.168.1.42"
@@ -187,7 +187,7 @@ class LanPrewarmCoordinatorTest {
                 isAppForeground = { true },
                 isTransferActive = { transferActive },
                 resolvePrimaryDevice = { profile },
-                directPing = { _, _, _ ->
+                directPing = { _, _, _, _ ->
                     pingCalls.incrementAndGet()
                     // Simulate a transfer starting while the short direct ping was in flight.
                     transferActive = true

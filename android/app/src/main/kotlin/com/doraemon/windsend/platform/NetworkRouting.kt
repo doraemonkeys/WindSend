@@ -8,7 +8,7 @@ import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
 import com.doraemon.windsend.protocol.device.NetworkSnapshot
 import com.doraemon.windsend.protocol.discovery.JvmLocalNetworkProvider
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import com.doraemon.windsend.protocol.transport.SocketRoute
+import com.doraemon.windsend.protocol.transport.RouteIdentity
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -18,7 +18,7 @@ internal class NetworkRouting(
     private val diagnostics: DiagnosticRecorder,
 ) : NetworkEnvironmentProvider, SocketRouteSelector {
     private val initialSnapshot = CompletableDeferred<Unit>()
-    private val initialLinks = LinkType.entries.associateWith { CompletableDeferred<Unit>() }
+    private val initialLinkWaits = LinkType.entries.associateWith { CompletableDeferred<Unit>() }
 
     @Volatile
     private var current = Published(VpnRoutes(), NetworkSnapshot(), 0L)
@@ -27,20 +27,31 @@ internal class NetworkRouting(
 
     suspend fun awaitInitialSnapshot() = initialSnapshot.await()
 
-    override suspend fun awaitReady(host: String, mode: ConnectionMode) {
-        if (!current.routes.policy.allows(mode)) return
-        val local = JvmLocalNetworkProvider.isPrivateIpv4(host)
-        if (!local && (mode != ConnectionMode.RELAY || LanAddressClassifier.isPrivateLanHost(host))) return
-        if (!initialSnapshot.isCompleted &&
-            withTimeoutOrNull(INITIAL_LINK_WAIT_MS) { initialSnapshot.await() } == null
-        ) return
+    override fun readiness(host: String, mode: ConnectionMode): (suspend () -> Unit)? {
         val routes = current.routes
-        if (!routes.vpnActive || !routes.policy.allows(mode)) return
-        val type = if (local) LinkType.LAN else routes.active.underlay.relayLink ?: return
-        val ready = initialLinks.getValue(type)
-        if (ready.isCompleted || routes.preferredRoute(host, mode) != null) return
-        // Some VPNs hide physical links. Spend the cold-start allowance only once per link type.
-        if (withTimeoutOrNull(INITIAL_LINK_WAIT_MS) { ready.await() } == null && ready.complete(Unit)) {
+        if (!routes.policy.allows(mode) || (initialSnapshot.isCompleted && !routes.vpnActive)) return null
+        val local = JvmLocalNetworkProvider.isPrivateIpv4(host)
+        if (!local && (mode != ConnectionMode.RELAY || LanAddressClassifier.isPrivateLanHost(host))) return null
+        if (initialSnapshot.isCompleted) {
+            val type = if (local) LinkType.LAN else routes.active.underlay.relayLink ?: return null
+            if (initialLinkWaits.getValue(type).isCompleted) return null
+        }
+        return { waitForInitialLink(local, mode) }
+    }
+
+    private suspend fun waitForInitialLink(local: Boolean, mode: ConnectionMode) {
+        var waitingFor: LinkType? = null
+        val completed = withTimeoutOrNull(INITIAL_LINK_WAIT_MS) {
+            initialSnapshot.await()
+            val routes = current.routes
+            if (!routes.vpnActive || !routes.policy.allows(mode)) return@withTimeoutOrNull
+            val type = if (local) LinkType.LAN else routes.active.underlay.relayLink ?: return@withTimeoutOrNull
+            waitingFor = type
+            initialLinkWaits.getValue(type).await()
+        }
+        // A caller's shorter deadline must not exhaust the cold-start allowance for other dials.
+        val type = waitingFor ?: return
+        if (completed == null && initialLinkWaits.getValue(type).complete(Unit)) {
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.CONNECTION,
@@ -50,11 +61,11 @@ internal class NetworkRouting(
         }
     }
 
-    override fun preferredRoute(host: String, mode: ConnectionMode): SocketRoute? {
+    override fun select(host: String, mode: ConnectionMode): RouteIdentity {
         val state = current
-        val route = state.routes.preferredRoute(host, mode) ?: return null
+        val route = state.routes.preferredRoute(host, mode)
         val epoch = if (mode == ConnectionMode.RELAY) state.relayEpoch else state.snapshot.generation
-        return ScopedRoute(route, epoch)
+        return RouteIdentity(route, state.snapshot.generation, epoch)
     }
 
     @Synchronized
@@ -81,11 +92,11 @@ internal class NetworkRouting(
         if (links[handle] == link) return
         val updated = if (link == null) links - handle else links + (handle to link)
         publish(current.routes.copy(links = updated))
-        if (link != null) initialLinks.getValue(link.type).complete(Unit)
+        if (link != null) initialLinkWaits.getValue(link.type).complete(Unit)
     }
 
     fun physicalMonitoringUnavailable() {
-        initialLinks.values.forEach { it.complete(Unit) }
+        initialLinkWaits.values.forEach { it.complete(Unit) }
     }
 
     private fun publish(routes: VpnRoutes) {
@@ -94,7 +105,12 @@ internal class NetworkRouting(
         val initial = !initialSnapshot.isCompleted
         if (!initial && old == routes) return
         val directPolicyChanged = old.policy.allows(ConnectionMode.DIRECT) != routes.policy.allows(ConnectionMode.DIRECT)
-        val changed = old.active != routes.active || old.lanPaths != routes.lanPaths ||
+        // A default VPN already reporting LAN can announce that same link after the first
+        // system dial starts. This fills in its identity without moving the user to another LAN.
+        val initialLan = !initialLinkWaits.getValue(LinkType.LAN).isCompleted &&
+            old.lanPaths.isEmpty() && !routes.policy.allows(ConnectionMode.DIRECT) &&
+            (routes.active.underlay == VpnTransportHint.LAN || routes.active.underlay == VpnTransportHint.MIXED)
+        val changed = old.active != routes.active || (!initialLan && old.lanPaths != routes.lanPaths) ||
             (routes.vpnActive && directPolicyChanged)
         val relayChanged = changed || old.relayRoute != routes.relayRoute ||
             (routes.vpnActive && old.policy != routes.policy)
@@ -110,7 +126,7 @@ internal class NetworkRouting(
                 "generation" to generation.toString(),
                 "relayEpoch" to relayEpoch.toString(),
                 "hasLanTransport" to routes.active.hasLanTransport.toString(),
-                "vpnUnderlay" to routes.active.underlay.name,
+                "vpnTransportHint" to routes.active.underlay.name,
                 "policy" to routes.policy.name,
                 "lanPaths" to routes.lanPaths.size.toString(),
                 "relayNetwork" to (routes.relayRoute?.name ?: "system"),
@@ -119,7 +135,6 @@ internal class NetworkRouting(
     }
 
     private data class Published(val routes: VpnRoutes, val snapshot: NetworkSnapshot, val relayEpoch: Long)
-    private data class ScopedRoute(val delegate: SocketRoute, val epoch: Long) : SocketRoute by delegate
 
     private companion object {
         const val INITIAL_LINK_WAIT_MS = 250L

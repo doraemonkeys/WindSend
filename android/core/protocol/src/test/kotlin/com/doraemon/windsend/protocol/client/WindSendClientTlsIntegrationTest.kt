@@ -15,6 +15,7 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -263,8 +264,9 @@ class WindSendClientTlsIntegrationTest {
                         endpoint: DeviceEndpoint,
                         trustPolicy: TlsTrustPolicy,
                         connectTimeoutMs: Int,
+                        attempt: RouteAttempt,
                     ): TransportConnection {
-                        val delegate = realConnector.connect(endpoint, trustPolicy, connectTimeoutMs)
+                        val delegate = realConnector.connect(endpoint, trustPolicy, connectTimeoutMs, attempt)
                         return object : TransportConnection by delegate {
                             override fun close() {
                                 if (Thread.currentThread() === fakeMainThread.get()) {

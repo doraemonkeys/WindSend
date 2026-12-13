@@ -9,6 +9,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -38,7 +39,7 @@ class LanPrewarmCoordinator(
     private val runtimeRegistry: DeviceRuntimeRegistry,
     private val isAppForeground: () -> Boolean,
     private val resolvePrimaryDevice: () -> DeviceProfile?,
-    private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int) -> Unit,
+    private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int, RouteAttempt) -> Unit,
     private val backgroundRediscover: suspend (DeviceProfile) -> String?,
     private val isTransferActive: () -> Boolean = { false },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
@@ -97,10 +98,11 @@ class LanPrewarmCoordinator(
     ) {
         val opId = diagnostics.nextOperationId()
         val startNanos = System.nanoTime()
+        val attempt = RouteAttempt()
         try {
-            directPing(profile, directEndpoint, pingTimeoutMs)
+            directPing(profile, directEndpoint, pingTimeoutMs, attempt)
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
-            runtimeRegistry.stateFor(profile.id).recordDirectSuccess(clockEpochMs(), networkGeneration)
+            runtimeRegistry.stateFor(profile.id).recordDirectSuccess(clockEpochMs(), attempt.generation ?: networkGeneration)
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.DISCOVERY,
@@ -131,7 +133,7 @@ class LanPrewarmCoordinator(
                 return
             }
             val currentNet = networkEnvironment.snapshot()
-            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != networkGeneration) {
+            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != (attempt.generation ?: networkGeneration)) {
                 return
             }
 
@@ -156,6 +158,14 @@ class LanPrewarmCoordinator(
             )
         } catch (_: Throwable) {
             // Non-protocol error during silent prewarm: never disrupt UI or poison routing state.
+        } finally {
+            attempt.generation?.let { generation ->
+                synchronized(lock) {
+                    if (lastAttemptKey == AttemptKey(profile.id, networkGeneration)) {
+                        lastAttemptKey = AttemptKey(profile.id, generation)
+                    }
+                }
+            }
         }
     }
 

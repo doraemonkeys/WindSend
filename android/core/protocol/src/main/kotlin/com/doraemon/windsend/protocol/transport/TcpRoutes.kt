@@ -2,84 +2,142 @@ package com.doraemon.windsend.protocol.transport
 
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 
-/** Equal routes must represent the same network and routing policy, including across reconnects. */
 interface SocketRoute {
     val name: String
     fun bind(socket: Socket)
-
-    /** Resolve on the bound network. Implementations must suspend cancellably while waiting for DNS. */
     suspend fun resolve(host: String): InetAddress
 }
 
-fun interface SocketRouteSelector {
-    /** Null leaves both routing and DNS to the OS. */
-    fun preferredRoute(host: String, mode: ConnectionMode): SocketRoute?
+/** Read atomically. Relay policy changes can invalidate a path without invalidating LAN reachability. */
+data class RouteIdentity(
+    val physical: SocketRoute?,
+    val generation: Long = 0L,
+    val epoch: Long = generation,
+)
 
-    suspend fun awaitReady(host: String, mode: ConnectionMode) {}
+fun interface SocketRouteSelector {
+    fun select(host: String, mode: ConnectionMode): RouteIdentity
+    fun readiness(host: String, mode: ConnectionMode): (suspend () -> Unit)? = null
 
     companion object {
-        val System = SocketRouteSelector { _, _ -> null }
+        private val default = RouteIdentity(null)
+        val System = SocketRouteSelector { _, _ -> default }
     }
 }
 
+internal data class RouteKey(val endpoint: DeviceEndpoint, val mode: ConnectionMode, val identity: RouteIdentity)
+internal enum class Path { PHYSICAL, SYSTEM }
+
+/** A port answering the discovery scan is a hint for its own verifier only. */
+class RouteHint internal constructor(internal val key: RouteKey, internal val path: Path)
+
+internal data class RoutePlan(val key: RouteKey, val first: Path, val verified: Boolean) {
+    val systemFirst get() = first == Path.SYSTEM
+    val fallback get() = if (systemFirst) Path.PHYSICAL else Path.SYSTEM
+    fun route(path: Path) = if (path == Path.SYSTEM) null else requireNotNull(key.identity.physical)
+}
+
+internal enum class RouteOutcome { VERIFIED, FAILED }
+
 /**
- * Only remember a failed physical path when the same endpoint actually answered on the default
- * path. Offline peers and empty scan addresses teach us nothing about the network.
+ * Owned by one logical connection, including its handshake. The dial may wait for an initial
+ * snapshot, so using the generation read by the caller before suspending can mislabel failures.
  */
+class RouteAttempt(internal val hint: RouteHint? = null) {
+    var generation: Long? = null
+        private set
+    private var report: ((RouteOutcome) -> Unit)? = null
+
+    internal fun selected(identity: RouteIdentity) {
+        generation = identity.generation
+        report = null
+    }
+
+    internal fun connected(routes: TcpRoutes, plan: RoutePlan, path: Path) {
+        report = { outcome -> routes.record(plan, path, outcome) }
+    }
+
+    internal suspend fun <T> verify(block: suspend () -> T): T {
+        try {
+            val result = block()
+            report?.invoke(RouteOutcome.VERIFIED)
+            return result
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            report?.invoke(RouteOutcome.FAILED)
+            throw err
+        } finally {
+            report = null
+        }
+    }
+}
+
 class TcpRoutes(
     private val selector: SocketRouteSelector = SocketRouteSelector.System,
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    private val fallbackTimes = object : LinkedHashMap<RouteKey, Long>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RouteKey, Long>) =
-            size > MAX_RECENT_FALLBACKS
+    private data class Preference(val path: Path, val verifiedAt: Long)
+
+    private val preferences = object : LinkedHashMap<RouteKey, Preference>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RouteKey, Preference>) =
+            size > MAX_RECENT_ROUTES
     }
 
-    internal suspend fun awaitReady(host: String, mode: ConnectionMode) = selector.awaitReady(host, mode)
+    internal suspend fun awaitReady(host: String, mode: ConnectionMode, deadlineNanos: Long): Boolean {
+        val remaining = deadlineNanos - System.nanoTime()
+        if (remaining <= 0L) return false
+        val wait = selector.readiness(host, mode) ?: return true
+        return withTimeoutOrNull(TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L)) {
+            wait()
+            true
+        } == true
+    }
 
-    internal fun plan(endpoint: DeviceEndpoint, mode: ConnectionMode): RoutePlan? {
-        val physical = selector.preferredRoute(endpoint.host, mode) ?: return null
-        val key = RouteKey(endpoint, mode, physical)
-        val systemFirst = synchronized(fallbackTimes) {
-            val last = fallbackTimes[key]
-            last != null && nowNanos() - last < FALLBACK_TTL_NANOS
+    internal fun select(endpoint: DeviceEndpoint, mode: ConnectionMode) = selector.select(endpoint.host, mode)
+
+    internal fun plan(
+        endpoint: DeviceEndpoint,
+        mode: ConnectionMode,
+        identity: RouteIdentity = select(endpoint, mode),
+        hint: RouteHint? = null,
+    ): RoutePlan? {
+        if (identity.physical == null) return null
+        val key = RouteKey(endpoint, mode, identity)
+        val cached = synchronized(preferences) {
+            preferences[key]?.takeIf { nowNanos() - it.verifiedAt < PREFERENCE_TTL_NANOS }
         }
-        return RoutePlan(key, systemFirst)
+        val first = hint?.takeIf { it.key == key }?.path ?: cached?.path ?: Path.PHYSICAL
+        return RoutePlan(key, first, cached?.path == first)
     }
 
-    internal fun canRetry(plan: RoutePlan): Boolean {
-        // The user can revoke permission or change networks while the first attempt is pending.
-        val key = plan.key
-        return !plan.systemFirst || selector.preferredRoute(key.endpoint.host, key.mode) == key.physical
-    }
+    internal fun current(plan: RoutePlan): Boolean =
+        select(plan.key.endpoint, plan.key.mode) == plan.key.identity
 
-    internal fun connected(plan: RoutePlan, via: SocketRoute?) {
-        synchronized(fallbackTimes) {
-            if (via != null) {
-                fallbackTimes.remove(plan.key)
-            } else if (!plan.systemFirst) {
-                // A cached success must not extend the cooldown indefinitely.
-                fallbackTimes[plan.key] = nowNanos()
+    internal fun record(plan: RoutePlan, path: Path, outcome: RouteOutcome) {
+        if (!current(plan)) return
+        synchronized(preferences) {
+            val previous = preferences[plan.key]
+            when (outcome) {
+                RouteOutcome.FAILED -> if (previous?.path == path) preferences.remove(plan.key)
+                RouteOutcome.VERIFIED -> {
+                    // Repeated system successes must not suppress a recovered physical path forever.
+                    if (previous?.path != path || nowNanos() - previous.verifiedAt >= PREFERENCE_TTL_NANOS) {
+                        preferences[plan.key] = Preference(path, nowNanos())
+                    }
+                }
             }
         }
     }
 
     private companion object {
-        const val MAX_RECENT_FALLBACKS = 128
-        val FALLBACK_TTL_NANOS = TimeUnit.SECONDS.toNanos(30)
+        const val MAX_RECENT_ROUTES = 128
+        val PREFERENCE_TTL_NANOS = TimeUnit.SECONDS.toNanos(30)
     }
-}
-
-internal data class RouteKey(val endpoint: DeviceEndpoint, val mode: ConnectionMode, val physical: SocketRoute)
-
-internal data class RoutePlan(val key: RouteKey, val systemFirst: Boolean) {
-    val firstRoute: SocketRoute? get() = if (systemFirst) null else key.physical
-    val fallbackRoute: SocketRoute? get() = if (systemFirst) key.physical else null
-
-    // Split the whole attempt before binding or resolving. Retrying never resets the outer deadline.
-    fun firstDeadline(start: Long, deadline: Long): Long = start + (deadline - start) / 2
 }

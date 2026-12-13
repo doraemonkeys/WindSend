@@ -21,6 +21,7 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -101,6 +102,7 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
                     totalProbes.incrementAndGet()
                     val nowActive = activeProbes.incrementAndGet()
@@ -166,6 +168,7 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
                     if (endpoint.host == "192.168.9.11") {
                         return scriptedMatchConnection(
@@ -315,6 +318,7 @@ class LanDiscoveryAndExecutorTest {
                 endpoint: DeviceEndpoint,
                 trustPolicy: TlsTrustPolicy,
                 connectTimeoutMs: Int,
+                attempt: RouteAttempt,
             ): TransportConnection {
                 if (endpoint.host != "10.0.0.42") {
                     throw ProtocolException.NetworkUnreachable("refused")
@@ -398,6 +402,7 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
                     if (endpoint.host != "10.0.0.42") {
                         throw ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}")
@@ -551,14 +556,15 @@ class LanDiscoveryAndExecutorTest {
                     port: Int,
                     tcpConnectTimeoutMs: Int,
                     scanDeadlineMs: Long,
-                    onReachable: (TcpReachableHost) -> Unit,
+                    listener: TcpScanListener,
                 ): TcpScanSummary {
-                    onReachable(TcpReachableHost("192.168.8.40", LanTcpProber.WAVE_PRIORITY))
-                    onReachable(TcpReachableHost("192.168.8.41", LanTcpProber.WAVE_PRIORITY))
+                    listener.onReachable(TcpReachableHost("192.168.8.40", LanTcpProber.WAVE_PRIORITY))
+                    listener.onReachable(TcpReachableHost("192.168.8.41", LanTcpProber.WAVE_PRIORITY))
                     try {
                         // Simulate remaining silent-drop IPs waiting on Selector until cancelled.
                         delay(5_000L)
                     } catch (err: kotlinx.coroutines.CancellationException) {
+                        listener.onInterrupted(TcpScanSummary(8, 2, false, routeRetries = 3))
                         proberCancelled.set(true)
                         throw err
                     }
@@ -571,6 +577,7 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
                     tlsCalls.incrementAndGet()
                     if (endpoint.host == "192.168.8.41") {
@@ -617,6 +624,8 @@ class LanDiscoveryAndExecutorTest {
             val foundEvent = diagnostics.recentEvents().last()
             assertEquals("discovery.discover.found", foundEvent.event)
             assertEquals("2", foundEvent.fields["tcpHits"])
+            assertEquals("3", foundEvent.fields["routeRetries"])
+            assertEquals("8", foundEvent.fields["probesStarted"])
         }
 
     @Test
@@ -629,9 +638,9 @@ class LanDiscoveryAndExecutorTest {
                     port: Int,
                     tcpConnectTimeoutMs: Int,
                     scanDeadlineMs: Long,
-                    onReachable: (TcpReachableHost) -> Unit,
+                    listener: TcpScanListener,
                 ): TcpScanSummary {
-                    onReachable(TcpReachableHost("192.168.77.254", LanTcpProber.WAVE_REMAINING))
+                    listener.onReachable(TcpReachableHost("192.168.77.254", LanTcpProber.WAVE_REMAINING))
                     return TcpScanSummary(probesStarted = plan.totalCount, tcpHits = 1, reachedDeadline = true)
                 }
             }
@@ -640,6 +649,7 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
+                    attempt: RouteAttempt,
                 ): TransportConnection {
                     delay(80L)
                     return scriptedMatchConnection(

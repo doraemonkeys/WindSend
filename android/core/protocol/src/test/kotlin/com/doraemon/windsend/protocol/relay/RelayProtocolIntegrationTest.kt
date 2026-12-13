@@ -21,6 +21,7 @@ import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
+import com.doraemon.windsend.protocol.transport.RouteIdentity
 import com.doraemon.windsend.protocol.transport.SocketRoute
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import com.doraemon.windsend.protocol.transport.TcpDialer
@@ -198,7 +199,7 @@ class RelayProtocolIntegrationTest {
                 }
                 val routes = SocketRouteSelector { _, mode ->
                     assertEquals(ConnectionMode.RELAY, mode)
-                    route
+                    RouteIdentity(route)
                 }
                 val client = WindSendClient(
                     connectionFactory = tlsConnector,

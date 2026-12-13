@@ -693,6 +693,7 @@ fun SettingsScreen(
 private fun VpnRouting.labelRes(): Int = when (this) {
     VpnRouting.SYSTEM -> R.string.settings_vpn_system
     VpnRouting.LAN_ONLY -> R.string.settings_vpn_lan
+    VpnRouting.RELAY_ONLY -> R.string.settings_vpn_relay
     VpnRouting.LAN_AND_RELAY -> R.string.settings_vpn_lan_and_relay
 }
 

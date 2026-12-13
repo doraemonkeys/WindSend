@@ -10,6 +10,7 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -189,10 +190,11 @@ class LanDiscoveryService(
             plan = plan,
             port = port,
             effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
-        ) { ip ->
+        ) { ip, attempt ->
             try {
                 client.match(
                     endpoint = DeviceEndpoint(host = ip, port = port),
+                    attempt = attempt,
                     localDeviceName = localDeviceName,
                     timeoutMs = probeTimeoutMs,
                     emitDiagnostics = false,
@@ -273,12 +275,13 @@ class LanDiscoveryService(
             plan = plan,
             port = profile.port,
             effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
-        ) { ip ->
+        ) { ip, attempt ->
             try {
                 client.ping(
                     profile = profile,
                     localDeviceName = localDeviceName,
                     endpointOverride = DeviceEndpoint(host = ip, port = profile.port),
+                    attempt = attempt,
                     timeoutMs = probeTimeoutMs,
                     emitDiagnostics = false,
                 )
@@ -309,10 +312,10 @@ class LanDiscoveryService(
         plan: LanProbePlan,
         port: Int,
         effectiveTcpTimeoutMs: Int,
-        verify: suspend (String) -> R?,
+        verify: suspend (String, RouteAttempt) -> R?,
     ): BoundedScanResult<R> {
         return if (tcpProber === LanTcpProber.Direct) {
-            runDirectBoundedScan(plan = plan, probe = verify)
+            runDirectBoundedScan(plan = plan) { verify(it, RouteAttempt()) }
         } else {
             runScreenedScan(
                 plan = plan,
@@ -327,7 +330,7 @@ class LanDiscoveryService(
         plan: LanProbePlan,
         port: Int,
         effectiveTcpTimeoutMs: Int,
-        verify: suspend (String) -> R?,
+        verify: suspend (String, RouteAttempt) -> R?,
     ): BoundedScanResult<R> = coroutineScope {
         val hitRef = AtomicReference<ProbeHit<R>?>(null)
         val summaryRef = AtomicReference<TcpScanSummary?>(null)
@@ -344,10 +347,17 @@ class LanDiscoveryService(
                             port = port,
                             tcpConnectTimeoutMs = effectiveTcpTimeoutMs,
                             scanDeadlineMs = scanDeadlineMs,
-                        ) { candidate ->
-                            tcpHits.incrementAndGet()
-                            reachableChannel.trySend(candidate)
-                        }
+                            listener = object : TcpScanListener {
+                                override fun onReachable(host: TcpReachableHost) {
+                                    tcpHits.incrementAndGet()
+                                    reachableChannel.trySend(host)
+                                }
+
+                                override fun onInterrupted(summary: TcpScanSummary) {
+                                    summaryRef.set(summary)
+                                }
+                            },
+                        )
                         summaryRef.set(summary)
                     } finally {
                         reachableChannel.close()
@@ -358,7 +368,7 @@ class LanDiscoveryService(
                     launch(scanDispatcher) {
                         for (candidate in reachableChannel) {
                             if (hitRef.get() != null) break
-                            val verified = verify(candidate.ip)
+                            val verified = verify(candidate.ip, RouteAttempt(candidate.hint))
                             if (verified != null &&
                                 hitRef.compareAndSet(null, ProbeHit(wave = candidate.wave, value = verified))
                             ) {

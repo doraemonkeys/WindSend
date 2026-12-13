@@ -52,7 +52,7 @@ internal class AndroidNetworkMonitor(
                 handle = network?.networkHandle,
                 // A VPN can route private peers even when its only transport is cellular.
                 hasLanTransport = caps == null || lan || vpn,
-                underlay = VpnUnderlay.classify(vpn, lan, cellular),
+                underlay = VpnTransportHint.classify(vpn, lan, cellular),
             ),
         )
         // Physical changes behind a stable VPN matter to the direct reachability cache even if
@@ -92,7 +92,9 @@ internal class AndroidNetworkMonitor(
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             subnets[network] = linkProperties.routes.filter {
-                it.destination.address is Inet4Address && !it.isDefaultRoute && it.gateway?.isAnyLocalAddress != false
+                it.destination.address is Inet4Address && it.destination.prefixLength > 0 &&
+                    it.gateway?.isAnyLocalAddress != false &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || it.type == RouteInfo.RTN_UNICAST)
             }.mapTo(mutableSetOf(), ::AndroidSubnet)
             publish(network)
         }
