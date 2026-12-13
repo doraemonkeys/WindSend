@@ -4,34 +4,94 @@ import com.doraemon.windsend.protocol.device.LanAddressClassifier
 import com.doraemon.windsend.protocol.discovery.JvmLocalNetworkProvider
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transport.SocketRoute
-import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import java.net.InetAddress
 
-internal interface PhysicalRoute : SocketRoute {
-    val cellular: Boolean
-    val validatedInternet: Boolean
-    fun isOnLink(address: InetAddress): Boolean
+enum class VpnRouting {
+    SYSTEM,
+    LAN_ONLY,
+    LAN_AND_RELAY;
+
+    internal fun allows(mode: ConnectionMode): Boolean = when (this) {
+        SYSTEM -> false
+        LAN_ONLY -> mode == ConnectionMode.DIRECT
+        LAN_AND_RELAY -> true
+    }
+
+    companion object {
+        fun fromPersisted(value: String?): VpnRouting = entries.firstOrNull { it.name == value } ?: SYSTEM
+    }
 }
 
-internal data class VpnRoutes(
-    val vpnActive: Boolean,
-    val preferBypass: Boolean,
-    val vpnOnCellular: Boolean,
-    val networks: List<PhysicalRoute>,
-) : SocketRouteSelector {
-    override fun preferredRoute(host: String, mode: ConnectionMode): SocketRoute? {
-        if (!vpnActive || !preferBypass) return null
+internal enum class LinkType { LAN, CELLULAR }
 
-        // A private address can belong to a remote VPN peer. A physical default route is
-        // insufficient evidence that the peer lives on this LAN.
+internal enum class VpnUnderlay(val relayLink: LinkType?) {
+    NO_VPN(null),
+    LAN(LinkType.LAN),
+    CELLULAR(LinkType.CELLULAR),
+    MIXED(null),
+    UNKNOWN(null);
+
+    companion object {
+        fun classify(vpn: Boolean, lan: Boolean, cellular: Boolean) = when {
+            !vpn -> NO_VPN
+            lan && cellular -> MIXED
+            lan -> LAN
+            cellular -> CELLULAR
+            else -> UNKNOWN
+        }
+    }
+}
+
+internal data class DefaultNetwork(
+    val handle: Long? = null,
+    val hasLanTransport: Boolean = true,
+    val underlay: VpnUnderlay = VpnUnderlay.NO_VPN,
+)
+
+internal fun interface LocalSubnet {
+    fun matches(address: InetAddress): Boolean
+}
+
+internal data class PhysicalLink(
+    val route: SocketRoute,
+    val type: LinkType,
+    val validatedInternet: Boolean,
+    val subnets: Set<LocalSubnet> = emptySet(),
+)
+
+/** Network callbacks are unordered across links. An ambiguous match must never pick an arbitrary NIC. */
+internal data class VpnRoutes(
+    val active: DefaultNetwork = DefaultNetwork(),
+    val policy: VpnRouting = VpnRouting.SYSTEM,
+    val links: Map<Long, PhysicalLink> = emptyMap(),
+) {
+    val vpnActive: Boolean get() = active.underlay != VpnUnderlay.NO_VPN
+
+    // Include the LAN identity behind a stable VPN even under system routing. Ignore validation
+    // churn and standby cellular changes: neither alters direct LAN reachability.
+    val lanPaths = if (vpnActive) {
+        links.filterValues { it.type == LinkType.LAN && it.subnets.isNotEmpty() }.mapValues { it.value.subnets }
+    } else {
+        emptyMap()
+    }
+
+    val relayRoute = if (policy == VpnRouting.LAN_AND_RELAY) {
+        active.underlay.relayLink?.let { type ->
+            links.values.singleOrNull { it.type == type && it.validatedInternet }?.route
+        }
+    } else {
+        null
+    }
+
+    fun preferredRoute(host: String, mode: ConnectionMode): SocketRoute? {
+        if (!vpnActive || !policy.allows(mode)) return null
         if (JvmLocalNetworkProvider.isPrivateIpv4(host)) {
+            // An RFC 1918 address alone may refer to a remote peer on the VPN.
             val address = InetAddress.getByName(host)
-            return networks.firstOrNull { !it.cellular && it.isOnLink(address) }
+            val lan = lanPaths.entries.singleOrNull { (_, subnets) -> subnets.any { it.matches(address) } }
+            return lan?.let { links[it.key]?.route }
         }
         if (mode != ConnectionMode.RELAY || LanAddressClassifier.isPrivateLanHost(host)) return null
-
-        // Android may keep cellular connected behind Wi-Fi. Do not accidentally move a large
-        // transfer onto that standby connection, or use a captive portal for relay DNS.
-        return networks.firstOrNull { it.validatedInternet && it.cellular == vpnOnCellular }
+        return relayRoute
     }
 }

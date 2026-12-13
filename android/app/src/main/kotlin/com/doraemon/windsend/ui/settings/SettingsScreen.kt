@@ -64,6 +64,7 @@ import com.doraemon.windsend.platform.FilePickerAppDiscovery
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
+import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
@@ -88,7 +89,7 @@ fun SettingsScreen(
     recordedEventCount: Long,
     onBack: () -> Unit,
     onLocalDeviceNameChanged: (String) -> Unit,
-    onPreferVpnBypassChanged: (Boolean) -> Unit,
+    onVpnRoutingChanged: (VpnRouting) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
     onFilePickerPreferenceChanged: (FilePickerPreference) -> Unit,
@@ -117,6 +118,7 @@ fun SettingsScreen(
     val syncDevice = (syncTarget as? PullSyncTarget.Specific)?.resolve(devices)
     val followsFirstDevice = syncTarget == PullSyncTarget.FirstDevice
     var showPullSyncDialog by remember { mutableStateOf(false) }
+    var showVpnDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showHistoryDaysDialog by remember { mutableStateOf(false) }
     var showHistoryCountDialog by remember { mutableStateOf(false) }
@@ -345,14 +347,13 @@ fun SettingsScreen(
                         },
                     )
                     HorizontalDivider()
-                    SwitchSettingRow(
-                        headlineContent = { Text(stringResource(R.string.settings_prefer_vpn_bypass)) },
-                        supportingContent = { Text(stringResource(R.string.settings_prefer_vpn_bypass_summary)) },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_security), contentDescription = null)
-                        },
-                        checked = settings.preferVpnBypass,
-                        onCheckedChange = onPreferVpnBypassChanged,
+                    ListItem(
+                        modifier = Modifier.clickable { showVpnDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_vpn_routing)) },
+                        supportingContent = { Text(stringResource(settings.vpnRouting.labelRes())) },
+                        leadingContent = { Icon(painterResource(R.drawable.ic_security), contentDescription = null) },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabled) {
                         HorizontalDivider()
@@ -526,6 +527,38 @@ fun SettingsScreen(
         )
     }
 
+    if (showVpnDialog) {
+        AlertDialog(
+            onDismissRequest = { showVpnDialog = false },
+            title = { Text(stringResource(R.string.settings_vpn_routing)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    VpnRouting.entries.forEach { policy ->
+                        SettingsRadioRow(
+                            label = stringResource(policy.labelRes()),
+                            selected = settings.vpnRouting == policy,
+                            onSelect = {
+                                onVpnRoutingChanged(policy)
+                                showVpnDialog = false
+                            },
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.settings_vpn_routing_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVpnDialog = false }) {
+                    Text(stringResource(R.string.common_close))
+                }
+            },
+        )
+    }
+
     if (showLanguageDialog) {
         AlertDialog(
             onDismissRequest = { showLanguageDialog = false },
@@ -655,6 +688,12 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+private fun VpnRouting.labelRes(): Int = when (this) {
+    VpnRouting.SYSTEM -> R.string.settings_vpn_system
+    VpnRouting.LAN_ONLY -> R.string.settings_vpn_lan
+    VpnRouting.LAN_AND_RELAY -> R.string.settings_vpn_lan_and_relay
 }
 
 @Composable

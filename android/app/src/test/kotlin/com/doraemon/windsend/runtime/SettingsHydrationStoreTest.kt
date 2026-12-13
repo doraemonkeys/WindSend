@@ -3,6 +3,7 @@ package com.doraemon.windsend.runtime
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.FilePickerPreference
+import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -15,19 +16,24 @@ import org.junit.Test
 class SettingsHydrationStoreTest {
     @Test
     fun vpnBypassIsOptInAndDelayedHydrationCannotUndoRevocation() {
-        val store = SettingsHydrationStore(AppUiSettings())
-        assertFalse(store.settings.value.preferVpnBypass)
+        val policies = mutableListOf<VpnRouting>()
+        val store = SettingsHydrationStore(AppUiSettings(), policies::add)
+        assertEquals(VpnRouting.SYSTEM, store.settings.value.vpnRouting)
+        assertEquals(VpnRouting.SYSTEM, VpnRouting.fromPersisted("unsupported"))
+        assertEquals(VpnRouting.SYSTEM, VpnRouting.fromPersisted(null))
+        VpnRouting.entries.forEach { assertEquals(it, VpnRouting.fromPersisted(it.name)) }
         fun hydrate() = store.applyHydrated(
             themePreference = null,
             colorSeed = null,
             useDynamicColor = null,
             diagnosticMinLevel = null,
             localDeviceName = null,
-            preferVpnBypass = true,
+            vpnRouting = VpnRouting.LAN_AND_RELAY,
         )
-        assertTrue(hydrate().preferVpnBypass)
-        store.mutate(SettingField.PREFER_VPN_BYPASS) { it.copy(preferVpnBypass = false) }
-        assertFalse(hydrate().preferVpnBypass)
+        assertEquals(VpnRouting.LAN_AND_RELAY, hydrate().vpnRouting)
+        store.mutate(SettingField.VPN_ROUTING) { it.copy(vpnRouting = VpnRouting.SYSTEM) }
+        assertEquals(VpnRouting.SYSTEM, hydrate().vpnRouting)
+        assertEquals(listOf(VpnRouting.LAN_AND_RELAY, VpnRouting.SYSTEM), policies)
     }
 
     @Test

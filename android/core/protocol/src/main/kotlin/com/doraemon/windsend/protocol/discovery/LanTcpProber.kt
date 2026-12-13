@@ -1,7 +1,10 @@
 package com.doraemon.windsend.protocol.discovery
 
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import com.doraemon.windsend.protocol.transport.SocketRouteSelector
+import com.doraemon.windsend.protocol.transport.RoutePlan
+import com.doraemon.windsend.protocol.transport.TcpRoutes
+import com.doraemon.windsend.protocol.transport.numericAddress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,7 +13,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
@@ -26,6 +28,7 @@ data class TcpScanSummary(
     val probesStarted: Int,
     val tcpHits: Int,
     val reachedDeadline: Boolean,
+    val routeRetries: Int = 0,
 )
 
 /**
@@ -93,7 +96,7 @@ class NioLanTcpProber(
     private val maxConcurrentSockets: Int = DEFAULT_MAX_CONCURRENT_SOCKETS,
     private val priorityHeadStartMs: Long = DEFAULT_PRIORITY_HEAD_START_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val routes: SocketRouteSelector = SocketRouteSelector.System,
+    private val routes: TcpRoutes = TcpRoutes(),
 ) : LanTcpProber {
     init {
         require(maxConcurrentSockets > 0) {
@@ -119,6 +122,7 @@ class NioLanTcpProber(
         }
 
         return withContext(ioDispatcher) {
+            routes.awaitReady(plan.priorityIps.firstOrNull() ?: plan.remainingIps.first(), ConnectionMode.DIRECT)
             runSelectorLoop(
                 plan = plan,
                 port = port,
@@ -150,193 +154,156 @@ class NioLanTcpProber(
         val priorityReleaseNanos = scanStartNanos + TimeUnit.MILLISECONDS.toNanos(priorityHeadStartMs)
         var remainingReleased = priorityQueue.isEmpty() || priorityHeadStartMs == 0L
 
+        val retries = ArrayDeque<PendingProbe>()
         var probesStarted = 0
+        var routeRetries = 0
         var tcpHits = 0
         var reachedDeadline = false
 
+        fun complete(probe: PendingProbe, connected: Boolean) {
+            if (connected) {
+                probe.plan?.let { routes.connected(it, probe.route) }
+                tcpHits++
+                onReachable(TcpReachableHost(probe.ip, probe.wave))
+            } else if (probe.plan != null && !probe.retry) {
+                // A failed bind, refused connection and silent timeout all release their descriptor
+                // before the alternative competes for a slot under the original host deadline.
+                retries.addLast(probe.copy(retry = true, deadlineNanos = probe.hostDeadlineNanos))
+            }
+        }
+
         try {
             while (ctx.isActive) {
-                var now = System.nanoTime()
-                if (!remainingReleased && (now >= priorityReleaseNanos || (priorityQueue.isEmpty() && inFlight.isEmpty()))) {
+                val now = System.nanoTime()
+                if (now >= scanDeadlineNanos) {
+                    reachedDeadline = inFlight.isNotEmpty() || retries.isNotEmpty() ||
+                        priorityQueue.isNotEmpty() || remainingQueue.isNotEmpty()
+                    break
+                }
+                if (!remainingReleased && (now >= priorityReleaseNanos ||
+                        (priorityQueue.isEmpty() && retries.isEmpty() && inFlight.isEmpty()))
+                ) {
                     remainingReleased = true
                 }
 
-                // Launch bounded non-blocking TCP connects up to maxConcurrentSockets.
                 while (ctx.isActive && inFlight.size < maxConcurrentSockets) {
-                    val nextIp: String
-                    val nextWave: String
-                    if (priorityQueue.isNotEmpty()) {
-                        nextIp = priorityQueue.removeFirst()
-                        nextWave = LanTcpProber.WAVE_PRIORITY
-                    } else if (remainingReleased && remainingQueue.isNotEmpty()) {
-                        nextIp = remainingQueue.removeFirst()
-                        nextWave = LanTcpProber.WAVE_REMAINING
+                    val start = System.nanoTime()
+                    if (start >= scanDeadlineNanos) break
+                    val probe = if (retries.isNotEmpty()) {
+                        val pending = retries.removeFirst()
+                        if (start >= pending.deadlineNanos) continue
+                        if (pending.retry && !routes.canRetry(requireNotNull(pending.plan))) continue
+                        pending
                     } else {
-                        break
-                    }
-
-                    now = System.nanoTime()
-                    if (now >= scanDeadlineNanos) {
-                        reachedDeadline = true
-                        break
-                    }
-
-                    val address = resolveNumericSocketAddress(nextIp, port) ?: continue
-                    val probeDeadlineNanos = minOf(now + tcpTimeoutNanos, scanDeadlineNanos)
-                    when (openAndStartProbe(selector, address, nextIp, nextWave, probeDeadlineNanos, inFlight)) {
-                        ProbeLaunchOutcome.CONNECTED_IMMEDIATELY -> {
-                            probesStarted++
-                            tcpHits++
-                            onReachable(TcpReachableHost(ip = nextIp, wave = nextWave))
-                        }
-
-                        ProbeLaunchOutcome.IN_FLIGHT -> {
-                            probesStarted++
-                        }
-
-                        ProbeLaunchOutcome.FAILED_IMMEDIATELY -> {
-                            probesStarted++
-                        }
-
-                        ProbeLaunchOutcome.RETRY_AFTER_DRAIN -> {
-                            // Re-queue if temporary FD pressure occurred while other sockets are open.
-                            if (nextWave == LanTcpProber.WAVE_PRIORITY) {
-                                priorityQueue.addFirst(nextIp)
-                            } else {
-                                remainingQueue.addFirst(nextIp)
-                            }
+                        val ip: String
+                        val wave: String
+                        if (priorityQueue.isNotEmpty()) {
+                            ip = priorityQueue.removeFirst()
+                            wave = LanTcpProber.WAVE_PRIORITY
+                        } else if (remainingReleased && remainingQueue.isNotEmpty()) {
+                            ip = remainingQueue.removeFirst()
+                            wave = LanTcpProber.WAVE_REMAINING
+                        } else {
                             break
                         }
+                        val address = resolveNumericSocketAddress(ip, port) ?: continue
+                        val selection = routes.plan(DeviceEndpoint(ip, port), ConnectionMode.DIRECT)
+                        val end = minOf(start + tcpTimeoutNanos, scanDeadlineNanos)
+                        PendingProbe(ip, wave, address, selection, end, selection?.firstDeadline(start, end) ?: end)
                     }
-                }
-
-                if (!ctx.isActive) break
-
-                now = System.nanoTime()
-                if (now >= scanDeadlineNanos) {
-                    if (inFlight.isNotEmpty() || priorityQueue.isNotEmpty() || remainingQueue.isNotEmpty()) {
-                        reachedDeadline = true
-                    }
-                    break
-                }
-
-                if (inFlight.isEmpty()) {
-                    if (priorityQueue.isEmpty() && remainingQueue.isEmpty()) {
+                    val outcome = openAndStartProbe(selector, probe, inFlight)
+                    if (outcome == ProbeLaunchOutcome.RETRY_AFTER_DRAIN) {
+                        retries.addFirst(probe)
                         break
                     }
-                    if (!remainingReleased && priorityQueue.isEmpty() && remainingQueue.isNotEmpty()) {
-                        remainingReleased = true
-                        continue
+                    if (probe.retry) routeRetries++ else probesStarted++
+                    if (outcome != ProbeLaunchOutcome.IN_FLIGHT) {
+                        complete(probe, outcome == ProbeLaunchOutcome.CONNECTED_IMMEDIATELY)
                     }
-                    break
+                }
+                if (!ctx.isActive) break
+                if (inFlight.isEmpty()) {
+                    if (priorityQueue.isEmpty() && remainingQueue.isEmpty() && retries.isEmpty()) break
+                    continue
                 }
 
                 val waitMs = computeNextSelectTimeoutMs(
-                    nowNanos = now,
+                    nowNanos = System.nanoTime(),
                     inFlight = inFlight,
                     scanDeadlineNanos = scanDeadlineNanos,
-                    priorityReleaseNanos = if (!remainingReleased && remainingQueue.isNotEmpty()) {
-                        priorityReleaseNanos
-                    } else {
-                        null
-                    },
+                    priorityReleaseNanos = if (!remainingReleased && remainingQueue.isNotEmpty()) priorityReleaseNanos else null,
                 )
                 selector.select(waitMs)
                 if (!ctx.isActive) break
 
-                val selectedIterator = selector.selectedKeys().iterator()
-                while (selectedIterator.hasNext()) {
-                    val key = selectedIterator.next()
-                    selectedIterator.remove()
+                val selected = selector.selectedKeys().iterator()
+                while (selected.hasNext()) {
+                    val key = selected.next()
+                    selected.remove()
                     val probe = inFlight[key] ?: continue
                     val channel = key.channel() as SocketChannel
-                    val connectResult = runCatching { key.isValid && channel.finishConnect() }
-                    if (connectResult.isSuccess && connectResult.getOrNull() == false) {
-                        // Spurious wakeup while TCP handshake is still pending; keep watching.
-                        continue
+                    val connected = try {
+                        if (key.isValid && !channel.finishConnect()) continue
+                        channel.isConnected
+                    } catch (_: IOException) {
+                        false
+                    } catch (_: SecurityException) {
+                        false
                     }
                     inFlight.remove(key)
                     closeKeyAndChannel(key, channel)
-                    if (connectResult.getOrNull() == true) {
-                        tcpHits++
-                        onReachable(TcpReachableHost(ip = probe.ip, wave = probe.wave))
-                    }
+                    complete(probe, connected)
                 }
 
-                now = System.nanoTime()
-                val inFlightIterator = inFlight.entries.iterator()
-                while (inFlightIterator.hasNext()) {
-                    val (key, probe) = inFlightIterator.next()
-                    if (now >= probe.deadlineNanos) {
-                        inFlightIterator.remove()
+                val afterSelect = System.nanoTime()
+                val pending = inFlight.entries.iterator()
+                while (pending.hasNext()) {
+                    val (key, probe) = pending.next()
+                    if (afterSelect >= probe.deadlineNanos) {
+                        pending.remove()
                         closeKeyAndChannel(key, key.channel() as SocketChannel)
+                        complete(probe, connected = false)
                     }
                 }
             }
         } finally {
             cancelHandle?.dispose()
-            for (key in inFlight.keys) {
-                closeKeyAndChannel(key, key.channel() as SocketChannel)
-            }
-            inFlight.clear()
+            for (key in inFlight.keys) closeKeyAndChannel(key, key.channel() as SocketChannel)
             runCatching { selector.close() }
         }
 
         ctx.ensureActive()
-        return TcpScanSummary(
-            probesStarted = probesStarted,
-            tcpHits = tcpHits,
-            reachedDeadline = reachedDeadline,
-        )
+        return TcpScanSummary(probesStarted, tcpHits, reachedDeadline, routeRetries)
     }
 
     private fun openAndStartProbe(
         selector: Selector,
-        address: InetSocketAddress,
-        ip: String,
-        wave: String,
-        deadlineNanos: Long,
+        probe: PendingProbe,
         inFlight: MutableMap<SelectionKey, PendingProbe>,
     ): ProbeLaunchOutcome {
-        var channel: SocketChannel? = null
+        val channel = try {
+            SocketChannel.open()
+        } catch (_: IOException) {
+            return if (inFlight.isNotEmpty()) ProbeLaunchOutcome.RETRY_AFTER_DRAIN else ProbeLaunchOutcome.FAILED_IMMEDIATELY
+        }
+        var registered = false
         return try {
-            val created = openProbeChannel(ip)
-            channel = created
-            created.configureBlocking(false)
-            val connected = created.connect(address)
-            if (connected) {
-                runCatching { created.close() }
+            probe.route?.bind(channel.socket())
+            channel.configureBlocking(false)
+            if (channel.connect(probe.address)) {
                 ProbeLaunchOutcome.CONNECTED_IMMEDIATELY
             } else {
-                val key = created.register(selector, SelectionKey.OP_CONNECT)
-                inFlight[key] = PendingProbe(ip = ip, wave = wave, deadlineNanos = deadlineNanos)
+                val key = channel.register(selector, SelectionKey.OP_CONNECT)
+                inFlight[key] = probe
+                registered = true
                 ProbeLaunchOutcome.IN_FLIGHT
             }
         } catch (_: IOException) {
-            runCatching { channel?.close() }
-            if (channel == null && inFlight.isNotEmpty()) {
-                ProbeLaunchOutcome.RETRY_AFTER_DRAIN
-            } else {
-                ProbeLaunchOutcome.FAILED_IMMEDIATELY
-            }
-        } catch (_: Throwable) {
-            runCatching { channel?.close() }
             ProbeLaunchOutcome.FAILED_IMMEDIATELY
-        }
-    }
-
-    private fun openProbeChannel(ip: String): SocketChannel {
-        val channel = SocketChannel.open()
-        try {
-            val route = routes.preferredRoute(ip, ConnectionMode.DIRECT)
-            if (route != null) route.bind(channel.socket())
-            return channel
-        } catch (err: Throwable) {
-            runCatching { channel.close() }
-            if (err !is IOException && err !is SecurityException) throw err
-            // A VPN may forbid binding. Keep the scan usable on the default route without
-            // reusing the failed socket or logging one warning for each address in the subnet.
-            return SocketChannel.open()
+        } catch (_: SecurityException) {
+            ProbeLaunchOutcome.FAILED_IMMEDIATELY
+        } finally {
+            if (!registered) runCatching { channel.close() }
         }
     }
 
@@ -374,36 +341,21 @@ class NioLanTcpProber(
     private data class PendingProbe(
         val ip: String,
         val wave: String,
+        val address: InetSocketAddress,
+        val plan: RoutePlan?,
+        val hostDeadlineNanos: Long,
         val deadlineNanos: Long,
-    )
+        val retry: Boolean = false,
+    ) {
+        val route get() = if (retry) plan?.fallbackRoute else plan?.firstRoute
+    }
 
     companion object {
         const val DEFAULT_MAX_CONCURRENT_SOCKETS: Int = 96
         const val DEFAULT_PRIORITY_HEAD_START_MS: Long = 150L
         private const val NANOS_PER_MS: Long = 1_000_000L
 
-        internal fun resolveNumericSocketAddress(ip: String, port: Int): InetSocketAddress? {
-            val parts = ip.trim().split('.')
-            if (parts.size == 4) {
-                val rawBytes = ByteArray(4)
-                var validIpv4 = true
-                for (i in 0..3) {
-                    val octet = parts[i].toIntOrNull()
-                    if (octet == null || octet !in 0..255) {
-                        validIpv4 = false
-                        break
-                    }
-                    rawBytes[i] = octet.toByte()
-                }
-                if (validIpv4) {
-                    return runCatching {
-                        InetSocketAddress(InetAddress.getByAddress(rawBytes), port)
-                    }.getOrNull()
-                }
-            }
-            return runCatching {
-                InetSocketAddress(InetAddress.getByName(ip), port)
-            }.getOrNull()
-        }
+        internal fun resolveNumericSocketAddress(ip: String, port: Int): InetSocketAddress? =
+            runCatching { numericAddress(ip)?.let { InetSocketAddress(it, port) } }.getOrNull()
     }
 }

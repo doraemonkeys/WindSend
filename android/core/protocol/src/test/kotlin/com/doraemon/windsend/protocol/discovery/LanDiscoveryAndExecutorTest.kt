@@ -678,6 +678,8 @@ class LanDiscoveryAndExecutorTest {
         val valid = NioLanTcpProber.resolveNumericSocketAddress("192.168.1.42", 16779)
         assertEquals("192.168.1.42", valid?.address?.hostAddress)
         assertEquals(16779, valid?.port)
+        assertEquals(null, NioLanTcpProber.resolveNumericSocketAddress("127.0.0.300", 16779))
+        assertEquals(null, NioLanTcpProber.resolveNumericSocketAddress("localhost", 16779))
     }
 
     @Test

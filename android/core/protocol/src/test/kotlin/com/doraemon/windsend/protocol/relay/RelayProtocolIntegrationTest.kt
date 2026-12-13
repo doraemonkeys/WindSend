@@ -24,6 +24,7 @@ import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
 import com.doraemon.windsend.protocol.transport.SocketRoute
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import com.doraemon.windsend.protocol.transport.TcpDialer
+import com.doraemon.windsend.protocol.transport.TcpRoutes
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -190,7 +191,7 @@ class RelayProtocolIntegrationTest {
                         assertTrue(!socket.isConnected)
                         bound.incrementAndGet()
                     }
-                    override fun resolve(host: String): InetAddress {
+                    override suspend fun resolve(host: String): InetAddress {
                         assertEquals(relayEndpoint.host, host)
                         return InetAddress.getByName("127.0.0.1")
                     }
@@ -202,7 +203,7 @@ class RelayProtocolIntegrationTest {
                 val client = WindSendClient(
                     connectionFactory = tlsConnector,
                     diagnostics = diagnostics,
-                    relayConnector = RelayConnector(tlsConnector, diagnostics, tcpDialer = TcpDialer(routes)),
+                    relayConnector = RelayConnector(tlsConnector, diagnostics, tcpDialer = TcpDialer(TcpRoutes(routes))),
                 )
                 client.pingRelay(relayEndpoint = relayEndpoint, relaySecretKey = null)
 

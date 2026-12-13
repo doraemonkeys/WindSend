@@ -214,6 +214,7 @@ class LanDiscoveryService(
                     "matchedWave" to scanResult.hit.wave,
                     "probesStarted" to scanResult.probesStarted.toString(),
                     "tcpHits" to scanResult.tcpHits.toString(),
+                    "routeRetries" to scanResult.routeRetries.toString(),
                     "remoteDevice" to scanResult.hit.value.deviceName,
                 ),
             )
@@ -227,6 +228,7 @@ class LanDiscoveryService(
             fields = mapOf(
                 "probesStarted" to scanResult.probesStarted.toString(),
                 "tcpHits" to scanResult.tcpHits.toString(),
+                "routeRetries" to scanResult.routeRetries.toString(),
                 "reachedDeadline" to scanResult.reachedDeadline.toString(),
                 "rejectedPeers" to rejectedCount.get().toString(),
             ),
@@ -296,6 +298,7 @@ class LanDiscoveryService(
                 "matchedWave" to (scanResult.hit?.wave ?: "none"),
                 "probesStarted" to scanResult.probesStarted.toString(),
                 "tcpHits" to scanResult.tcpHits.toString(),
+                "routeRetries" to scanResult.routeRetries.toString(),
                 "reachedDeadline" to scanResult.reachedDeadline.toString(),
             ),
         )
@@ -376,6 +379,7 @@ class LanDiscoveryService(
             probesStarted = summary?.probesStarted ?: tcpHits.get(),
             tcpHits = summary?.tcpHits ?: tcpHits.get(),
             reachedDeadline = summary?.reachedDeadline ?: false,
+            routeRetries = summary?.routeRetries ?: 0,
         )
     }
 
@@ -449,6 +453,7 @@ class LanDiscoveryService(
         val probesStarted: Int,
         val tcpHits: Int,
         val reachedDeadline: Boolean,
+        val routeRetries: Int = 0,
     )
 
     companion object {

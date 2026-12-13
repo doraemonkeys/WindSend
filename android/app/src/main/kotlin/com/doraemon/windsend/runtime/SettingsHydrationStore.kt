@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.FilePickerPreference
+import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +15,7 @@ data class AppUiSettings(
     val themePreference: ThemePreference = ThemePreference.FOLLOW_SYSTEM,
     val colorSeed: AppColorSeed = AppColorSeed.BASELINE,
     val useDynamicColor: Boolean = false,
-    val preferVpnBypass: Boolean = false,
+    val vpnRouting: VpnRouting = VpnRouting.SYSTEM,
     val diagnosticMinLevel: DiagnosticLevel = DiagnosticLevel.DEBUG,
     val localDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
@@ -39,7 +40,7 @@ enum class SettingField {
     THEME_PREFERENCE,
     COLOR_SEED,
     USE_DYNAMIC_COLOR,
-    PREFER_VPN_BYPASS,
+    VPN_ROUTING,
     DIAGNOSTIC_MIN_LEVEL,
     LOCAL_DEVICE_NAME,
     FILE_SAVE_TREE_URI,
@@ -56,17 +57,27 @@ enum class SettingField {
  * Race-free settings state holder ensuring cold-start async disk hydration never clobbers a
  * setting mutated in memory before the background SharedPreferences read finishes.
  */
-class SettingsHydrationStore(initial: AppUiSettings) {
+class SettingsHydrationStore(
+    initial: AppUiSettings,
+    private val onVpnRoutingChanged: (VpnRouting) -> Unit = {},
+) {
     private val lock = Any()
     private val dirtyFields = HashSet<SettingField>()
     private val _settings = MutableStateFlow(initial)
     val settings: StateFlow<AppUiSettings> = _settings.asStateFlow()
 
+    // Serialize policy updates with hydration and user edits. A queued collector could otherwise
+    // briefly route new sockets with a permission the user just revoked.
+    private fun publish(next: AppUiSettings) {
+        if (next.vpnRouting != _settings.value.vpnRouting) onVpnRoutingChanged(next.vpnRouting)
+        _settings.value = next
+    }
+
     fun mutate(vararg fields: SettingField, transform: (AppUiSettings) -> AppUiSettings): AppUiSettings {
         synchronized(lock) {
             dirtyFields.addAll(fields)
             val next = transform(_settings.value)
-            _settings.value = next
+            publish(next)
             return next
         }
     }
@@ -84,7 +95,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
         useDynamicColor: Boolean?,
         diagnosticMinLevel: DiagnosticLevel?,
         localDeviceName: String?,
-        preferVpnBypass: Boolean? = null,
+        vpnRouting: VpnRouting? = null,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
         filePickerPreference: FilePickerPreference? = null,
@@ -112,10 +123,10 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                 } else {
                     useDynamicColor ?: current.useDynamicColor
                 },
-                preferVpnBypass = if (SettingField.PREFER_VPN_BYPASS in dirtyFields) {
-                    current.preferVpnBypass
+                vpnRouting = if (SettingField.VPN_ROUTING in dirtyFields) {
+                    current.vpnRouting
                 } else {
-                    preferVpnBypass ?: current.preferVpnBypass
+                    vpnRouting ?: current.vpnRouting
                 },
                 diagnosticMinLevel = if (SettingField.DIAGNOSTIC_MIN_LEVEL in dirtyFields) {
                     current.diagnosticMinLevel
@@ -168,7 +179,7 @@ class SettingsHydrationStore(initial: AppUiSettings) {
                     historyMaxCount?.coerceAtLeast(0) ?: current.historyMaxCount
                 },
             )
-            _settings.value = merged
+            publish(merged)
             return merged
         }
     }

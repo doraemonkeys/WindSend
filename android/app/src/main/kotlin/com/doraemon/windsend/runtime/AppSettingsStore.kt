@@ -13,6 +13,7 @@ import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.platform.FilePickerPreference
+import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +32,7 @@ class AppSettingsStore(
     private val backgroundScope: CoroutineScope,
     private val diagnostics: DiagnosticRecorder,
     private val onHistoryRetentionTightened: () -> Unit = {},
+    onVpnRoutingChanged: (VpnRouting) -> Unit = {},
 ) {
     private val defaultLocalDeviceName: String = Build.MODEL
         ?.trim()
@@ -38,6 +40,7 @@ class AppSettingsStore(
         ?: AppUiSettings.DEFAULT_LOCAL_DEVICE_NAME
 
     private val store = SettingsHydrationStore(
+        onVpnRoutingChanged = onVpnRoutingChanged,
         initial = AppUiSettings(
             diagnosticMinLevel = diagnostics.minLevel,
             localDeviceName = defaultLocalDeviceName,
@@ -94,7 +97,7 @@ class AppSettingsStore(
                 themePreference = theme,
                 colorSeed = seed,
                 useDynamicColor = dynamic,
-                preferVpnBypass = prefs.getString(KEY_PREFER_VPN_BYPASS, null)?.toBooleanStrictOrNull(),
+                vpnRouting = VpnRouting.fromPersisted(prefs.getString(KEY_VPN_ROUTING, null)),
                 diagnosticMinLevel = level,
                 localDeviceName = localName,
                 fileSaveTreeUri = fileSaveTree,
@@ -171,13 +174,13 @@ class AppSettingsStore(
         persistSettingAsync(KEY_DYNAMIC_COLOR, enabled.toString())
     }
 
-    fun updatePreferVpnBypass(enabled: Boolean) {
-        store.mutate(SettingField.PREFER_VPN_BYPASS) { it.copy(preferVpnBypass = enabled) }
+    fun updateVpnRouting(policy: VpnRouting) {
+        store.mutate(SettingField.VPN_ROUTING) { it.copy(vpnRouting = policy) }
         backgroundScope.launch {
             // An out-of-order write must never re-enable bypass after the user turns it off.
             preferenceWrites.withLock {
                 applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                    putString(KEY_PREFER_VPN_BYPASS, settings.value.preferVpnBypass.toString())
+                    putString(KEY_VPN_ROUTING, settings.value.vpnRouting.name)
                 }
             }
         }
@@ -361,7 +364,7 @@ class AppSettingsStore(
         private const val KEY_THEME_PREF = "theme_pref"
         private const val KEY_COLOR_SEED = "color_seed"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
-        private const val KEY_PREFER_VPN_BYPASS = "prefer_vpn_bypass"
+        private const val KEY_VPN_ROUTING = "vpn_routing"
         private const val KEY_LOG_LEVEL = "diagnostic_min_level"
         private const val KEY_LOCAL_DEVICE_NAME = "local_device_name"
         private const val KEY_FILE_SAVE_TREE_URI = "file_save_tree_uri"

@@ -29,6 +29,7 @@ import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
+import com.doraemon.windsend.platform.NetworkRouting
 import com.doraemon.windsend.platform.ProcessForegroundTracker
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.client.WindSendClient
@@ -41,6 +42,7 @@ import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transport.TcpDialer
+import com.doraemon.windsend.protocol.transport.TcpRoutes
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
@@ -139,11 +141,14 @@ class AppGraph(
     private val _pendingCrashNotice = MutableStateFlow<CrashMarker?>(null)
     val pendingCrashNotice: StateFlow<CrashMarker?> = _pendingCrashNotice.asStateFlow()
 
+    private val routing = NetworkRouting(diagnostics)
+    private val networkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics, routing, backgroundScope)
     val settingsStore: AppSettingsStore = AppSettingsStore(
         applicationContext = applicationContext,
         backgroundScope = backgroundScope,
         diagnostics = diagnostics,
         onHistoryRetentionTightened = ::scheduleHistoryRetentionCleanupAsync,
+        onVpnRoutingChanged = routing::updatePolicy,
     )
     val settings: StateFlow<AppUiSettings> = settingsStore.settings
 
@@ -155,8 +160,6 @@ class AppGraph(
         diagnostics = diagnostics,
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
-
-    val networkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics) { settings.value.preferVpnBypass }
 
     private val activeTransfersStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = activeTransfersStore.asStateFlow()
@@ -202,7 +205,8 @@ class AppGraph(
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
     }
     val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
-    private val tcpDialer by lazy { TcpDialer(networkMonitor, diagnostics) }
+    private val tcpRoutes by lazy { TcpRoutes(routing) }
+    private val tcpDialer by lazy { TcpDialer(tcpRoutes, diagnostics) }
     val tlsConnector: JvmTlsSocketConnector by lazy { JvmTlsSocketConnector(tcpDialer = tcpDialer) }
     val relayConnector: RelayConnector by lazy {
         RelayConnector(
@@ -217,7 +221,7 @@ class AppGraph(
             diagnostics = diagnostics,
             relayConnector = relayConnector,
             runtimeRegistry = runtimeRegistry,
-            networkEnvironment = networkMonitor,
+            networkEnvironment = routing,
             onRelayKdfCacheUpdated = { profile, cache ->
                 deviceRepository.updateById(profile.id) { it.withRelayKdfCache(cache) }
             },
@@ -229,7 +233,7 @@ class AppGraph(
     val discoveryService: LanDiscoveryService by lazy {
         LanDiscoveryService(
             client = client,
-            tcpProber = NioLanTcpProber(routes = networkMonitor),
+            tcpProber = NioLanTcpProber(routes = tcpRoutes),
             diagnostics = diagnostics,
         )
     }
@@ -238,7 +242,7 @@ class AppGraph(
             discoveryService = discoveryService,
             runtimeRegistry = runtimeRegistry,
             diagnostics = diagnostics,
-            networkEnvironment = networkMonitor,
+            networkEnvironment = routing,
         )
     }
     private val uploadResolverDelegate = lazy {
@@ -402,7 +406,7 @@ class AppGraph(
         LanPrewarmCoordinator(
             scope = backgroundScope,
             diagnostics = diagnostics,
-            networkEnvironment = networkMonitor,
+            networkEnvironment = routing,
             runtimeRegistry = runtimeRegistry,
             isAppForeground = { foregroundTracker.isAnyActivityForeground },
             isTransferActive = { activeTransfers.value.isNotEmpty() },
@@ -443,7 +447,7 @@ class AppGraph(
             settingsStore.hydrate()
         }
         val networkRegistration = backgroundScope.launch {
-            networkMonitor.registerAsync()
+            networkMonitor.register()
         }
         backgroundScope.launch {
             devicesHydration.join()
@@ -520,8 +524,8 @@ class AppGraph(
      */
     suspend fun awaitTransferEnvironmentReady(needsNetworkSnapshot: Boolean) {
         settingsStore.awaitHydrated()
-        if (needsNetworkSnapshot || settings.value.preferVpnBypass) {
-            networkMonitor.awaitInitialSnapshot()
+        if (needsNetworkSnapshot) {
+            routing.awaitInitialSnapshot()
         }
     }
 

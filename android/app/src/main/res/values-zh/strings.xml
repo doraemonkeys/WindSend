@@ -242,8 +242,11 @@
     <!-- Settings -->
     <string name="settings_title">设置</string>
     <string name="settings_section_general">常规</string>
-    <string name="settings_prefer_vpn_bypass">优先绕过 VPN</string>
-    <string name="settings_prefer_vpn_bypass_summary">局域网发现和新建的局域网、中继连接（含域名解析）可绕过 VPN，可能使用移动数据。若仍无法连接，可在 VPN 中排除 WindSend。</string>
+    <string name="settings_vpn_routing">VPN 路由</string>
+    <string name="settings_vpn_system">跟随系统</string>
+    <string name="settings_vpn_lan">仅局域网优先绕过 VPN</string>
+    <string name="settings_vpn_lan_and_relay">局域网和中继优先绕过 VPN</string>
+    <string name="settings_vpn_routing_hint">仅影响新连接。局域网包括设备发现和同网段的 IPv4 直连。允许中继绕过 VPN 后，中继连接及域名解析可能在 VPN 外使用移动数据。绕过失败时将尝试系统网络。</string>
     <string name="settings_local_device_name">本机设备名称</string>
     <string name="settings_local_device_name_hint">推送内容时在桌面端通知中显示</string>
     <string name="settings_file_save_dir">文件保存目录</string>
