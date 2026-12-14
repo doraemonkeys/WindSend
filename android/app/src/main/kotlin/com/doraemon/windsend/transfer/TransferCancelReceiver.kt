@@ -12,25 +12,37 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 /** A delayed tap must not start a service or change the latest service start ID. */
 class TransferCancelReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val sessionId = intent.data?.schemeSpecificPart ?: return
+        val data = intent.data ?: return
+        if (data.scheme != CANCEL_SCHEME || data.authority != TRANSFERS_AUTHORITY) return
+        val target = NotificationCancelTarget.fromPathSegments(data.pathSegments) ?: return
         val graph = (context.applicationContext as WindSendApplication).appGraph
-        val accepted = graph.transferRegistry.cancelSession(sessionId)
+        val matched = graph.transferRegistry.cancelTransfers(target.transferIds)
         graph.diagnostics.record(
-            level = if (accepted) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
+            level = if (matched > 0) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
-            event = if (accepted) "transfer_service.cancel_all_requested" else "transfer_service.stale_cancel_ignored",
-            sessionId = sessionId,
+            event = if (matched > 0) {
+                "transfer_notification.cancel_requested"
+            } else {
+                "transfer_notification.stale_cancel_ignored"
+            },
+            fields = mapOf(
+                "transferIds" to target.transferIds.joinToString { it.value },
+                "targetCount" to target.transferIds.size.toString(),
+                "matchedCount" to matched.toString(),
+            ),
         )
     }
 
     companion object {
         private const val CANCEL_SCHEME = "windsend-cancel"
+        private const val TRANSFERS_AUTHORITY = "transfers"
 
-        internal fun pendingIntent(context: Context, sessionId: String): PendingIntent {
-            val cancel = Intent(context, TransferCancelReceiver::class.java).apply {
-                // Extras alone do not participate in PendingIntent identity.
-                data = Uri.fromParts(CANCEL_SCHEME, sessionId, null)
-            }
+        internal fun pendingIntent(context: Context, target: NotificationCancelTarget): PendingIntent {
+            // Extras do not distinguish PendingIntents. One URI segment per ID keeps a
+            // delayed broadcast bound to its original targets even after a notification update.
+            val uri = Uri.Builder().scheme(CANCEL_SCHEME).authority(TRANSFERS_AUTHORITY)
+            target.pathSegments.forEach { uri.appendPath(it) }
+            val cancel = Intent(context, TransferCancelReceiver::class.java).setData(uri.build())
             return PendingIntent.getBroadcast(context, 0, cancel, PendingIntent.FLAG_IMMUTABLE)
         }
     }

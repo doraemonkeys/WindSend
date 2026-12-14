@@ -54,6 +54,7 @@ import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CompletableDeferred
@@ -514,7 +515,7 @@ class AppGraph(
         }
     }
 
-    fun acknowledgeForegroundTransferCompletion(transferId: String) {
+    fun acknowledgeForegroundTransferCompletion(transferId: TransferId) {
         transferCompletionRouter.acknowledge(transferId)
     }
 

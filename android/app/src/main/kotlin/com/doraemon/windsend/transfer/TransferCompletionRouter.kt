@@ -45,7 +45,7 @@ class TransferCompletionRouter(
         }
     }
 
-    fun acknowledge(transferId: String) {
+    fun acknowledge(transferId: TransferId) {
         _pendingForegroundEvents.update { current ->
             current.filterNot { it.transferId == transferId }
         }

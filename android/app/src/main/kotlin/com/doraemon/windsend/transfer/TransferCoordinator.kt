@@ -125,7 +125,9 @@ class TransferCoordinator(
 
     fun cancelDeviceTransfer(deviceId: String) = registry.cancelDevice(deviceId)
 
-    fun cancelTransfer(transferId: String) = registry.cancelTransfer(transferId)
+    fun cancelTransfer(transferId: TransferId) {
+        registry.cancelTransfers(setOf(transferId))
+    }
 
     private fun resolveProfile(deviceId: String): DeviceProfile? =
         (devices.value as? DeviceStoreState.Ready)?.findById(deviceId)
@@ -139,13 +141,13 @@ class TransferCoordinator(
         emitGlobalCompletionEvent: Boolean,
         operation: DiagnosticOperationContext?,
         readGrants: ReadGrantCandidates = ReadGrantCandidates.None,
-        runTransfer: suspend (transferId: String, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
+        runTransfer: suspend (transferId: TransferId, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
     ): TransferHandle {
         val initialDevices = devices.value
         val initialProfile = (initialDevices as? DeviceStoreState.Ready)?.findById(deviceId)
         // A UUID is a routing key, never a display name while the picker result awaits storage.
         val initialName = initialProfile?.name
-        val transferId = UUID.randomUUID().toString()
+        val transferId = TransferId(UUID.randomUUID().toString())
         val context = operation ?: DiagnosticOperationContext(diagnostics.nextOperationId())
         val diagnosticOpId = context.opId
         val outcomeDeferred = CompletableDeferred<TransferOutcome>()
@@ -214,7 +216,7 @@ class TransferCoordinator(
                 deviceId = deviceId,
                 fields = buildMap {
                     put("direction", direction.name)
-                    put("transferId", transferId)
+                    put("transferId", transferId.value)
                     if (outcome is TransferOutcome.Failed) put("failure", outcome.failureKind.name)
                 },
             )
@@ -281,7 +283,7 @@ class TransferCoordinator(
     }
 
     private suspend fun executeUpload(
-        transferId: String,
+        transferId: TransferId,
         diagnosticOpId: String,
         deviceId: String,
         deviceName: String,
@@ -402,7 +404,7 @@ class TransferCoordinator(
 
     private suspend fun executeDownload(
         requestedAtMillis: Long,
-        transferId: String,
+        transferId: TransferId,
         diagnosticOpId: String,
         deviceId: String,
         deviceName: String,
@@ -587,7 +589,7 @@ class TransferCoordinator(
         _completionEvents.tryEmit(event)
     }
 
-    private fun notifyLifecycleChanged(transferId: String, diagnosticOpId: String) {
+    private fun notifyLifecycleChanged(transferId: TransferId, diagnosticOpId: String) {
         // A service failure must not prevent an accepted job from starting or delivering its result.
         runCatching(onTransferLifecycleChanged).onFailure { error ->
             diagnostics.record(
@@ -595,7 +597,7 @@ class TransferCoordinator(
                 stage = DiagnosticStage.TRANSFER,
                 event = "transfer.lifecycle_notification_failed",
                 opId = diagnosticOpId,
-                fields = mapOf("transferId" to transferId, "errorType" to error.javaClass.simpleName),
+                fields = mapOf("transferId" to transferId.value, "errorType" to error.javaClass.simpleName),
             )
         }
     }

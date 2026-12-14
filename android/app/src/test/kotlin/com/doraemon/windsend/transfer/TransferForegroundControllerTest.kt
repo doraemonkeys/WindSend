@@ -25,7 +25,7 @@ class TransferForegroundControllerTest {
         override var isMainActivityResumed = true
         val registry = ActiveTransferRegistry()
         val starts = mutableListOf<List<String>>()
-        val sessionIds = mutableListOf<String>()
+        val sessionIds = mutableListOf<ForegroundSessionId>()
         var acceptRequest: (List<String>) -> Boolean = { true }
         var prompts = 0
         var duringStart: () -> Unit = {}
@@ -61,7 +61,7 @@ class TransferForegroundControllerTest {
     }
 
     private val small = ActiveTransferState(
-        transferId = "tx-1",
+        transferId = TransferId("tx-1"),
         deviceId = "dev-1",
         deviceName = "Desktop",
         direction = TransferDirection.UPLOAD,
@@ -100,7 +100,7 @@ class TransferForegroundControllerTest {
         assertFalse(f.controller.hasStartRequest)
 
         f.isMainActivityResumed = false
-        f.start(small.copy(transferId = "tx-2", startKind = TransferStartKind.FOLDER_UPLOAD, totalBytes = 0))
+        f.start(small.copy(transferId = TransferId("tx-2"), startKind = TransferStartKind.FOLDER_UPLOAD, totalBytes = 0))
         assertTrue(f.controller.hasStartRequest)
         assertEquals(2, f.starts.size)
         runCurrent()
@@ -134,7 +134,7 @@ class TransferForegroundControllerTest {
         f.finish(small)
 
         f.isAnyActivityForeground = true
-        f.start(small.copy(transferId = "tx-2"))
+        f.start(small.copy(transferId = TransferId("tx-2")))
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
         runCurrent()
         assertEquals(1, f.starts.size)
@@ -147,7 +147,7 @@ class TransferForegroundControllerTest {
         f.start(small)
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS - 1)
         f.registry.release(small.deviceId, small.transferId)
-        f.start(small.copy(transferId = "tx-2"))
+        f.start(small.copy(transferId = TransferId("tx-2")))
         f.controller.onTransferLifecycleChanged()
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS - 1)
         runCurrent()
@@ -226,7 +226,7 @@ class TransferForegroundControllerTest {
     @Test
     fun handoffUsesOnlyTheClaimedTransferAndRechecksItEvenIfSessionSurvives() = runTest {
         val f = Fixture(backgroundScope)
-        val other = small.copy(transferId = "other", deviceId = "dev-2")
+        val other = small.copy(transferId = TransferId("other"), deviceId = "dev-2")
         f.start(small, "content://provider/1")
         f.start(other, "content://provider/2")
         f.duringStart = { f.registry.release(other.deviceId, other.transferId) }
@@ -242,7 +242,7 @@ class TransferForegroundControllerTest {
         val firstUri = "content://provider/dev1/a"
         val secondUri = "content://provider/dev2/tree"
         val first = small.copy(totalBytes = IMMEDIATE_FGS_BYTES)
-        val second = small.copy(transferId = "tx-2", deviceId = "dev-2", startKind = TransferStartKind.FOLDER_UPLOAD)
+        val second = small.copy(transferId = TransferId("tx-2"), deviceId = "dev-2", startKind = TransferStartKind.FOLDER_UPLOAD)
         f.start(first, firstUri)
         f.controller.onTransferLifecycleChanged()
         assertEquals(listOf(listOf(firstUri)), f.starts)
@@ -255,9 +255,10 @@ class TransferForegroundControllerTest {
 
         // The next session must reacquire its grants even if the idle callback is late.
         f.registry.release(second.deviceId, second.transferId)
-        f.start(second.copy(transferId = "tx-3"), secondUri)
+        f.start(second.copy(transferId = TransferId("tx-3")), secondUri)
         assertEquals(3, f.starts.size)
         assertEquals(listOf(secondUri), f.starts.last())
-        assertEquals(listOf(first.transferId, first.transferId, "tx-3"), f.sessionIds)
+        assertEquals(f.sessionIds[0], f.sessionIds[1])
+        assertTrue(f.sessionIds[1] != f.sessionIds[2])
     }
 }

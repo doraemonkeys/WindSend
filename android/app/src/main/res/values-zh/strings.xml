@@ -104,7 +104,9 @@
     <string name="transfer_notification_title_generic">WindSend 正在传输</string>
     <string name="transfer_notification_uploading_to">正在上传到 %1$s</string>
     <string name="transfer_notification_downloading_from">正在从 %1$s 下载</string>
-    <string name="transfer_notification_cancel_all">取消全部</string>
+    <plurals name="transfer_notification_cancel_count">
+        <item quantity="other">取消这 %1$d 项</item>
+    </plurals>
     <plurals name="transfer_notification_title_multi">
         <item quantity="other">正在进行 %1$d 项传输</item>
     </plurals>

@@ -23,16 +23,16 @@ class ActiveTransferRegistry {
         createLazyJob: () -> Job,
     ): Job? = synchronized(lock) {
         if (initial.deviceId in jobs) return null
-        // Overlapping jobs share the first ID. Never carry a grace window or assume previously
-        // submitted grants cover a new session, even if the idle callback has yet to arrive.
-        val sessionId = jobs.values.firstOrNull()?.sessionId ?: initial.transferId
+        // The first UUID is already unique across idle gaps. Its session outlives that
+        // transfer if other devices are still busy, including during a conflated handoff.
+        val sessionId = jobs.values.firstOrNull()?.sessionId ?: ForegroundSessionId(initial.transferId.value)
         val job = createLazyJob()
         jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, readGrants)
         states.update { it + (initial.deviceId to initial) }
         job
     }
 
-    internal fun release(deviceId: String, transferId: String): Unit = synchronized(lock) {
+    internal fun release(deviceId: String, transferId: TransferId): Unit = synchronized(lock) {
         if (jobs[deviceId]?.transferId != transferId) return
         jobs.remove(deviceId)
         states.update { it - deviceId }
@@ -40,7 +40,7 @@ class ActiveTransferRegistry {
 
     internal fun updateState(
         deviceId: String,
-        transferId: String,
+        transferId: TransferId,
         transform: (ActiveTransferState) -> ActiveTransferState,
     ) {
         states.update { current ->
@@ -52,7 +52,7 @@ class ActiveTransferRegistry {
 
     // StateFlow can conflate an empty interval with a replacement on the same device.
     // Read identity and progress together without flattening the URI list on every tick.
-    internal fun transfersFor(sessionId: String): Collection<ActiveTransferState> = synchronized(lock) {
+    internal fun transfersFor(sessionId: ForegroundSessionId): Collection<ActiveTransferState> = synchronized(lock) {
         if (jobs.values.firstOrNull()?.sessionId == sessionId) states.value.values else emptyList()
     }
 
@@ -69,39 +69,42 @@ class ActiveTransferRegistry {
         synchronized(lock) { jobs[deviceId]?.job }?.cancelByUser()
     }
 
-    internal fun cancelTransfer(transferId: String) {
-        synchronized(lock) { jobs.values.firstOrNull { it.transferId == transferId }?.job }?.cancelByUser()
+    internal fun cancelTransfers(transferIds: Set<TransferId>): Int {
+        // Select once under the lock. Cancelling a lazy job can synchronously release its
+        // device and admit a replacement, which must never inherit the original request.
+        val targets = synchronized(lock) {
+            jobs.values.mapNotNull { if (it.transferId in transferIds) it.job else null }
+        }
+        targets.forEach { it.cancelByUser() }
+        return targets.size
     }
 
-    internal fun cancelSession(sessionId: String): Boolean {
-        // A late notification tap must never target jobs admitted after an idle gap.
+    internal fun cancelSessionOnTimeout(sessionId: ForegroundSessionId) {
         val targets = synchronized(lock) {
-            if (jobs.values.firstOrNull()?.sessionId != sessionId) return false
+            if (jobs.values.firstOrNull()?.sessionId != sessionId) return
             jobs.values.map { it.job }
         }
-        // Lazy cancellation can synchronously release a claim.
-        targets.forEach { it.cancelByUser() }
-        return true
+        targets.forEach { it.cancel(CancellationException("Transfer foreground service timed out")) }
     }
 
     private fun Job.cancelByUser() = cancel(CancellationException("Transfer cancelled by user"))
 
     private data class Entry(
-        val transferId: String,
-        val sessionId: String,
+        val transferId: TransferId,
+        val sessionId: ForegroundSessionId,
         val job: Job,
         val readGrants: ReadGrantCandidates,
     )
 }
 
 class ForegroundTransferSession(
-    val sessionId: String,
+    val sessionId: ForegroundSessionId,
     val transfers: Collection<ActiveTransferState>,
-    private val grantsByTransfer: Map<String, ReadGrantCandidates>,
+    private val grantsByTransfer: Map<TransferId, ReadGrantCandidates>,
 ) {
     fun pendingReadGrants(submitted: Set<String> = emptySet()): ReadGrantCandidates =
         ReadGrantCandidates.pending(grantsByTransfer.values, submitted)
 
     // An empty set can be handed off with a bare start. A missing transfer cannot.
-    fun readGrantsFor(transferId: String): ReadGrantCandidates? = grantsByTransfer[transferId]
+    fun readGrantsFor(transferId: TransferId): ReadGrantCandidates? = grantsByTransfer[transferId]
 }

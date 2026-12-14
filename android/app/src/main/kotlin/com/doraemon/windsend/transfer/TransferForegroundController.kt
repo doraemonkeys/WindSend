@@ -32,7 +32,7 @@ class TransferForegroundController(
     private val scope: CoroutineScope,
     private val foregroundState: ProcessForegroundState,
     private val diagnostics: DiagnosticRecorder,
-    private val startForegroundService: (sessionId: String, candidates: ReadGrantCandidates) -> Boolean,
+    private val startForegroundService: (sessionId: ForegroundSessionId, candidates: ReadGrantCandidates) -> Boolean,
     private val currentSession: () -> ForegroundTransferSession?,
     private val shortTransferGraceMs: Long = SHORT_TRANSFER_GRACE_MS,
     private val immediateFgsBytes: Long = IMMEDIATE_FGS_BYTES,
@@ -43,10 +43,10 @@ class TransferForegroundController(
     private val serviceLock = Any()
     private var service: ServiceState = ServiceState.Idle
 
-    private sealed class ServiceState(val sessionId: String?) {
+    private sealed class ServiceState(val sessionId: ForegroundSessionId?) {
         object Idle : ServiceState(null)
-        class Waiting(sessionId: String, val timer: Job) : ServiceState(sessionId)
-        class Requested(sessionId: String, val submittedUris: Set<String>) : ServiceState(sessionId)
+        class Waiting(sessionId: ForegroundSessionId, val timer: Job) : ServiceState(sessionId)
+        class Requested(sessionId: ForegroundSessionId, val submittedUris: Set<String>) : ServiceState(sessionId)
     }
 
     private val _notificationPromptEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -70,7 +70,7 @@ class TransferForegroundController(
 
     /** Finish the share Activity only if Android accepted this transfer's actual URI intent. */
     fun promoteForBackgroundHandoff(
-        transferId: String,
+        transferId: TransferId,
         reason: String = "share_background_handoff",
     ): Boolean = synchronized(serviceLock) {
         val session = reconcileSession() ?: return false
@@ -81,10 +81,10 @@ class TransferForegroundController(
             level = if (accepted) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
             event = if (accepted) "transfer_fgs.handoff_accepted" else "transfer_fgs.handoff_failed",
-            sessionId = session.sessionId,
+            sessionId = session.sessionId.value,
             fields = mapOf(
                 "reason" to reason,
-                "transferId" to transferId,
+                "transferId" to transferId.value,
                 "uriCount" to candidates.uris.size.toString(),
             ),
         )
@@ -110,7 +110,7 @@ class TransferForegroundController(
         return session
     }
 
-    private fun scheduleGrace(sessionId: String) {
+    private fun scheduleGrace(sessionId: ForegroundSessionId) {
         val timer = scope.launch(start = CoroutineStart.LAZY) {
             delay(shortTransferGraceMs)
             synchronized(serviceLock) {
@@ -149,7 +149,7 @@ class TransferForegroundController(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.TRANSFER,
                 event = "transfer_fgs.${operation}_skipped_background",
-                sessionId = session.sessionId,
+                sessionId = session.sessionId.value,
                 fields = mapOf("reason" to reason),
             )
             return
@@ -166,7 +166,7 @@ class TransferForegroundController(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
                 event = "transfer_fgs.${operation}_failed",
-                sessionId = session.sessionId,
+                sessionId = session.sessionId.value,
                 fields = mapOf("reason" to reason),
             )
             return
@@ -181,7 +181,7 @@ class TransferForegroundController(
                 refreshing -> "transfer_fgs.uri_grants_refreshed"
                 else -> "transfer_fgs.promoted"
             },
-            sessionId = session.sessionId,
+            sessionId = session.sessionId.value,
             fields = mapOf("reason" to reason, "submittedUriCount" to submitted.uris.size.toString()),
         )
         if (!refreshing && foregroundState.isMainActivityResumed) _notificationPromptEvents.tryEmit(Unit)

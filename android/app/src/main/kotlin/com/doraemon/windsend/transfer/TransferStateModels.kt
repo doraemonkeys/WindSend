@@ -6,6 +6,12 @@ import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.UploadResult
 import kotlinx.coroutines.Deferred
 
+@JvmInline
+value class TransferId(val value: String)
+
+@JvmInline
+value class ForegroundSessionId(val value: String)
+
 enum class TransferDirection {
     UPLOAD,
     DOWNLOAD,
@@ -17,7 +23,7 @@ enum class TransferPhase {
 }
 
 data class ActiveTransferState(
-    val transferId: String,
+    val transferId: TransferId,
     val deviceId: String,
     val deviceName: String?,
     val direction: TransferDirection,
@@ -97,12 +103,12 @@ sealed interface TransferOutcome {
 }
 
 data class TransferCompletionEvent(
-    val transferId: String,
+    val transferId: TransferId,
     val outcome: TransferOutcome,
 )
 
 class TransferHandle(
-    val transferId: String,
+    val transferId: TransferId,
     private val cancelAction: () -> Unit,
     private val outcomeDeferred: Deferred<TransferOutcome>,
 ) {

@@ -93,17 +93,14 @@ object TransferNotificationManager {
 
     fun buildOngoingNotification(
         context: Context,
-        sessionId: String,
         activeTransfers: Collection<ActiveTransferState>,
     ): Notification {
         ensureChannel(context)
 
         val openAppIntent = createOpenMainAppPendingIntent(context, REQUEST_OPEN_APP)
-        val cancelIntent = TransferCancelReceiver.pendingIntent(context, sessionId)
 
         val primary = activeTransfers.firstOrNull()
         val multipleTransfers = activeTransfers.size > 1
-        val cancelLabel = if (multipleTransfers) R.string.transfer_notification_cancel_all else R.string.common_cancel
         val title = when {
             multipleTransfers -> context.resources.getQuantityString(
                 R.plurals.transfer_notification_title_multi,
@@ -161,7 +158,16 @@ object TransferNotificationManager {
             // Short transfers never start FGS at all; once promoted, show live progress immediately.
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent)
-            .addAction(0, context.getString(cancelLabel), cancelIntent)
+
+        NotificationCancelTarget.snapshot(activeTransfers)?.let { target ->
+            val count = target.transferIds.size
+            val label = if (count == 1) {
+                context.getString(R.string.common_cancel)
+            } else {
+                context.resources.getQuantityString(R.plurals.transfer_notification_cancel_count, count, count)
+            }
+            builder.addAction(0, label, TransferCancelReceiver.pendingIntent(context, target))
+        }
 
         if (fraction != null) {
             builder.setProgress(PROGRESS_MAX, (fraction * PROGRESS_MAX).toInt().coerceIn(0, PROGRESS_MAX), false)

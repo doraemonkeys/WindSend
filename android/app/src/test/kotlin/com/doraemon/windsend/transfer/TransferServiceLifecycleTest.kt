@@ -14,14 +14,17 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransferServiceLifecycleTest {
     private val first = ActiveTransferState(
-        transferId = "first",
+        transferId = TransferId("first"),
         deviceId = "a",
         deviceName = "Desktop A",
         direction = TransferDirection.UPLOAD,
         phase = TransferPhase.TRANSFERRING,
     )
-    private val second = first.copy(transferId = "second", deviceId = "b", deviceName = "Desktop B")
-    private val replacement = first.copy(transferId = "replacement")
+    private val second = first.copy(transferId = TransferId("second"), deviceId = "b", deviceName = "Desktop B")
+    private val replacement = first.copy(transferId = TransferId("replacement"))
+
+    private val firstSession = ForegroundSessionId("first")
+    private val replacementSession = ForegroundSessionId("replacement")
 
     private class Fixture(scope: CoroutineScope) {
         val registry = ActiveTransferRegistry()
@@ -35,15 +38,15 @@ class TransferServiceLifecycleTest {
             registry = registry,
             elapsedMs = { now },
             promote = { session, active ->
-                events.add("start $session ${active.size}")
+                events.add("start ${session.value} ${active.size}")
                 promoted
             },
             publish = { session, active ->
                 published.add(active.toList())
                 duringPublish()
-                events.add("publish $session ${active.size}")
+                events.add("publish ${session.value} ${active.size}")
             },
-            stop = { session, startId -> events.add("stop $session $startId") },
+            stop = { session, startId -> events.add("stop ${session.value} $startId") },
         )
 
         fun claim(transfer: ActiveTransferState): Job =
@@ -62,7 +65,7 @@ class TransferServiceLifecycleTest {
     fun finishWhilePublishingRemovesNotificationAfterLastPostAndIgnoresFutureTransfers() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
         f.duringPublish = { f.finish(first) }
         f.now = 400
@@ -79,7 +82,7 @@ class TransferServiceLifecycleTest {
     fun ordinaryProgressStaysThrottledAndDoesNotDuplicateTheInitialPost() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
         f.now = 349
         f.registry.updateState(first.deviceId, first.transferId) {
@@ -99,7 +102,7 @@ class TransferServiceLifecycleTest {
     fun conflatedHandoffPublishesTheRemainingTransferWithoutWaitingForProgress() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
 
         // The main queue can miss the overlap entirely, leaving just one transfer in each snapshot.
@@ -125,10 +128,10 @@ class TransferServiceLifecycleTest {
     @Test
     fun replacementOnSameDeviceRefreshesEvenWhenPrimaryAndCountStayTheSame() = runTest {
         val f = Fixture(backgroundScope)
-        val next = second.copy(transferId = "next")
+        val next = second.copy(transferId = TransferId("next"))
         f.claim(first)
         f.claim(second)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
 
         f.finish(second)
@@ -142,7 +145,7 @@ class TransferServiceLifecycleTest {
         val f = Fixture(backgroundScope)
         val preparing = first.copy(phase = TransferPhase.PREPARING)
         f.claim(preparing.copy(deviceName = null))
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
 
         f.registry.updateState(first.deviceId, first.transferId) { preparing }
@@ -156,7 +159,7 @@ class TransferServiceLifecycleTest {
     fun conflatedIdleGapDoesNotPublishReplacementOrStopItsService() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
         f.now = 400
         f.progress(first)
@@ -164,7 +167,7 @@ class TransferServiceLifecycleTest {
         f.claim(replacement)
         runCurrent()
         assertEquals(listOf("start first 1", "stop first 1"), f.events)
-        f.service.start(replacement.transferId, 2)
+        f.service.start(replacementSession, 2)
         runCurrent()
         f.finish(replacement)
         runCurrent()
@@ -175,14 +178,14 @@ class TransferServiceLifecycleTest {
     fun queuedProgressCannotOutliveNewStartAndOnlyLatestGrantRefreshStops() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
         f.now = 400
         f.progress(first)
         f.finish(first)
         f.claim(replacement)
-        f.service.start(replacement.transferId, 2)
-        f.service.start(replacement.transferId, 3)
+        f.service.start(replacementSession, 2)
+        f.service.start(replacementSession, 3)
         runCurrent()
         f.finish(replacement)
         runCurrent()
@@ -193,36 +196,46 @@ class TransferServiceLifecycleTest {
     }
 
     @Test
-    fun cancelCapturesOnlyTheDisplayedSessionAndAllowsAllItsJobsToDrain() = runTest {
+    fun timeoutCancelsTheEntireSessionIncludingTransfersThatJoinedAfterPromotion() = runTest {
         val f = Fixture(backgroundScope)
         val a = f.claim(first)
-        val b = f.claim(second)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         runCurrent()
+        val b = f.claim(second)
         a.invokeOnCompletion { f.finish(first) }
         b.invokeOnCompletion { f.finish(second) }
-        assertTrue(f.registry.cancelSession(first.transferId))
+        assertEquals(firstSession, f.service.timeout(1))
         assertTrue(a.isCancelled && b.isCancelled)
-        val next = f.claim(replacement)
-        assertFalse(f.registry.cancelSession(first.transferId))
-        assertTrue(next.isActive)
         runCurrent()
-        assertEquals(listOf("start first 2", "stop first 1"), f.events)
+        assertEquals(listOf("start first 1", "stop first 1"), f.events)
     }
 
     @Test
-    fun remainingJobKeepsSessionAndCanBeCancelledAfterOriginalJobFinishes() = runTest {
+    fun timeoutDuringConflatedIdleGapCannotCancelTheNextSession() = runTest {
+        val f = Fixture(backgroundScope)
+        f.claim(first)
+        f.service.start(firstSession, 1)
+        runCurrent()
+        f.finish(first)
+        val next = f.claim(replacement)
+        assertEquals(firstSession, f.service.timeout(1))
+        assertTrue(next.isActive)
+    }
+
+    @Test
+    fun remainingJobGetsItsOwnCancelActionAndDrainsTheOriginalSession() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
         val b = f.claim(second)
-        f.service.start(first.transferId, 4)
+        f.service.start(firstSession, 4)
         runCurrent()
         f.finish(first)
         runCurrent()
         assertEquals(listOf("start first 2", "publish first 1"), f.events)
-        assertTrue(f.registry.cancelSession(first.transferId))
+        val remaining = checkNotNull(NotificationCancelTarget.snapshot(f.published.single()))
+        b.invokeOnCompletion { f.finish(second) }
+        assertEquals(1, f.registry.cancelTransfers(remaining.transferIds))
         assertTrue(b.isCancelled)
-        f.finish(second)
         runCurrent()
         assertEquals("stop first 4", f.events.last())
     }
@@ -231,13 +244,13 @@ class TransferServiceLifecycleTest {
     fun timeoutStopsImmediatelyWithoutPublishingDuringCancellationOrCancellingAnotherStart() = runTest {
         val f = Fixture(backgroundScope)
         val a = f.claim(first)
-        f.service.start(first.transferId, 2)
+        f.service.start(firstSession, 2)
         runCurrent()
         assertNull(f.service.timeout(1))
         assertTrue(a.isActive)
         f.now = 400
         f.progress(first)
-        assertEquals(first.transferId, f.service.timeout(2))
+        assertEquals(firstSession, f.service.timeout(2))
         assertTrue(a.isCancelled)
         f.finish(first)
         runCurrent()
@@ -248,9 +261,9 @@ class TransferServiceLifecycleTest {
     fun delayedStartAndRejectedPromotionCannotLeaveAnObserver() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(replacement)
-        f.service.start(first.transferId, 1)
+        f.service.start(firstSession, 1)
         f.promoted = false
-        f.service.start(replacement.transferId, 2)
+        f.service.start(replacementSession, 2)
         f.now = 400
         f.progress(replacement)
         runCurrent()

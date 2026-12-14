@@ -239,10 +239,32 @@ class TransferCoordinatorTest {
     }
 
     @Test
+    fun delayedBatchTapDuringReleaseSkipsReplacementAndKeepsServiceUntilLastTransferFinishes() = withDelayedFinish {
+        val first = start("A", TransferStartKind.FOLDER_UPLOAD)
+        val second = start("B")
+        val originalSession = checkNotNull(registry.foregroundSession())
+        val action = checkNotNull(NotificationCancelTarget.snapshot(originalSession.transfers))
+
+        delayFinish(first)
+        val replacement = start("A")
+        assertEquals(1, registry.cancelTransfers(action.transferIds))
+        assertTrue(second.awaitOutcome() is TransferOutcome.Cancelled)
+        resumeFinish(first)
+
+        assertEquals(replacement.transferId, coordinator.activeTransfers.value.getValue("A").transferId)
+        assertEquals(1, starts.get())
+        assertFalse(stoppedSession.isCompleted)
+        replacement.cancel()
+        assertTrue(replacement.awaitOutcome() is TransferOutcome.Cancelled)
+        assertEquals(originalSession.sessionId, stoppedSession.await())
+    }
+
+    @Test
     fun delayedEmptyNotificationCannotStopNextUploadOnSameDevice() = withDelayedFinish {
         val first = start("A")
         delayFinish(first)
         val next = start("A", TransferStartKind.FOLDER_UPLOAD)
+        val nextSession = checkNotNull(registry.foregroundSession())
         assertEquals(1, starts.get())
         resumeFinish(first)
 
@@ -251,7 +273,7 @@ class TransferCoordinatorTest {
         assertTrue(controller.hasStartRequest)
         next.cancel()
         assertTrue(next.awaitOutcome() is TransferOutcome.Cancelled)
-        assertEquals(next.transferId, stoppedSession.await())
+        assertEquals(nextSession.sessionId, stoppedSession.await())
     }
 
     private fun withDelayedFinish(test: suspend DelayedFinish.() -> Unit) = runBlocking {
@@ -267,11 +289,11 @@ class TransferCoordinatorTest {
 
     private inner class DelayedFinish(scope: CoroutineScope) {
         val starts = AtomicInteger()
-        val stoppedSession = CompletableDeferred<String>()
+        val stoppedSession = CompletableDeferred<ForegroundSessionId>()
         val release = CountDownLatch(1)
         private val pauseNext = AtomicBoolean()
         private val paused = CompletableDeferred<Unit>()
-        private val registry = ActiveTransferRegistry()
+        val registry = ActiveTransferRegistry()
         private val service = TransferServiceLifecycle(
             scope = scope,
             registry = registry,

@@ -16,6 +16,7 @@ import com.doraemon.windsend.protocol.transfer.UploadResult
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -251,7 +252,7 @@ class ShareSessionTest {
         assertTrue((share.state.value as ShareSheetState.Sending).phase is ShareSendPhase.Uploading)
         assertTrue(share.handoff { device, handle, payload ->
             assertEquals(b, device)
-            assertEquals("upload-id", handle.transferId)
+            assertEquals(TransferId("upload-id"), handle.transferId)
             assertEquals(files, payload)
             true
         })
@@ -501,7 +502,7 @@ class ShareSessionTest {
 
         override fun upload(deviceId: String, files: SharedPayload.Files, operation: DiagnosticOperationContext): TransferHandle {
             uploaded.add(deviceId)
-            return TransferHandle("upload-id", { cancelCount++ }, outcome)
+            return TransferHandle(TransferId("upload-id"), { cancelCount++ }, outcome)
         }
     }
 }

@@ -52,7 +52,7 @@ class TransferForegroundService : Service() {
             )
             return START_NOT_STICKY
         }
-        lifecycle.start(sessionId, startId)
+        lifecycle.start(ForegroundSessionId(sessionId), startId)
         // On Android 17 a non-sticky start can lose its StartItem before teardown, leaving
         // its URI grants behind. Keep only grant-bearing starts until stopSelfResult releases
         // their owners. Revoking by URI would also affect unrelated readers of the same file.
@@ -69,7 +69,7 @@ class TransferForegroundService : Service() {
             level = DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
             event = "transfer_service.fgs_timeout",
-            sessionId = sessionId,
+            sessionId = sessionId.value,
             fields = mapOf("fgsType" to fgsType.toString(), "startId" to startId.toString()),
         )
     }
@@ -79,7 +79,7 @@ class TransferForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun promote(sessionId: String, active: Collection<ActiveTransferState>): Boolean = runCatching {
+    private fun promote(sessionId: ForegroundSessionId, active: Collection<ActiveTransferState>): Boolean = runCatching {
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
@@ -88,7 +88,7 @@ class TransferForegroundService : Service() {
         ServiceCompat.startForeground(
             this,
             TransferNotificationManager.NOTIFICATION_ID,
-            TransferNotificationManager.buildOngoingNotification(this, sessionId, active),
+            TransferNotificationManager.buildOngoingNotification(this, active),
             serviceType,
         )
         true
@@ -97,25 +97,25 @@ class TransferForegroundService : Service() {
         false
     }
 
-    private fun publish(sessionId: String, active: Collection<ActiveTransferState>) {
+    private fun publish(sessionId: ForegroundSessionId, active: Collection<ActiveTransferState>) {
         runCatching {
-            val notification = TransferNotificationManager.buildOngoingNotification(this, sessionId, active)
+            val notification = TransferNotificationManager.buildOngoingNotification(this, active)
             getSystemService(NotificationManager::class.java)
                 .notify(TransferNotificationManager.NOTIFICATION_ID, notification)
         }.onFailure { recordFailure("transfer_service.progress_failed", sessionId, it) }
     }
 
-    private fun recordFailure(event: String, sessionId: String, error: Throwable) {
+    private fun recordFailure(event: String, sessionId: ForegroundSessionId, error: Throwable) {
         graph.diagnostics.record(
             level = DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
             event = event,
-            sessionId = sessionId,
+            sessionId = sessionId.value,
             fields = mapOf("error" to error.javaClass.simpleName),
         )
     }
 
-    private fun stop(sessionId: String, startId: Int) {
+    private fun stop(sessionId: ForegroundSessionId, startId: Int) {
         // Android removes the foreground notification on stop. Detaching it first would
         // remove a successor's notification even when a newer start is already in flight.
         val stopped = stopSelfResult(startId)
@@ -123,7 +123,7 @@ class TransferForegroundService : Service() {
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
             event = if (stopped) "transfer_fgs.stop_requested" else "transfer_fgs.stop_superseded",
-            sessionId = sessionId,
+            sessionId = sessionId.value,
             fields = mapOf("startId" to startId.toString()),
         )
     }
@@ -132,9 +132,9 @@ class TransferForegroundService : Service() {
         private const val EXTRA_SESSION_ID = "com.doraemon.windsend.extra.TRANSFER_SESSION_ID"
         private const val GRANT_CLIP_LABEL = "windsend-share"
 
-        fun requestStart(context: Context, sessionId: String, candidates: ReadGrantCandidates): Boolean {
+        fun requestStart(context: Context, sessionId: ForegroundSessionId, candidates: ReadGrantCandidates): Boolean {
             val intent = Intent(context, TransferForegroundService::class.java)
-                .putExtra(EXTRA_SESSION_ID, sessionId)
+                .putExtra(EXTRA_SESSION_ID, sessionId.value)
             val uris = candidates.uris.iterator()
             if (uris.hasNext()) {
                 intent.clipData = ClipData.newRawUri(GRANT_CLIP_LABEL, uris.next().toUri()).apply {

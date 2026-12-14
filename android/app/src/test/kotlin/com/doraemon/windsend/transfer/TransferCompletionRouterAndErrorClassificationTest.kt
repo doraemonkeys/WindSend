@@ -40,7 +40,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
         val fg2 = sampleFailureEvent("t-2")
         router.route(fg1)
         router.route(fg2)
-        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
         assertTrue("Resumed MainActivity must not fire duplicate notifications", postedBackground.isEmpty())
 
         // Background transfer posts notification ONLY and never leaks into foreground pending queue.
@@ -48,18 +48,18 @@ class TransferCompletionRouterAndErrorClassificationTest {
         val bg = sampleFailureEvent("t-bg")
         router.route(bg)
         assertEquals(1, postedBackground.size)
-        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
 
         // Acknowledge consumes only the matching event.
-        router.acknowledge("t-1")
-        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { it.transferId })
+        router.acknowledge(fg1.transferId)
+        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
 
         // Bounded queue drops oldest entries cleanly when exceeding capacity.
         isMainResumed = true
         router.route(sampleFailureEvent("t-3"))
         router.route(sampleFailureEvent("t-4"))
         router.route(sampleFailureEvent("t-5"))
-        assertEquals(listOf("t-3", "t-4", "t-5"), router.pendingForegroundEvents.value.map { it.transferId })
+        assertEquals(listOf("t-3", "t-4", "t-5"), router.pendingForegroundEvents.value.map { it.transferId.value })
     }
 
     @Test
@@ -75,7 +75,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
 
         val failedEvent = sampleFailureEvent("t-bg-fail")
         val cancelledEvent = TransferCompletionEvent(
-            transferId = "t-bg-cancel",
+            transferId = TransferId("t-bg-cancel"),
             outcome = TransferOutcome.Cancelled(
                 deviceId = "dev-1",
                 deviceName = "Desktop",
@@ -89,7 +89,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(2, postedBackground.size)
         assertEquals(
             listOf("t-bg-fail"),
-            router.pendingForegroundEvents.value.map { it.transferId },
+            router.pendingForegroundEvents.value.map { it.transferId.value },
         )
     }
 
@@ -205,7 +205,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
 
     private fun sampleFailureEvent(transferId: String): TransferCompletionEvent {
         return TransferCompletionEvent(
-            transferId = transferId,
+            transferId = TransferId(transferId),
             outcome = TransferOutcome.Failed(
                 deviceId = "dev-1",
                 deviceName = "Desktop",

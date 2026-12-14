@@ -14,15 +14,15 @@ internal class TransferServiceLifecycle(
     private val scope: CoroutineScope,
     private val registry: ActiveTransferRegistry,
     private val elapsedMs: () -> Long,
-    private val promote: (String, Collection<ActiveTransferState>) -> Boolean,
-    private val publish: (String, Collection<ActiveTransferState>) -> Unit,
-    private val stop: (String, Int) -> Unit,
+    private val promote: (ForegroundSessionId, Collection<ActiveTransferState>) -> Boolean,
+    private val publish: (ForegroundSessionId, Collection<ActiveTransferState>) -> Unit,
+    private val stop: (ForegroundSessionId, Int) -> Unit,
 ) {
-    private data class Observation(val sessionId: String, val startId: Int, val job: Job)
+    private data class Observation(val sessionId: ForegroundSessionId, val startId: Int, val job: Job)
 
     private var observation: Observation? = null
 
-    fun start(sessionId: String, startId: Int) {
+    fun start(sessionId: ForegroundSessionId, startId: Int) {
         // A grant refresh also advances Android's startId. Only the latest observer may stop.
         observation?.job?.cancel()
         observation = null
@@ -54,11 +54,11 @@ internal class TransferServiceLifecycle(
         observation = Observation(sessionId, startId, observer)
     }
 
-    fun timeout(startId: Int): String? {
+    fun timeout(startId: Int): ForegroundSessionId? {
         val current = observation?.takeIf { it.startId == startId } ?: return null
         observation = null
         current.job.cancel()
-        registry.cancelSession(current.sessionId)
+        registry.cancelSessionOnTimeout(current.sessionId)
         stop(current.sessionId, startId)
         return current.sessionId
     }

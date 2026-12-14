@@ -235,7 +235,7 @@ internal class ShareSession(
             event = "share.background_handoff.accepted",
             opId = attemptId,
             deviceId = sending.device.id,
-            fields = mapOf("transferId" to upload.handle.transferId),
+            fields = mapOf("transferId" to upload.handle.transferId.value),
         )
         return true
     }

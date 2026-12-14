@@ -106,7 +106,10 @@
     <string name="transfer_notification_title_generic">WindSend transfer in progress</string>
     <string name="transfer_notification_uploading_to">Uploading to %1$s</string>
     <string name="transfer_notification_downloading_from">Downloading from %1$s</string>
-    <string name="transfer_notification_cancel_all">Cancel all</string>
+    <plurals name="transfer_notification_cancel_count">
+        <item quantity="one">Cancel %1$d transfer</item>
+        <item quantity="other">Cancel %1$d transfers</item>
+    </plurals>
     <plurals name="transfer_notification_title_multi">
         <item quantity="one">%1$d active transfer</item>
         <item quantity="other">%1$d active transfers</item>
