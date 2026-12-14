@@ -102,14 +102,16 @@ object TransferNotificationManager {
         val cancelIntent = TransferCancelReceiver.pendingIntent(context, sessionId)
 
         val primary = activeTransfers.firstOrNull()
+        val multipleTransfers = activeTransfers.size > 1
+        val cancelLabel = if (multipleTransfers) R.string.transfer_notification_cancel_all else R.string.common_cancel
         val title = when {
-            primary?.deviceName == null -> context.getString(R.string.transfer_notification_title_generic)
-            activeTransfers.size > 1 -> context.resources.getQuantityString(
+            multipleTransfers -> context.resources.getQuantityString(
                 R.plurals.transfer_notification_title_multi,
                 activeTransfers.size,
                 activeTransfers.size,
             )
 
+            primary?.deviceName == null -> context.getString(R.string.transfer_notification_title_generic)
             primary.direction == TransferDirection.DOWNLOAD -> context.getString(
                 R.string.transfer_notification_downloading_from,
                 primary.deviceName,
@@ -159,7 +161,7 @@ object TransferNotificationManager {
             // Short transfers never start FGS at all; once promoted, show live progress immediately.
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent)
-            .addAction(0, context.getString(R.string.common_cancel), cancelIntent)
+            .addAction(0, context.getString(cancelLabel), cancelIntent)
 
         if (fraction != null) {
             builder.setProgress(PROGRESS_MAX, (fraction * PROGRESS_MAX).toInt().coerceIn(0, PROGRESS_MAX), false)

@@ -33,18 +33,19 @@ internal class TransferServiceLifecycle(
             return
         }
 
-        var lastUpdate = elapsedMs()
-        var lastCount = initial.size
+        var lastPublishedAtMs = elapsedMs()
+        var lastPublished = initial
         val observer = scope.launch {
             registry.activeTransfers
                 .map { registry.transfersFor(sessionId) }
                 .takeWhile { it.isNotEmpty() }
                 .collect { current ->
                     val now = elapsedMs()
-                    if (current.size != lastCount || now - lastUpdate >= MIN_UPDATE_INTERVAL_MS) {
+                    val progressDue = now - lastPublishedAtMs >= MIN_UPDATE_INTERVAL_MS
+                    if (progressDue || notificationContextChanged(lastPublished, current)) {
                         publish(sessionId, current)
-                        lastUpdate = now
-                        lastCount = current.size
+                        lastPublishedAtMs = now
+                        lastPublished = current
                     }
                 }
             observation = null
@@ -60,6 +61,24 @@ internal class TransferServiceLifecycle(
         registry.cancelSession(current.sessionId)
         stop(current.sessionId, startId)
         return current.sessionId
+    }
+
+    // StateFlow can skip the overlap between two transfers. A stalled successor may never
+    // emit another progress update, so compare against the last post in display order.
+    private fun notificationContextChanged(
+        previous: Collection<ActiveTransferState>,
+        current: Collection<ActiveTransferState>,
+    ): Boolean {
+        if (previous.size != current.size) return true
+        val published = previous.iterator()
+        return current.any { transfer ->
+            val prior = published.next()
+            prior.transferId != transfer.transferId ||
+                prior.deviceId != transfer.deviceId ||
+                prior.deviceName != transfer.deviceName ||
+                prior.direction != transfer.direction ||
+                prior.phase != transfer.phase
+        }
     }
 
     private companion object {

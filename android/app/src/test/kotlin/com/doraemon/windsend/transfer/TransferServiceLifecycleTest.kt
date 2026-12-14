@@ -20,12 +20,13 @@ class TransferServiceLifecycleTest {
         direction = TransferDirection.UPLOAD,
         phase = TransferPhase.TRANSFERRING,
     )
-    private val second = first.copy(transferId = "second", deviceId = "b")
+    private val second = first.copy(transferId = "second", deviceId = "b", deviceName = "Desktop B")
     private val replacement = first.copy(transferId = "replacement")
 
     private class Fixture(scope: CoroutineScope) {
         val registry = ActiveTransferRegistry()
         val events = mutableListOf<String>()
+        val published = mutableListOf<List<ActiveTransferState>>()
         var promoted = true
         var now = 0L
         var duringPublish: () -> Unit = {}
@@ -38,6 +39,7 @@ class TransferServiceLifecycleTest {
                 promoted
             },
             publish = { session, active ->
+                published.add(active.toList())
                 duringPublish()
                 events.add("publish $session ${active.size}")
             },
@@ -80,7 +82,9 @@ class TransferServiceLifecycleTest {
         f.service.start(first.transferId, 1)
         runCurrent()
         f.now = 349
-        f.progress(first)
+        f.registry.updateState(first.deviceId, first.transferId) {
+            it.copy(transferredBytes = 42, totalBytes = 100, bytesPerSecond = 10, currentFileName = "next.jpg")
+        }
         runCurrent()
         assertEquals(listOf("start first 1"), f.events)
         f.now = 350
@@ -89,6 +93,63 @@ class TransferServiceLifecycleTest {
         f.finish(first)
         runCurrent()
         assertEquals(listOf("start first 1", "publish first 1", "stop first 1"), f.events)
+    }
+
+    @Test
+    fun conflatedHandoffPublishesTheRemainingTransferWithoutWaitingForProgress() = runTest {
+        val f = Fixture(backgroundScope)
+        f.claim(first)
+        f.service.start(first.transferId, 1)
+        runCurrent()
+
+        // The main queue can miss the overlap entirely, leaving just one transfer in each snapshot.
+        f.now = 349
+        f.claim(second)
+        f.finish(first)
+        runCurrent()
+        assertEquals(listOf(listOf(second)), f.published)
+
+        f.now = 350
+        f.progress(second)
+        runCurrent()
+        assertEquals(1, f.published.size)
+        f.now = 699
+        f.progress(second)
+        runCurrent()
+        assertEquals(2, f.published.size)
+        f.finish(second)
+        runCurrent()
+        assertEquals("stop first 1", f.events.last())
+    }
+
+    @Test
+    fun replacementOnSameDeviceRefreshesEvenWhenPrimaryAndCountStayTheSame() = runTest {
+        val f = Fixture(backgroundScope)
+        val next = second.copy(transferId = "next")
+        f.claim(first)
+        f.claim(second)
+        f.service.start(first.transferId, 1)
+        runCurrent()
+
+        f.finish(second)
+        f.claim(next)
+        runCurrent()
+        assertEquals(listOf(listOf(first, next)), f.published)
+    }
+
+    @Test
+    fun deviceNameAndTransferPhasePublishAsSoonAsTheyBecomeKnown() = runTest {
+        val f = Fixture(backgroundScope)
+        val preparing = first.copy(phase = TransferPhase.PREPARING)
+        f.claim(preparing.copy(deviceName = null))
+        f.service.start(first.transferId, 1)
+        runCurrent()
+
+        f.registry.updateState(first.deviceId, first.transferId) { preparing }
+        runCurrent()
+        f.registry.updateState(first.deviceId, first.transferId) { first }
+        runCurrent()
+        assertEquals(listOf(preparing, first), f.published.map { it.single() })
     }
 
     @Test
