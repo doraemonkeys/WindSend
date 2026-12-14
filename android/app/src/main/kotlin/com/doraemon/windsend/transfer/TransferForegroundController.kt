@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ProcessForegroundState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,284 +45,168 @@ class TransferForegroundController(
     private val diagnostics: DiagnosticRecorder,
     private val startForegroundService: (uriStrings: List<String>) -> Boolean,
     private val stopForegroundService: () -> Unit,
-    private val activeRetainedUrisProvider: () -> List<String> = { emptyList() },
+    private val currentSession: () -> ForegroundTransferSession?,
     private val shortTransferGraceMs: Long = SHORT_TRANSFER_GRACE_MS,
     private val immediateFgsBytes: Long = IMMEDIATE_FGS_BYTES,
     private val immediateFgsFileCount: Int = IMMEDIATE_FGS_FILE_COUNT,
-) : TransferExecutionObserver {
-    private val lock = Any()
-    private var latestActive: Map<String, ActiveTransferState> = emptyMap()
-    private var fgsActive: Boolean = false
-    private var pendingGraceJob: Job? = null
-    private val grantedRetainedUris = HashSet<String>()
+) {
+    // Serialize Android requests with their decisions. This lock is never needed for progress,
+    // admission or cancellation. The registry releases its own lock before notifying us.
+    private val serviceLock = Any()
+    private var service: ServiceState = ServiceState.Idle
+
+    private sealed class ServiceState(val sessionId: String?) {
+        object Idle : ServiceState(null)
+        class Waiting(sessionId: String, val timer: Job) : ServiceState(sessionId)
+        class Running(sessionId: String, val grantedUris: Set<String>) : ServiceState(sessionId)
+    }
 
     private val _notificationPromptEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val notificationPromptEvents: SharedFlow<Unit> = _notificationPromptEvents.asSharedFlow()
 
     val isForegroundServiceActive: Boolean
-        get() = synchronized(lock) { fgsActive }
+        get() = synchronized(serviceLock) { service is ServiceState.Running }
 
-    override fun onActiveTransfersChanged(activeTransfers: Map<String, ActiveTransferState>) {
-        var shouldStop = false
-        var promoteReason: String? = null
-        var shouldScheduleGrace = false
-        var urisToRefresh: List<String>? = null
-
-        val currentRetainedUris = if (activeTransfers.isEmpty()) {
-            emptyList()
-        } else {
-            activeRetainedUrisProvider()
-        }
-
-        synchronized(lock) {
-            latestActive = activeTransfers
-            if (activeTransfers.isEmpty()) {
-                pendingGraceJob?.cancel()
-                pendingGraceJob = null
-                grantedRetainedUris.clear()
-                if (fgsActive) {
-                    fgsActive = false
-                    shouldStop = true
-                }
-            } else if (!fgsActive) {
-                if (shouldPromoteImmediately(activeTransfers.values)) {
-                    pendingGraceJob?.cancel()
-                    pendingGraceJob = null
-                    promoteReason = "immediate_threshold"
-                } else if (pendingGraceJob?.isActive != true) {
-                    shouldScheduleGrace = true
-                }
-            } else if (currentRetainedUris.any { it !in grantedRetainedUris }) {
-                // FGS is already running for an earlier transfer, but a concurrent upload added
-                // new content:// URIs whose temporary read grants must also be handed to the
-                // service while the Activity is still in foreground.
-                urisToRefresh = currentRetainedUris
-            }
-        }
-
-        if (shouldStop) {
-            runCatching { stopForegroundService() }
-            return
-        }
-        if (promoteReason != null) {
-            tryPromote(reason = promoteReason)
-            return
-        }
-        urisToRefresh?.let { refreshUris ->
-            refreshUriGrants(uriStrings = refreshUris, reason = "concurrent_upload_uri_grant")
-            return
-        }
-        if (shouldScheduleGrace) {
-            scheduleGracePromotion()
+    // A callback may arrive after another transfer has started or finished. Only the current
+    // membership matters, and the read must be ordered with the resulting service request.
+    fun onTransferLifecycleChanged(): Unit = synchronized(serviceLock) {
+        val session = reconcileSession() ?: return
+        val state = service
+        when {
+            state is ServiceState.Running -> refreshIfNeeded(session, state, "concurrent_upload_uri_grant")
+            shouldPromoteImmediately(session.transfers) -> promote(session, "immediate_threshold")
+            state == ServiceState.Idle -> scheduleGrace(session.sessionId)
+            else -> Unit
         }
     }
 
-    /**
-     * Immediately promotes (or refreshes) [TransferForegroundService] with an explicit promotion
-     * action (such as `retainSharedUriPermissions`) before `ShareReceiverActivity` leaves foreground
-     * or finishes.
-     *
-     * Runs [promoteAction] even if the service is already active so temporary `content://` read
-     * grants are always delivered to the running service before the share Activity closes.
-     */
+    /** Keep the explicit grant synchronous so the share Activity can safely decide whether to finish. */
     fun promoteForBackgroundHandoff(
         reason: String = "share_background_handoff",
         grantedUriStrings: List<String> = emptyList(),
         promoteAction: () -> Boolean,
-    ): Boolean {
-        val wasAlreadyActive = synchronized(lock) {
-            pendingGraceJob?.cancel()
-            pendingGraceJob = null
-            fgsActive
-        }
+    ): Boolean = synchronized(serviceLock) {
+        val session = reconcileSession() ?: return false
+        val alreadyActive = service is ServiceState.Running
+        // Even a running service needs the finishing Activity's temporary read grants.
         val started = runCatching { promoteAction() }.getOrDefault(false)
+        if (started && !recordStart(session, grantedUriStrings)) return false
+        diagnostics.record(
+            level = if (started) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
+            stage = DiagnosticStage.TRANSFER,
+            event = if (started) "transfer_fgs.promoted" else "transfer_fgs.handoff_failed",
+            sessionId = session.sessionId,
+            fields = mapOf("reason" to reason, "alreadyActive" to alreadyActive.toString()),
+        )
+        started
+    }
+
+    /** onUserLeaveHint is the last chance to start or forward grants while still in foreground. */
+    fun onUserLeavingForeground(): Unit = synchronized(serviceLock) {
+        val session = reconcileSession() ?: return
+        when (val state = service) {
+            is ServiceState.Running -> refreshIfNeeded(session, state, "user_leaving_uri_grant_refresh")
+            else -> promote(session, "user_leaving_foreground")
+        }
+    }
+
+    private fun reconcileSession(): ForegroundTransferSession? {
+        val session = currentSession()
+        val previous = service
+        if (previous.sessionId == session?.sessionId) return session
+
+        service = ServiceState.Idle
+        when (previous) {
+            is ServiceState.Waiting -> previous.timer.cancel()
+            is ServiceState.Running -> {
+                stopService(previous.sessionId)
+                // Binder may block long enough for the replacement transfer to finish too.
+                return currentSession()
+            }
+            ServiceState.Idle -> Unit
+        }
+        return session
+    }
+
+    private fun scheduleGrace(sessionId: String) {
+        val timer = scope.launch(start = CoroutineStart.LAZY) {
+            delay(shortTransferGraceMs)
+            synchronized(serviceLock) {
+                // A cancelled timer can already be waiting for the lock when a new window begins.
+                if ((service as? ServiceState.Waiting)?.timer !== coroutineContext[Job]) return@launch
+                service = ServiceState.Idle
+                val session = currentSession() ?: return@launch
+                if (session.sessionId == sessionId) promote(session, "grace_elapsed")
+            }
+        }
+        service = ServiceState.Waiting(sessionId, timer)
+        timer.start()
+    }
+
+    private fun refreshIfNeeded(
+        session: ForegroundTransferSession,
+        running: ServiceState.Running,
+        reason: String,
+    ) {
+        if (session.retainedUris.any { it !in running.grantedUris }) promote(session, reason)
+    }
+
+    private fun promote(session: ForegroundTransferSession, reason: String) {
+        val refreshing = service is ServiceState.Running
+        val operation = if (refreshing) "uri_grant_refresh" else "promote"
+        if (!foregroundState.isAnyActivityForeground) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer_fgs.${operation}_skipped_background",
+                sessionId = session.sessionId,
+                fields = mapOf("reason" to reason),
+            )
+            return
+        }
+        val started = runCatching { startForegroundService(session.retainedUris) }.getOrDefault(false)
         if (!started) {
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.handoff_failed",
-                fields = mapOf(
-                    "reason" to reason,
-                    "alreadyActive" to wasAlreadyActive.toString(),
-                ),
+                event = "transfer_fgs.${operation}_failed",
+                sessionId = session.sessionId,
+                fields = mapOf("reason" to reason),
             )
-            return false
+            return
         }
-        val shouldStopImmediately = synchronized(lock) {
-            if (latestActive.isEmpty()) {
-                fgsActive = false
-                grantedRetainedUris.clear()
-                true
-            } else {
-                fgsActive = true
-                grantedRetainedUris.addAll(grantedUriStrings)
-                false
-            }
-        }
-        if (shouldStopImmediately) {
-            runCatching { stopForegroundService() }
-            return false
-        }
+        if (!recordStart(session, session.retainedUris)) return
         diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
-            event = "transfer_fgs.promoted",
-            fields = mapOf(
-                "reason" to reason,
-                "alreadyActive" to wasAlreadyActive.toString(),
-            ),
+            event = if (refreshing) "transfer_fgs.uri_grants_refreshed" else "transfer_fgs.promoted",
+            sessionId = session.sessionId,
+            fields = mapOf("reason" to reason, "grantedUriCount" to session.retainedUris.size.toString()),
         )
+        if (!refreshing && foregroundState.isMainActivityResumed) _notificationPromptEvents.tryEmit(Unit)
+    }
+
+    private fun recordStart(session: ForegroundTransferSession, grantedUris: List<String>): Boolean {
+        (service as? ServiceState.Waiting)?.timer?.cancel()
+        // Transfers can finish while Binder is in flight. Never carry grants or prompt eligibility
+        // across an idle gap, even if another upload has already replaced the previous one.
+        if (currentSession()?.sessionId != session.sessionId) {
+            service = ServiceState.Idle
+            stopService(session.sessionId)
+            return false
+        }
+        val previousGrants = (service as? ServiceState.Running)?.grantedUris.orEmpty()
+        service = ServiceState.Running(session.sessionId, previousGrants + grantedUris)
         return true
     }
 
-    /**
-     * Safety-net hook invoked from `Activity.onUserLeaveHint()` so even a sub-800ms in-progress
-     * transfer promotes (or forwards any newly added `content://` URI grants) while the Activity
-     * is still transitioning out of foreground.
-     */
-    fun onUserLeavingForeground() {
-        val currentRetainedUris = activeRetainedUrisProvider()
-        var needsPromotion = false
-        var urisToRefresh: List<String>? = null
-        synchronized(lock) {
-            if (latestActive.isNotEmpty()) {
-                if (!fgsActive) {
-                    pendingGraceJob?.cancel()
-                    pendingGraceJob = null
-                    needsPromotion = true
-                } else if (currentRetainedUris.any { it !in grantedRetainedUris }) {
-                    urisToRefresh = currentRetainedUris
-                }
-            }
-        }
-        if (needsPromotion) {
-            tryPromote(reason = "user_leaving_foreground")
-        } else {
-            urisToRefresh?.let { refreshUris ->
-                refreshUriGrants(uriStrings = refreshUris, reason = "user_leaving_uri_grant_refresh")
-            }
-        }
-    }
-
-    private fun scheduleGracePromotion() {
-        synchronized(lock) {
-            if (pendingGraceJob?.isActive == true || fgsActive || latestActive.isEmpty()) return
-            pendingGraceJob = scope.launch {
-                delay(shortTransferGraceMs)
-                val stillNeeds = synchronized(lock) {
-                    pendingGraceJob = null
-                    latestActive.isNotEmpty() && !fgsActive
-                }
-                if (stillNeeds) {
-                    tryPromote(reason = "grace_elapsed")
-                }
-            }
-        }
-    }
-
-    private fun tryPromote(reason: String) {
-        if (!foregroundState.isAnyActivityForeground) {
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.promote_skipped_background",
-                fields = mapOf("reason" to reason),
-            )
-            return
-        }
-        // Snapshot the exact URIs passed to startForegroundService so concurrent additions after
-        // this snapshot are not falsely marked as granted.
-        val urisToGrant = activeRetainedUrisProvider()
-        val started = runCatching { startForegroundService(urisToGrant) }.getOrDefault(false)
-        if (!started) {
-            diagnostics.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.promote_failed",
-                fields = mapOf("reason" to reason),
-            )
-            return
-        }
-
-        val shouldStopImmediately = synchronized(lock) {
-            if (latestActive.isEmpty()) {
-                fgsActive = false
-                grantedRetainedUris.clear()
-                true
-            } else {
-                fgsActive = true
-                grantedRetainedUris.addAll(urisToGrant)
-                false
-            }
-        }
-        if (shouldStopImmediately) {
-            runCatching { stopForegroundService() }
-            return
-        }
-
+    private fun stopService(sessionId: String?) {
+        val requested = runCatching { stopForegroundService() }.isSuccess
         diagnostics.record(
-            level = DiagnosticLevel.DEBUG,
+            level = if (requested) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
-            event = "transfer_fgs.promoted",
-            fields = mapOf(
-                "reason" to reason,
-                "grantedUriCount" to urisToGrant.size.toString(),
-            ),
-        )
-        if (foregroundState.isMainActivityResumed) {
-            _notificationPromptEvents.tryEmit(Unit)
-        }
-    }
-
-    private fun refreshUriGrants(uriStrings: List<String>, reason: String) {
-        if (!foregroundState.isAnyActivityForeground) {
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.uri_grant_refresh_skipped_background",
-                fields = mapOf(
-                    "reason" to reason,
-                    "uriCount" to uriStrings.size.toString(),
-                ),
-            )
-            return
-        }
-        val refreshed = runCatching { startForegroundService(uriStrings) }.getOrDefault(false)
-        if (!refreshed) {
-            diagnostics.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_fgs.uri_grant_refresh_failed",
-                fields = mapOf(
-                    "reason" to reason,
-                    "uriCount" to uriStrings.size.toString(),
-                ),
-            )
-            return
-        }
-        val shouldStopImmediately = synchronized(lock) {
-            if (latestActive.isEmpty()) {
-                fgsActive = false
-                grantedRetainedUris.clear()
-                true
-            } else {
-                fgsActive = true
-                grantedRetainedUris.addAll(uriStrings)
-                false
-            }
-        }
-        if (shouldStopImmediately) {
-            runCatching { stopForegroundService() }
-            return
-        }
-        diagnostics.record(
-            level = DiagnosticLevel.DEBUG,
-            stage = DiagnosticStage.TRANSFER,
-            event = "transfer_fgs.uri_grants_refreshed",
-            fields = mapOf(
-                "reason" to reason,
-                "grantedUriCount" to uriStrings.size.toString(),
-            ),
+            event = if (requested) "transfer_fgs.stop_requested" else "transfer_fgs.stop_failed",
+            sessionId = sessionId,
         )
     }
 

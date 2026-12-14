@@ -110,11 +110,3 @@ class TransferHandle(
 
     suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
 }
-
-fun interface TransferExecutionObserver {
-    fun onActiveTransfersChanged(activeTransfers: Map<String, ActiveTransferState>)
-
-    companion object {
-        val NoOp: TransferExecutionObserver = TransferExecutionObserver {}
-    }
-}

@@ -12,6 +12,7 @@ import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
+import com.doraemon.windsend.platform.ProcessForegroundState
 import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
@@ -48,13 +49,18 @@ import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -67,7 +73,10 @@ import java.io.File
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.security.cert.X509Certificate
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class TransferCoordinatorTest {
@@ -92,7 +101,7 @@ class TransferCoordinatorTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val spoolFile = tempFolder.newFile("spool.tmp")
         spoolFile.writeBytes(ByteArray(256) { 1 })
-        val gate = CompletableDeferred<Unit>()
+        val preparing = CompletableDeferred<Unit>()
 
         try {
             val coordinator = createCoordinator(
@@ -118,26 +127,19 @@ class TransferCoordinatorTest {
                         ),
                         tempSpoolFiles = listOf(spoolFile),
                     )
-                    // Wait until test checks busy guard and cancels.
-                    try {
-                        gate.await()
-                    } catch (err: Throwable) {
-                        batch.close()
-                        throw err
+                    batch.use {
+                        preparing.complete(Unit)
+                        awaitCancellation()
                     }
-                    batch
                 },
             )
 
             // Same device must reject concurrent overlapping upload or download cleanly AND emit
             // a global completion event so fire-and-forget callers surface user feedback.
-            val emittedEvents = mutableListOf<TransferCompletionEvent>()
-            val collector = scope.launch {
-                coordinator.completionEvents.collect { event ->
-                    synchronized(emittedEvents) { emittedEvents.add(event) }
-                }
+            withTimeout(TEST_TIMEOUT_MS) { preparing.await() }
+            val rejections = scope.async(start = CoroutineStart.UNDISPATCHED) {
+                coordinator.completionEvents.take(2).toList()
             }
-            delay(20L)
 
             val busyUpload = coordinator.startUpload(
                 deviceId = "dev-1",
@@ -154,12 +156,8 @@ class TransferCoordinatorTest {
             assertTrue(busyDownload is TransferOutcome.Failed)
             assertEquals(TransferDirection.DOWNLOAD, busyDownload.direction)
             assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (busyDownload as TransferOutcome.Failed).failureKind)
-            delay(20L)
-            val failedEventCount = synchronized(emittedEvents) {
-                emittedEvents.count { it.outcome is TransferOutcome.Failed }
-            }
-            assertEquals(2, failedEventCount)
-            collector.cancel()
+            val events = withTimeout(TEST_TIMEOUT_MS) { rejections.await() }
+            assertEquals(listOf(busyUpload, busyDownload), events.map { it.outcome })
             assertTrue(coordinator.activeTransfers.value.containsKey("dev-1"))
 
             firstHandle.cancel()
@@ -181,28 +179,19 @@ class TransferCoordinatorTest {
         val dev2 = sampleProfile("dev-2", "Desktop-B")
 
         try {
+            val registry = ActiveTransferRegistry()
             val activeTransitions = mutableListOf<Boolean>()
+            val preparing = List(2) { CompletableDeferred<Unit>() }
+            val release = CompletableDeferred<Unit>()
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev1.id to dev1, dev2.id to dev2),
-                connector = SessionConnector {
-                    val transport = createInMemoryAutoAckTransport(serverPool)
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = transport,
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.DIRECT)
-                },
-                executionObserver = TransferExecutionObserver { activeMap ->
-                    val hasActive = activeMap.isNotEmpty()
+                connector = inMemoryConnector(serverPool),
+                registry = registry,
+                onTransferLifecycleChanged = {
                     synchronized(activeTransitions) {
-                        if (activeTransitions.lastOrNull() != hasActive) {
-                            activeTransitions.add(hasActive)
-                        }
+                        val active = registry.activeTransfers.value.isNotEmpty()
+                        if (activeTransitions.lastOrNull() != active) activeTransitions.add(active)
                     }
                 },
             )
@@ -211,18 +200,23 @@ class TransferCoordinatorTest {
             val h1 = coordinator.startUpload(
                 deviceId = dev1.id,
                 resolveBatch = {
-                    delay(20)
+                    preparing[0].complete(Unit)
+                    release.await()
                     ResolvedUploadBatch(singleFilePlan("doc1.bin", payload))
                 },
             )
             val h2 = coordinator.startUpload(
                 deviceId = dev2.id,
                 resolveBatch = {
-                    delay(20)
+                    preparing[1].complete(Unit)
+                    release.await()
                     ResolvedUploadBatch(singleFilePlan("doc2.bin", payload))
                 },
             )
 
+            withTimeout(TEST_TIMEOUT_MS) { preparing.forEach { it.await() } }
+            assertEquals(setOf(dev1.id, dev2.id), coordinator.activeTransfers.value.keys)
+            release.complete(Unit)
             val o1 = h1.awaitOutcome()
             val o2 = h2.awaitOutcome()
             assertTrue("Expected success on dev1, got $o1", o1 is TransferOutcome.Success)
@@ -235,6 +229,104 @@ class TransferCoordinatorTest {
         } finally {
             scope.cancel()
             serverPool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun delayedFinishCannotRestartForegroundServiceAfterBothTransfersDrain() = withDelayedFinish {
+        val first = start("A")
+        val second = start("B")
+        delayFinish(first)
+        second.cancel()
+        assertTrue(second.awaitOutcome() is TransferOutcome.Cancelled)
+        resumeFinish(first)
+
+        assertTrue(coordinator.activeTransfers.value.isEmpty())
+        controller.onUserLeavingForeground()
+        assertEquals(0, starts.get())
+        assertFalse(controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun delayedEmptyNotificationCannotStopNextUploadOnSameDevice() = withDelayedFinish {
+        val first = start("A")
+        delayFinish(first)
+        val next = start("A", TransferStartKind.FOLDER_UPLOAD)
+        assertEquals(1, starts.get())
+        resumeFinish(first)
+
+        assertEquals(next.transferId, coordinator.activeTransfers.value.getValue("A").transferId)
+        assertEquals(0, stops.get())
+        assertTrue(controller.isForegroundServiceActive)
+        next.cancel()
+        assertTrue(next.awaitOutcome() is TransferOutcome.Cancelled)
+        assertEquals(1, stops.get())
+    }
+
+    private fun withDelayedFinish(test: suspend DelayedFinish.() -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fixture = DelayedFinish(scope)
+        try {
+            withTimeout(TEST_TIMEOUT_MS) { fixture.test() }
+        } finally {
+            fixture.release.countDown()
+            scope.cancel()
+        }
+    }
+
+    private inner class DelayedFinish(scope: CoroutineScope) {
+        val starts = AtomicInteger()
+        val stops = AtomicInteger()
+        val release = CountDownLatch(1)
+        private val pauseNext = AtomicBoolean()
+        private val paused = CompletableDeferred<Unit>()
+        private val registry = ActiveTransferRegistry()
+        val controller = TransferForegroundController(
+            scope = scope,
+            currentSession = registry::foregroundSession,
+            foregroundState = object : ProcessForegroundState {
+                override val isAnyActivityForeground = true
+                override val isMainActivityResumed = true
+            },
+            diagnostics = DiagnosticRecorder(),
+            startForegroundService = { starts.incrementAndGet(); true },
+            stopForegroundService = { stops.incrementAndGet() },
+            shortTransferGraceMs = TEST_TIMEOUT_MS,
+        )
+        val coordinator = createCoordinator(
+            scope = scope,
+            profiles = listOf("A", "B").associateWith { sampleProfile(it, it) },
+            connector = SessionConnector { error("Cancelled before dialing") },
+            registry = registry,
+            onTransferLifecycleChanged = {
+                // Pause after the coordinator has released the device, before the controller runs.
+                if (pauseNext.compareAndSet(true, false)) {
+                    paused.complete(Unit)
+                    release.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                }
+                controller.onTransferLifecycleChanged()
+            },
+        )
+
+        suspend fun start(id: String, kind: TransferStartKind = TransferStartKind.FILE_UPLOAD): TransferHandle {
+            val preparing = CompletableDeferred<Unit>()
+            val handle = coordinator.startUpload(id, startKind = kind, resolveBatch = {
+                preparing.complete(Unit)
+                awaitCancellation()
+            })
+            preparing.await()
+            return handle
+        }
+
+        suspend fun delayFinish(handle: TransferHandle) {
+            pauseNext.set(true)
+            handle.cancel()
+            paused.await()
+        }
+
+        suspend fun resumeFinish(handle: TransferHandle) {
+            release.countDown()
+            assertTrue(handle.awaitOutcome() is TransferOutcome.Cancelled)
         }
     }
 
@@ -252,21 +344,7 @@ class TransferCoordinatorTest {
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
-                connector = SessionConnector {
-                    val transport = createInMemoryAutoAckTransport(
-                        executor = serverPool,
-                        downloadableFiles = mapOf(remoteImagePath to imagePayload),
-                    )
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = transport,
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.DIRECT)
-                },
+                connector = inMemoryConnector(serverPool, downloadableFiles = mapOf(remoteImagePath to imagePayload)),
                 destinationFactory = tempDestinationFactory(outputRoot),
                 downloadClipboard = DownloadClipboard { saved, _ ->
                     assertEquals("shot.png", saved.displayName)
@@ -363,17 +441,7 @@ class TransferCoordinatorTest {
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
-                connector = SessionConnector {
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = createInMemoryAutoAckTransport(serverPool),
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.DIRECT)
-                },
+                connector = inMemoryConnector(serverPool),
                 diagnostics = diagnostics,
             )
 
@@ -485,14 +553,10 @@ class TransferCoordinatorTest {
         val cancelledScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         cancelledScope.cancel()
         val dev = sampleProfile("dev-lazy", "Desktop-Lazy")
-        val observerSnapshots = mutableListOf<Boolean>()
         val coordinator = createCoordinator(
             scope = cancelledScope,
             profiles = mapOf(dev.id to dev),
             connector = SessionConnector { error("Should never dial on cancelled scope") },
-            executionObserver = TransferExecutionObserver { active ->
-                synchronized(observerSnapshots) { observerSnapshots.add(active.isNotEmpty()) }
-            },
         )
 
         val handle = coordinator.startUpload(
@@ -519,44 +583,29 @@ class TransferCoordinatorTest {
         val serverPool = Executors.newCachedThreadPool()
         val dev = sampleProfile("dev-relay-badge", "Desktop-Relay")
         val envGate = CompletableDeferred<Unit>()
-        val envAwaited = AtomicInteger(0)
-        val observedModes = mutableListOf<ConnectionMode?>()
+        val envAwaited = CompletableDeferred<Unit>()
+        val observedModes = mutableListOf<ConnectionMode>()
 
         try {
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
-                connector = SessionConnector {
-                    val transport = createInMemoryAutoAckTransport(serverPool)
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = transport,
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.RELAY)
-                },
+                connector = inMemoryConnector(serverPool, mode = ConnectionMode.RELAY),
                 awaitEnvironmentReady = {
-                    envAwaited.incrementAndGet()
+                    envAwaited.complete(Unit)
                     envGate.await()
                 },
             )
-            val collector = scope.launch {
-                coordinator.activeTransfers.collect { map ->
-                    map[dev.id]?.connectionMode?.let { mode ->
-                        synchronized(observedModes) { observedModes.add(mode) }
-                    }
-                }
-            }
-
             val handle = coordinator.startUpload(
                 deviceId = dev.id,
                 resolveBatch = { ResolvedUploadBatch(singleFilePlan("relay.bin", ByteArray(4096) { 5 })) },
             )
-            delay(30L)
-            assertEquals(1, envAwaited.get())
+            withTimeout(TEST_TIMEOUT_MS) { envAwaited.await() }
+            val collector = scope.launch(Dispatchers.Unconfined) {
+                coordinator.activeTransfers.collect { map ->
+                    map[dev.id]?.connectionMode?.let { observedModes.add(it) }
+                }
+            }
             envGate.complete(Unit)
 
             val outcome = handle.awaitOutcome()
@@ -564,7 +613,7 @@ class TransferCoordinatorTest {
             assertTrue("Expected Success, got $outcome", outcome is TransferOutcome.Success)
             assertTrue(
                 "ActiveTransferState must expose ConnectionMode.RELAY for non-blocking UI badge",
-                synchronized(observedModes) { ConnectionMode.RELAY in observedModes },
+                ConnectionMode.RELAY in observedModes,
             )
         } finally {
             scope.cancel()
@@ -575,7 +624,7 @@ class TransferCoordinatorTest {
     @Test
     fun deliversSynchronousRejectionDirectlyToCompletionCallbackAndSharedActiveStore() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val sharedStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
+        val registry = ActiveTransferRegistry()
         val delivered = mutableListOf<TransferCompletionEvent>()
         try {
             val coordinator = createCoordinator(
@@ -583,7 +632,7 @@ class TransferCoordinatorTest {
                 profiles = emptyMap(),
                 connector = SessionConnector { error("unused") },
                 onCompletionEvent = { event -> synchronized(delivered) { delivered.add(event) } },
-                activeTransfersStore = sharedStore,
+                registry = registry,
             )
 
             val outcome = coordinator.startUpload(
@@ -594,7 +643,7 @@ class TransferCoordinatorTest {
             assertTrue(outcome is TransferOutcome.Failed)
             assertEquals(1, delivered.size)
             assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, (delivered.first().outcome as TransferOutcome.Failed).failureKind)
-            assertTrue(sharedStore.value.isEmpty())
+            assertTrue(registry.activeTransfers.value.isEmpty())
         } finally {
             scope.cancel()
         }
@@ -650,21 +699,7 @@ class TransferCoordinatorTest {
             val coordinator = createCoordinator(
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
-                connector = SessionConnector {
-                    val transport = createInMemoryAutoAckTransport(
-                        executor = serverPool,
-                        downloadableFiles = mapOf(remotePath to fileBytes),
-                    )
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = transport,
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.DIRECT)
-                },
+                connector = inMemoryConnector(serverPool, downloadableFiles = mapOf(remotePath to fileBytes)),
                 destinationFactory = tempDestinationFactory(outputRoot),
                 historyRecorder = fakeHistory,
                 downloadClipboard = DownloadClipboard { item, _ ->
@@ -714,26 +749,16 @@ class TransferCoordinatorTest {
         val dev = sampleProfile("dev-uri", "Desktop-Uri")
         val releaseResolve = CompletableDeferred<Unit>()
         val observedDuringObserver = mutableListOf<List<String>>()
-        lateinit var coordinator: TransferCoordinator
+        val registry = ActiveTransferRegistry()
 
         try {
-            coordinator = createCoordinator(
+            val coordinator = createCoordinator(
                 scope = scope,
+                registry = registry,
                 profiles = mapOf(dev.id to dev),
-                connector = SessionConnector {
-                    val transport = createInMemoryAutoAckTransport(executor = serverPool)
-                    val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
-                    val session = WindSendSession(
-                        connection = transport,
-                        localDeviceName = "Pixel-Unit",
-                        targetIp = "127.0.0.1",
-                        cipher = cipher,
-                        authGenerator = AuthHeaderGenerator(cipher),
-                    )
-                    OpenedSession(session, ConnectionMode.DIRECT)
-                },
-                executionObserver = TransferExecutionObserver {
-                    observedDuringObserver.add(coordinator.activeRetainedUriStrings())
+                connector = inMemoryConnector(serverPool),
+                onTransferLifecycleChanged = {
+                    observedDuringObserver.add(registry.foregroundSession()?.retainedUris.orEmpty())
                 },
             )
 
@@ -747,7 +772,7 @@ class TransferCoordinatorTest {
             )
             assertEquals(
                 listOf("content://media/1", "content://media/2"),
-                coordinator.activeRetainedUriStrings(),
+                registry.foregroundSession()?.retainedUris.orEmpty(),
             )
             releaseResolve.complete(Unit)
             val outcome = handle.awaitOutcome()
@@ -758,7 +783,7 @@ class TransferCoordinatorTest {
             )
             assertTrue(
                 "Retained URIs must clear on transfer finalization",
-                coordinator.activeRetainedUriStrings().isEmpty(),
+                registry.foregroundSession()?.retainedUris.orEmpty().isEmpty(),
             )
         } finally {
             scope.cancel()
@@ -770,10 +795,12 @@ class TransferCoordinatorTest {
     fun restoredUploadClaimsDeviceAndUrisBeforeResolvingTheSavedIdOnce() = runBlocking {
         val devices = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
         val target = sampleProfile("saved", "Desktop")
+        val registry = ActiveTransferRegistry()
         val diagnostics = DiagnosticRecorder()
         val coordinator = createCoordinator(
             scope = this,
             devices = devices,
+            registry = registry,
             diagnostics = diagnostics,
             connector = SessionConnector { error("empty batch") },
         )
@@ -793,7 +820,7 @@ class TransferCoordinatorTest {
         assertEquals(0, resolutions)
         assertEquals(TransferPhase.PREPARING, coordinator.activeTransfers.value[target.id]?.phase)
         assertEquals(null, coordinator.activeTransfers.value[target.id]?.deviceName)
-        assertEquals(grants, coordinator.activeRetainedUriStrings())
+        assertEquals(grants, registry.foregroundSession()?.retainedUris.orEmpty())
         val duplicate = coordinator.startUpload(target.id, { error("duplicate") }).awaitOutcome()
         assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (duplicate as TransferOutcome.Failed).failureKind)
         devices.value = DeviceStoreState.Ready(listOf(sampleProfile("other", "Desk"), target))
@@ -802,7 +829,7 @@ class TransferCoordinatorTest {
         assertEquals("picker-id", result.diagnosticOpId)
         assertEquals(1, resolutions)
         assertEquals(1, diagnostics.recentEvents(query = "transfer.awaiting_devices").size)
-        assertTrue(coordinator.activeRetainedUriStrings().isEmpty())
+        assertTrue(registry.foregroundSession()?.retainedUris.orEmpty().isEmpty())
     }
 
     @Test
@@ -836,11 +863,11 @@ class TransferCoordinatorTest {
         destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
         downloadClipboard: DownloadClipboard = DownloadClipboard { _, _ -> DownloadClipboardResult.FAILED },
         awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
-        executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
+        onTransferLifecycleChanged: () -> Unit = {},
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
         historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
-        activeTransfersStore: MutableStateFlow<Map<String, ActiveTransferState>> = MutableStateFlow(emptyMap()),
+        registry: ActiveTransferRegistry = ActiveTransferRegistry(),
     ): TransferCoordinator {
         val discovery = object : DeviceDiscoveryService {
             override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) =
@@ -868,11 +895,11 @@ class TransferCoordinatorTest {
             connectorFactory = { _, _, _ -> connector },
             downloadClipboard = downloadClipboard,
             awaitEnvironmentReady = awaitEnvironmentReady,
-            executionObserver = executionObserver,
+            onTransferLifecycleChanged = onTransferLifecycleChanged,
             diagnostics = diagnostics,
             onCompletionEvent = onCompletionEvent,
             historyRecorder = historyRecorder,
-            activeTransfersStore = activeTransfersStore,
+            registry = registry,
         )
     }
 
@@ -930,9 +957,25 @@ class TransferCoordinatorTest {
         )
     }
 
+    private fun inMemoryConnector(
+        serverPool: java.util.concurrent.ExecutorService,
+        mode: ConnectionMode = ConnectionMode.DIRECT,
+        downloadableFiles: Map<String, ByteArray> = emptyMap(),
+    ) = SessionConnector {
+        val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+        val session = WindSendSession(
+            connection = createInMemoryAutoAckTransport(serverPool, downloadableFiles),
+            localDeviceName = "Pixel-Unit",
+            targetIp = "127.0.0.1",
+            cipher = cipher,
+            authGenerator = AuthHeaderGenerator(cipher),
+        )
+        OpenedSession(session, mode)
+    }
+
     private fun createInMemoryAutoAckTransport(
         executor: java.util.concurrent.ExecutorService,
-        downloadableFiles: Map<String, ByteArray> = emptyMap(),
+        downloadableFiles: Map<String, ByteArray>,
     ): TransportConnection {
         val clientOut = PipedOutputStream()
         val serverIn = PipedInputStream(clientOut, 64 * 1024)
@@ -995,6 +1038,7 @@ class TransferCoordinatorTest {
     }
 
     companion object {
+        private const val TEST_TIMEOUT_MS = 5_000L
         private const val TEST_SECRET_HEX =
             "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
     }

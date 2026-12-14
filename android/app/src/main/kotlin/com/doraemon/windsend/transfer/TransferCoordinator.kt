@@ -26,18 +26,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -63,26 +58,16 @@ class TransferCoordinator(
     private val connectorFactory: (DeviceProfile, String, Boolean) -> SessionConnector,
     private val downloadClipboard: DownloadClipboard,
     private val awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
-    private val executionObserver: TransferExecutionObserver = TransferExecutionObserver.NoOp,
+    private val registry: ActiveTransferRegistry = ActiveTransferRegistry(),
+    private val onTransferLifecycleChanged: () -> Unit = {},
     private val diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
     private val onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
     private val historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
-    activeTransfersStore: MutableStateFlow<Map<String, ActiveTransferState>> = MutableStateFlow(emptyMap()),
 ) {
-    private val _activeTransfers = activeTransfersStore
-    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = _activeTransfers.asStateFlow()
+    val activeTransfers = registry.activeTransfers
 
     private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
     val completionEvents: SharedFlow<TransferCompletionEvent> = _completionEvents.asSharedFlow()
-
-    private val lock = Any()
-    private val activeJobsByDevice = ConcurrentHashMap<String, ActiveJobEntry>()
-    private val activeRetainedUriStringsByDevice = ConcurrentHashMap<String, List<String>>()
-
-    fun activeRetainedUriStrings(): List<String> {
-        if (activeRetainedUriStringsByDevice.isEmpty()) return emptyList()
-        return activeRetainedUriStringsByDevice.values.flatten().distinct()
-    }
 
     fun startUpload(
         deviceId: String,
@@ -139,20 +124,11 @@ class TransferCoordinator(
         }
     }
 
-    fun cancelDeviceTransfer(deviceId: String) {
-        activeJobsByDevice[deviceId]?.job?.cancel(CancellationException("Transfer cancelled by user"))
-    }
+    fun cancelDeviceTransfer(deviceId: String) = registry.cancelDevice(deviceId)
 
-    fun cancelTransfer(transferId: String) {
-        val entry = activeJobsByDevice.values.firstOrNull { it.transferId == transferId }
-        entry?.job?.cancel(CancellationException("Transfer cancelled by user"))
-    }
+    fun cancelTransfer(transferId: String) = registry.cancelTransfer(transferId)
 
-    fun cancelAllTransfers() {
-        activeJobsByDevice.values.forEach { entry ->
-            entry.job.cancel(CancellationException("Transfer cancelled by user"))
-        }
-    }
+    fun cancelAllTransfers() = registry.cancelAll()
 
     private fun resolveProfile(deviceId: String): DeviceProfile? =
         (devices.value as? DeviceStoreState.Ready)?.findById(deviceId)
@@ -228,18 +204,7 @@ class TransferCoordinator(
         val finalized = AtomicBoolean(false)
         fun finalizeTransfer(outcome: TransferOutcome) {
             if (!finalized.compareAndSet(false, true)) return
-            val snapshotAfterFinish = synchronized(lock) {
-                if (activeJobsByDevice[deviceId]?.transferId == transferId) {
-                    activeJobsByDevice.remove(deviceId)
-                    activeRetainedUriStringsByDevice.remove(deviceId)
-                }
-                var updated: Map<String, ActiveTransferState> = emptyMap()
-                _activeTransfers.update { current ->
-                    updated = if (current[deviceId]?.transferId == transferId) current - deviceId else current
-                    updated
-                }
-                updated
-            }
+            registry.release(deviceId, transferId)
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
                 stage = DiagnosticStage.TRANSFER,
@@ -256,60 +221,44 @@ class TransferCoordinator(
                     if (outcome is TransferOutcome.Failed) put("failure", outcome.failureKind.name)
                 },
             )
-            runCatching { executionObserver.onActiveTransfersChanged(snapshotAfterFinish) }
+            notifyLifecycleChanged(transferId, diagnosticOpId)
             deliver(outcome)
         }
 
-        var launchedJob: Job? = null
-        val claimed = synchronized(lock) {
-            if (activeJobsByDevice.containsKey(deviceId)) {
-                false
-            } else {
-                val created = scope.launch(
-                    context = context,
-                    start = CoroutineStart.LAZY,
-                ) {
-                    // Claim the device and retain URI grants before suspending. Cancellation and
-                    // duplicate starts then behave exactly as during any other preparation work.
-                    if (initialProfile != null) {
-                        finalizeTransfer(runTransfer(transferId, diagnosticOpId, initialProfile))
-                        return@launch
-                    }
-                    if (devices.value == DeviceStoreState.Loading) {
-                        diagnostics.record(
-                            level = DiagnosticLevel.INFO,
-                            stage = DiagnosticStage.TRANSFER,
-                            event = "transfer.awaiting_devices",
-                            opId = diagnosticOpId,
-                            deviceId = deviceId,
-                        )
-                    }
-                    val snapshot = devices.awaitSettled()
-                    ensureActive()
-                    val profile = (snapshot as? DeviceStoreState.Ready)?.findById(deviceId)
-                    val outcome = when {
-                        snapshot == DeviceStoreState.Failed -> rejection(Rejection.LOAD_FAILED)
-                        profile == null -> rejection(Rejection.MISSING)
-                        else -> {
-                            updateTransferState(deviceId, transferId) { it.copy(deviceName = profile.name) }
-                            runTransfer(transferId, diagnosticOpId, profile)
-                        }
-                    }
-                    finalizeTransfer(outcome)
+        val job = registry.claim(initialState, retainedUriStrings) {
+            scope.launch(
+                context = context,
+                start = CoroutineStart.LAZY,
+            ) {
+                // Claim the device and retain URI grants before suspending. Cancellation and
+                // duplicate starts then behave exactly as during any other preparation work.
+                if (initialProfile != null) {
+                    finalizeTransfer(runTransfer(transferId, diagnosticOpId, initialProfile))
+                    return@launch
                 }
-                activeJobsByDevice[deviceId] = ActiveJobEntry(transferId = transferId, job = created)
-                if (retainedUriStrings.isNotEmpty()) {
-                    activeRetainedUriStringsByDevice[deviceId] = retainedUriStrings
+                if (devices.value == DeviceStoreState.Loading) {
+                    diagnostics.record(
+                        level = DiagnosticLevel.INFO,
+                        stage = DiagnosticStage.TRANSFER,
+                        event = "transfer.awaiting_devices",
+                        opId = diagnosticOpId,
+                        deviceId = deviceId,
+                    )
                 }
-                _activeTransfers.update { current ->
-                    current + (deviceId to initialState)
+                val snapshot = devices.awaitSettled()
+                ensureActive()
+                val profile = (snapshot as? DeviceStoreState.Ready)?.findById(deviceId)
+                val outcome = when {
+                    snapshot == DeviceStoreState.Failed -> rejection(Rejection.LOAD_FAILED)
+                    profile == null -> rejection(Rejection.MISSING)
+                    else -> {
+                        registry.updateState(deviceId, transferId) { it.copy(deviceName = profile.name) }
+                        runTransfer(transferId, diagnosticOpId, profile)
+                    }
                 }
-                launchedJob = created
-                true
+                finalizeTransfer(outcome)
             }
-        }
-        if (!claimed) return reject(Rejection.BUSY)
-        val job = launchedJob!!
+        } ?: return reject(Rejection.BUSY)
         // Safety net for CoroutineStart.LAZY: if the job or parent scope is cancelled before
         // start() executes the body, invokeOnCompletion still runs and releases the per-device lock.
         job.invokeOnCompletion {
@@ -323,7 +272,7 @@ class TransferCoordinator(
             )
         }
         if (!finalized.get()) {
-            runCatching { executionObserver.onActiveTransfersChanged(_activeTransfers.value) }
+            notifyLifecycleChanged(transferId, diagnosticOpId)
         }
         job.start()
 
@@ -362,7 +311,7 @@ class TransferCoordinator(
                     )
                 }
 
-                updateTransferState(deviceId, transferId) { state ->
+                registry.updateState(deviceId, transferId) { state ->
                     state.copy(
                         phase = TransferPhase.TRANSFERRING,
                         totalBytes = batch.plan.totalBytes,
@@ -373,7 +322,7 @@ class TransferCoordinator(
                 }
                 // Notify observer now that resolved totalBytes / totalFiles are known so large
                 // uploads promote to FGS immediately while the Activity is still in foreground.
-                runCatching { executionObserver.onActiveTransfersChanged(_activeTransfers.value) }
+                notifyLifecycleChanged(transferId, diagnosticOpId)
 
                 resolveProfile(deviceId)?.let { awaitEnvironmentReady(it) }
                 val localName = localDeviceNameProvider()
@@ -398,12 +347,12 @@ class TransferCoordinator(
                         maxConcurrency = currentProfile.uploadThreads.coerceAtLeast(1),
                         onOperationAccepted = { mode ->
                             opAccepted = true
-                            updateTransferState(deviceId, transferId) { state ->
+                            registry.updateState(deviceId, transferId) { state ->
                                 state.copy(connectionMode = mode)
                             }
                         },
                         onProgress = { snap ->
-                            updateTransferState(deviceId, transferId) { state ->
+                            registry.updateState(deviceId, transferId) { state ->
                                 state.copy(
                                     phase = TransferPhase.TRANSFERRING,
                                     transferredBytes = snap.transferredBytes,
@@ -484,7 +433,7 @@ class TransferCoordinator(
                 )
             }
 
-            updateTransferState(deviceId, transferId) { state ->
+            registry.updateState(deviceId, transferId) { state ->
                 state.copy(
                     phase = TransferPhase.TRANSFERRING,
                     totalBytes = plan.totalBytes,
@@ -516,12 +465,12 @@ class TransferCoordinator(
                     maxConcurrency = currentProfile.downloadThreads.coerceAtLeast(1),
                     onFirstResponseAccepted = { mode ->
                         firstResponseAccepted = true
-                        updateTransferState(deviceId, transferId) { state ->
+                        registry.updateState(deviceId, transferId) { state ->
                             state.copy(connectionMode = mode)
                         }
                     },
                     onProgress = { snap ->
-                        updateTransferState(deviceId, transferId) { state ->
+                        registry.updateState(deviceId, transferId) { state ->
                             state.copy(
                                 phase = TransferPhase.TRANSFERRING,
                                 transferredBytes = snap.transferredBytes,
@@ -645,15 +594,16 @@ class TransferCoordinator(
         _completionEvents.tryEmit(event)
     }
 
-    private fun updateTransferState(
-        deviceId: String,
-        transferId: String,
-        transform: (ActiveTransferState) -> ActiveTransferState,
-    ) {
-        _activeTransfers.update { current ->
-            val existing = current[deviceId] ?: return@update current
-            if (existing.transferId != transferId) return@update current
-            current + (deviceId to transform(existing))
+    private fun notifyLifecycleChanged(transferId: String, diagnosticOpId: String) {
+        // A service failure must not prevent an accepted job from starting or delivering its result.
+        runCatching(onTransferLifecycleChanged).onFailure { error ->
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.TRANSFER,
+                event = "transfer.lifecycle_notification_failed",
+                opId = diagnosticOpId,
+                fields = mapOf("transferId" to transferId, "errorType" to error.javaClass.simpleName),
+            )
         }
     }
 
@@ -666,9 +616,4 @@ class TransferCoordinator(
         MISSING(TransferFailureKind.DEVICE_NOT_FOUND, "transfer.rejected.device_not_found"),
         LOAD_FAILED(TransferFailureKind.DEVICE_LOAD_FAILED, "transfer.rejected.device_load_failed", DiagnosticErrorKind.IO_SOURCE),
     }
-
-    private data class ActiveJobEntry(
-        val transferId: String,
-        val job: Job,
-    )
 }

@@ -137,15 +137,11 @@ class TransferForegroundService : Service() {
         const val ACTION_CANCEL_ALL: String = "com.doraemon.windsend.action.CANCEL_ALL_TRANSFERS"
         private const val MIN_NOTIFICATION_UPDATE_INTERVAL_MS: Long = 350L
 
-        fun syncRunningState(
-            context: Context,
-            hasActiveTransfers: Boolean,
-            contentUris: List<Uri> = emptyList(),
-        ): Boolean {
-            if (!hasActiveTransfers) {
-                runCatching { context.stopService(Intent(context, TransferForegroundService::class.java)) }
-                return false
-            }
+        fun requestStop(context: Context) {
+            context.stopService(Intent(context, TransferForegroundService::class.java))
+        }
+
+        fun requestStart(context: Context, contentUris: List<Uri>): Boolean {
             val grantable = filterGrantableContentUris(contentUris)
             if (grantable.isNotEmpty()) {
                 val grantedStart = runCatching {

@@ -48,7 +48,7 @@ import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncStore
-import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.ActiveTransferRegistry
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferCompletionRouter
 import com.doraemon.windsend.transfer.TransferCoordinator
@@ -161,30 +161,18 @@ class AppGraph(
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
 
-    private val activeTransfersStore = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
-    val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = activeTransfersStore.asStateFlow()
+    private val transferRegistry = ActiveTransferRegistry()
+    val activeTransfers = transferRegistry.activeTransfers
 
     val transferForegroundController: TransferForegroundController = TransferForegroundController(
         scope = backgroundScope,
         foregroundState = foregroundTracker,
         diagnostics = diagnostics,
         startForegroundService = { uriStrings ->
-            TransferForegroundService.syncRunningState(
-                context = applicationContext,
-                hasActiveTransfers = true,
-                contentUris = uriStrings.map { it.toUri() },
-            )
+            TransferForegroundService.requestStart(applicationContext, uriStrings.map { it.toUri() })
         },
-        stopForegroundService = {
-            TransferForegroundService.syncRunningState(applicationContext, hasActiveTransfers = false)
-        },
-        activeRetainedUrisProvider = {
-            if (transferCoordinatorDelegate.isInitialized()) {
-                transferCoordinator.activeRetainedUriStrings()
-            } else {
-                emptyList()
-            }
-        },
+        stopForegroundService = { TransferForegroundService.requestStop(applicationContext) },
+        currentSession = transferRegistry::foregroundSession,
     )
     val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
@@ -322,11 +310,11 @@ class AppGraph(
             awaitEnvironmentReady = { profile ->
                 awaitTransferEnvironmentReady(needsNetworkSnapshot = profile.canUseRelay || profile.autoSelect)
             },
-            executionObserver = transferForegroundController,
+            registry = transferRegistry,
+            onTransferLifecycleChanged = transferForegroundController::onTransferLifecycleChanged,
             diagnostics = diagnostics,
             onCompletionEvent = transferCompletionRouter::route,
             historyRecorder = transferHistory,
-            activeTransfersStore = activeTransfersStore,
         )
     }
     val transferCoordinator: TransferCoordinator by transferCoordinatorDelegate

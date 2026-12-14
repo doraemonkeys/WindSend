@@ -2,304 +2,262 @@ package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.platform.ProcessForegroundState
+import com.doraemon.windsend.transfer.TransferForegroundController.Companion.IMMEDIATE_FGS_BYTES
+import com.doraemon.windsend.transfer.TransferForegroundController.Companion.IMMEDIATE_FGS_FILE_COUNT
+import com.doraemon.windsend.transfer.TransferForegroundController.Companion.SHORT_TRANSFER_GRACE_MS
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TransferForegroundControllerTest {
-    private class FakeForegroundState(
-        @Volatile override var isAnyActivityForeground: Boolean = true,
-        @Volatile override var isMainActivityResumed: Boolean = true,
-    ) : ProcessForegroundState
-
-    @Test
-    fun shortClipboardImageCompletingBeforeGraceNeverStartsFgsOrPromptsPermission() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val starts = AtomicInteger(0)
-        val stops = AtomicInteger(0)
-        val prompts = AtomicInteger(0)
-
-        try {
-            val controller = TransferForegroundController(
-                scope = scope,
-                foregroundState = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true),
-                diagnostics = DiagnosticRecorder(),
-                startForegroundService = { _ -> starts.incrementAndGet(); true },
-                stopForegroundService = { stops.incrementAndGet() },
-                shortTransferGraceMs = 150L,
-            )
-            val collector = scope.launch {
-                controller.notificationPromptEvents.collect { prompts.incrementAndGet() }
-            }
-
-            val transfer = sampleState(
-                startKind = TransferStartKind.CLIPBOARD_IMAGE,
-                totalBytes = 180 * 1024L,
-                totalFiles = 1,
-            )
-            controller.onActiveTransfersChanged(mapOf(transfer.deviceId to transfer))
-            delay(40L)
-            controller.onActiveTransfersChanged(emptyMap())
-            delay(200L)
-
-            assertEquals(0, starts.get())
-            assertEquals(0, stops.get())
-            assertEquals(0, prompts.get())
-            assertFalse(controller.isForegroundServiceActive)
-            collector.cancel()
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun largeDownloadAndFolderUploadPromoteImmediatelyAndEmitPromptOnlyInMainForeground() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val starts = AtomicInteger(0)
-        val stops = AtomicInteger(0)
-        val prompts = AtomicInteger(0)
-        val fg = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true)
-
-        try {
-            val controller = TransferForegroundController(
-                scope = scope,
-                foregroundState = fg,
-                diagnostics = DiagnosticRecorder(),
-                startForegroundService = { _ -> starts.incrementAndGet(); true },
-                stopForegroundService = { stops.incrementAndGet() },
-                shortTransferGraceMs = 500L,
-            )
-            val collector = scope.launch {
-                controller.notificationPromptEvents.collect { prompts.incrementAndGet() }
-            }
-            delay(20L)
-
-            val largeDownload = sampleState(
-                startKind = TransferStartKind.DOWNLOAD,
-                direction = TransferDirection.DOWNLOAD,
-                totalBytes = 12L * 1024L * 1024L,
-                totalFiles = 1,
-            )
-            controller.onActiveTransfersChanged(mapOf(largeDownload.deviceId to largeDownload))
-            delay(30L)
-
-            assertTrue(controller.isForegroundServiceActive)
-            assertEquals(1, starts.get())
-            assertEquals(1, prompts.get())
-
-            controller.onActiveTransfersChanged(emptyMap())
-            assertFalse(controller.isForegroundServiceActive)
-            assertEquals(1, stops.get())
-
-            // Simulate ShareReceiverActivity in foreground (MainActivity NOT resumed):
-            // folder upload still promotes FGS immediately, but MUST NOT trigger permission prompt.
-            fg.isMainActivityResumed = false
-            val folderUpload = sampleState(
-                startKind = TransferStartKind.FOLDER_UPLOAD,
-                totalBytes = 0L,
-                totalFiles = 0,
-            )
-            controller.onActiveTransfersChanged(mapOf(folderUpload.deviceId to folderUpload))
-            delay(30L)
-
-            assertEquals(2, starts.get())
-            assertEquals(1, prompts.get())
-            collector.cancel()
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun graceTimerPromotesSlowTransferInForegroundAndSkipsWhenAppAlreadyBackgrounded() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val starts = AtomicInteger(0)
-        val fg = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true)
-
-        try {
-            val controller = TransferForegroundController(
-                scope = scope,
-                foregroundState = fg,
-                diagnostics = DiagnosticRecorder(),
-                startForegroundService = { _ -> starts.incrementAndGet(); true },
-                stopForegroundService = {},
-                shortTransferGraceMs = 80L,
-            )
-
-            // Case 1: App leaves foreground before grace expires -> skip FGS start to avoid Android 12+ exception.
-            val small = sampleState(startKind = TransferStartKind.FILE_UPLOAD, totalBytes = 64 * 1024L, totalFiles = 1)
-            controller.onActiveTransfersChanged(mapOf(small.deviceId to small))
-            fg.isAnyActivityForeground = false
-            delay(140L)
-            assertEquals(0, starts.get())
-            assertFalse(controller.isForegroundServiceActive)
-
-            // Case 2: Reset, stay foreground past grace window -> promotes cleanly.
-            controller.onActiveTransfersChanged(emptyMap())
-            fg.isAnyActivityForeground = true
-            controller.onActiveTransfersChanged(mapOf(small.deviceId to small))
-            delay(140L)
-            assertEquals(1, starts.get())
-            assertTrue(controller.isForegroundServiceActive)
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun userLeavingForegroundAndBackgroundHandoffPromoteAndRefreshUriGrants() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val starts = AtomicInteger(0)
-        val stops = AtomicInteger(0)
-        val handoffStarts = AtomicInteger(0)
-
-        try {
-            val controller = TransferForegroundController(
-                scope = scope,
-                foregroundState = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = false),
-                diagnostics = DiagnosticRecorder(),
-                startForegroundService = { _ -> starts.incrementAndGet(); true },
-                stopForegroundService = { stops.incrementAndGet() },
-                shortTransferGraceMs = 5_000L,
-            )
-
-            val small = sampleState(startKind = TransferStartKind.FILE_UPLOAD, totalBytes = 1024L, totalFiles = 1)
-            controller.onActiveTransfersChanged(mapOf(small.deviceId to small))
-            assertEquals(0, starts.get())
-
-            controller.onUserLeavingForeground()
-            assertEquals(1, starts.get())
-            assertTrue(controller.isForegroundServiceActive)
-
-            // Even when FGS is already active (e.g. >4 MiB share upload), background handoff must
-            // still invoke promoteAction so temporary content:// read grants reach the service.
-            val handedOffWhileActive = controller.promoteForBackgroundHandoff(reason = "share_user_leave_handoff") {
-                handoffStarts.incrementAndGet()
+    private class Fixture(scope: CoroutineScope) : ProcessForegroundState {
+        override var isAnyActivityForeground = true
+        override var isMainActivityResumed = true
+        val registry = ActiveTransferRegistry()
+        val starts = mutableListOf<List<String>>()
+        var stops = 0
+        var prompts = 0
+        var duringStart: () -> Unit = {}
+        var duringStop: () -> Unit = {}
+        val controller = TransferForegroundController(
+            scope = scope,
+            currentSession = registry::foregroundSession,
+            foregroundState = this,
+            diagnostics = DiagnosticRecorder(),
+            startForegroundService = { uris ->
+                starts.add(uris)
+                duringStart()
                 true
-            }
-            assertTrue(handedOffWhileActive)
-            assertEquals(1, handoffStarts.get())
-            assertTrue(controller.isForegroundServiceActive)
-
-            // Once transfers drain, a late handoff must stop immediately and never leak fgsActive=true.
-            controller.onActiveTransfersChanged(emptyMap())
-            assertFalse(controller.isForegroundServiceActive)
-            val lateHandoff = controller.promoteForBackgroundHandoff {
-                handoffStarts.incrementAndGet()
-                true
-            }
-            assertFalse(lateHandoff)
-            assertFalse(controller.isForegroundServiceActive)
-            assertEquals(2, stops.get())
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun concurrentSecondDeviceUploadRefreshesUriGrantsWhileFgsAlreadyActiveWithoutReprompting() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val grantedBatches = mutableListOf<List<String>>()
-        val prompts = AtomicInteger(0)
-        var currentUris: List<String> = listOf("content://provider/dev1/a")
-        val fg = FakeForegroundState(isAnyActivityForeground = true, isMainActivityResumed = true)
-
-        try {
-            val controller = TransferForegroundController(
-                scope = scope,
-                foregroundState = fg,
-                diagnostics = DiagnosticRecorder(),
-                startForegroundService = { uris ->
-                    grantedBatches.add(uris)
-                    true
-                },
-                stopForegroundService = {},
-                activeRetainedUrisProvider = { currentUris },
-                shortTransferGraceMs = 5_000L,
-            )
-            val collector = scope.launch {
-                controller.notificationPromptEvents.collect { prompts.incrementAndGet() }
-            }
-            delay(20L)
-
-            // 1. Device 1 large upload promotes FGS with dev1 URI and emits 1 notification prompt.
-            val dev1 = sampleState(
-                transferId = "tx-1",
-                deviceId = "dev-1",
-                startKind = TransferStartKind.FILE_UPLOAD,
-                totalBytes = 10L * 1024L * 1024L,
-                totalFiles = 1,
-            )
-            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1))
-            delay(20L)
-            assertEquals(listOf(listOf("content://provider/dev1/a")), grantedBatches)
-            assertEquals(1, prompts.get())
-
-            // 2. Re-notifying with the exact same URIs must NOT trigger redundant Binder IPCs.
-            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1.copy(phase = TransferPhase.TRANSFERRING)))
-            assertEquals(1, grantedBatches.size)
-
-            // 3. Concurrent Device 2 upload adds a new content:// URI -> refreshes FGS grants immediately
-            //    without firing another notification permission prompt.
-            val dev2 = sampleState(
-                transferId = "tx-2",
-                deviceId = "dev-2",
-                startKind = TransferStartKind.FOLDER_UPLOAD,
-                totalBytes = 0L,
-                totalFiles = 0,
-            )
-            currentUris = listOf("content://provider/dev1/a", "content://provider/dev2/tree")
-            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1, dev2.deviceId to dev2))
-            delay(20L)
-
-            assertEquals(2, grantedBatches.size)
-            assertEquals(
-                listOf("content://provider/dev1/a", "content://provider/dev2/tree"),
-                grantedBatches.last(),
-            )
-            assertEquals(1, prompts.get())
-
-            // 4. Subsequent update with no new URIs stays silent.
-            controller.onActiveTransfersChanged(mapOf(dev1.deviceId to dev1, dev2.deviceId to dev2.copy(totalFiles = 20)))
-            assertEquals(2, grantedBatches.size)
-
-            // 5. After draining to empty and starting fresh with the same URI, grants re-trigger cleanly.
-            controller.onActiveTransfersChanged(emptyMap())
-            currentUris = listOf("content://provider/dev2/tree")
-            controller.onActiveTransfersChanged(mapOf(dev2.deviceId to dev2))
-            assertEquals(3, grantedBatches.size)
-            collector.cancel()
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    private fun sampleState(
-        transferId: String = "tx-1",
-        deviceId: String = "dev-1",
-        startKind: TransferStartKind,
-        direction: TransferDirection = TransferDirection.UPLOAD,
-        totalBytes: Long,
-        totalFiles: Int,
-    ): ActiveTransferState {
-        return ActiveTransferState(
-            transferId = transferId,
-            deviceId = deviceId,
-            deviceName = "Desktop",
-            direction = direction,
-            phase = TransferPhase.TRANSFERRING,
-            startKind = startKind,
-            totalBytes = totalBytes,
-            totalFiles = totalFiles,
+            },
+            stopForegroundService = {
+                stops++
+                duringStop()
+            },
         )
+
+        init {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                controller.notificationPromptEvents.collect { prompts++ }
+            }
+        }
+
+        fun start(transfer: ActiveTransferState, vararg uris: String) {
+            checkNotNull(registry.claim(transfer, uris.toList()) { Job() })
+            controller.onTransferLifecycleChanged()
+        }
+
+        fun finish(transfer: ActiveTransferState) {
+            registry.release(transfer.deviceId, transfer.transferId)
+            controller.onTransferLifecycleChanged()
+        }
+    }
+
+    private val small = ActiveTransferState(
+        transferId = "tx-1",
+        deviceId = "dev-1",
+        deviceName = "Desktop",
+        direction = TransferDirection.UPLOAD,
+        phase = TransferPhase.TRANSFERRING,
+        startKind = TransferStartKind.CLIPBOARD_IMAGE,
+        totalBytes = 180 * 1024L,
+        totalFiles = 1,
+    )
+
+    @Test
+    fun shortClipboardImageCompletingBeforeGraceNeverStartsFgsOrPromptsPermission() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small)
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS - 1)
+        f.finish(small)
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
+        assertTrue(f.starts.isEmpty())
+        assertEquals(0, f.stops)
+        assertEquals(0, f.prompts)
+        assertFalse(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun largeDownloadAndFolderUploadPromoteImmediatelyAndEmitPromptOnlyInMainForeground() = runTest {
+        val f = Fixture(backgroundScope)
+        val large = small.copy(
+            startKind = TransferStartKind.DOWNLOAD,
+            direction = TransferDirection.DOWNLOAD,
+            totalBytes = IMMEDIATE_FGS_BYTES,
+        )
+        f.start(large)
+        assertTrue(f.controller.isForegroundServiceActive)
+        assertEquals(1, f.starts.size)
+        runCurrent()
+        assertEquals(1, f.prompts)
+        f.finish(large)
+        assertEquals(1, f.stops)
+        assertFalse(f.controller.isForegroundServiceActive)
+
+        f.isMainActivityResumed = false
+        f.start(small.copy(transferId = "tx-2", startKind = TransferStartKind.FOLDER_UPLOAD, totalBytes = 0))
+        assertTrue(f.controller.isForegroundServiceActive)
+        assertEquals(2, f.starts.size)
+        runCurrent()
+        assertEquals(1, f.prompts)
+    }
+
+    @Test
+    fun resolvedBatchCrossingFileThresholdPromotesOnceWithoutWaitingForGrace() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small.copy(startKind = TransferStartKind.FILE_UPLOAD, phase = TransferPhase.PREPARING))
+        assertTrue(f.starts.isEmpty())
+        f.registry.updateState(small.deviceId, small.transferId) {
+            it.copy(phase = TransferPhase.TRANSFERRING, totalFiles = IMMEDIATE_FGS_FILE_COUNT)
+        }
+        f.controller.onTransferLifecycleChanged()
+        assertEquals(1, f.starts.size)
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
+        runCurrent()
+        assertEquals(1, f.starts.size)
+    }
+
+    @Test
+    fun graceTimerPromotesSlowTransferInForegroundAndSkipsWhenAppAlreadyBackgrounded() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small)
+        f.isAnyActivityForeground = false
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
+        runCurrent()
+        assertTrue(f.starts.isEmpty())
+        assertFalse(f.controller.isForegroundServiceActive)
+        f.finish(small)
+
+        f.isAnyActivityForeground = true
+        f.start(small.copy(transferId = "tx-2"))
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
+        runCurrent()
+        assertEquals(1, f.starts.size)
+        assertTrue(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun newSessionGetsFullGraceEvenIfTheIdleNotificationIsLate() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small)
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS - 1)
+        f.registry.release(small.deviceId, small.transferId)
+        f.start(small.copy(transferId = "tx-2"))
+        f.controller.onTransferLifecycleChanged()
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS - 1)
+        runCurrent()
+        assertTrue(f.starts.isEmpty())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, f.starts.size)
+    }
+
+    @Test
+    fun graceRechecksMembershipEvenBeforeTheFinishNotificationArrives() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small)
+        f.registry.release(small.deviceId, small.transferId)
+        advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
+        runCurrent()
+        assertTrue(f.starts.isEmpty())
+    }
+
+    @Test
+    fun userLeavingForegroundAndBackgroundHandoffPromoteAndRefreshUriGrants() = runTest {
+        val f = Fixture(backgroundScope)
+        f.isMainActivityResumed = false
+        f.start(small)
+        assertTrue(f.starts.isEmpty())
+        f.controller.onUserLeavingForeground()
+        assertEquals(1, f.starts.size)
+        assertTrue(f.controller.isForegroundServiceActive)
+
+        var handoffs = 0
+        assertTrue(f.controller.promoteForBackgroundHandoff {
+            handoffs++
+            true
+        })
+        assertEquals(1, handoffs)
+        f.finish(small)
+        assertFalse(f.controller.promoteForBackgroundHandoff {
+            handoffs++
+            true
+        })
+        assertEquals(1, handoffs)
+        assertEquals(1, f.stops)
+        assertFalse(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun completionDuringHandoffStopsTheServiceAndDeclinesTheHandoff() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small)
+        assertFalse(f.controller.promoteForBackgroundHandoff {
+            f.registry.release(small.deviceId, small.transferId)
+            true
+        })
+        assertEquals(1, f.stops)
+        assertFalse(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun completionDuringStartStopsWithoutPromptingOrCarryingGrantsForward() = runTest {
+        val f = Fixture(backgroundScope)
+        val large = small.copy(totalBytes = IMMEDIATE_FGS_BYTES)
+        f.duringStart = { f.registry.release(large.deviceId, large.transferId) }
+        f.start(large, "content://provider/image")
+        runCurrent()
+        assertEquals(1, f.stops)
+        assertEquals(0, f.prompts)
+        assertFalse(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun replacementThatFinishesWhileStoppingTheOldServiceDoesNotRestartIt() = runTest {
+        val f = Fixture(backgroundScope)
+        val folder = small.copy(startKind = TransferStartKind.FOLDER_UPLOAD)
+        f.start(folder)
+        f.registry.release(folder.deviceId, folder.transferId)
+        val next = folder.copy(transferId = "tx-2")
+        f.duringStop = { f.registry.release(next.deviceId, next.transferId) }
+        f.start(next)
+        assertEquals(1, f.starts.size)
+        assertEquals(1, f.stops)
+        assertFalse(f.controller.isForegroundServiceActive)
+    }
+
+    @Test
+    fun concurrentSecondDeviceUploadRefreshesUriGrantsWhileFgsAlreadyActiveWithoutReprompting() = runTest {
+        val f = Fixture(backgroundScope)
+        val firstUri = "content://provider/dev1/a"
+        val secondUri = "content://provider/dev2/tree"
+        val first = small.copy(totalBytes = IMMEDIATE_FGS_BYTES)
+        val second = small.copy(transferId = "tx-2", deviceId = "dev-2", startKind = TransferStartKind.FOLDER_UPLOAD)
+        f.start(first, firstUri)
+        f.controller.onTransferLifecycleChanged()
+        assertEquals(listOf(listOf(firstUri)), f.starts)
+        f.start(second, secondUri)
+        f.finish(first)
+        f.controller.onTransferLifecycleChanged()
+        runCurrent()
+        assertEquals(listOf(listOf(firstUri), listOf(firstUri, secondUri)), f.starts)
+        assertEquals(1, f.prompts)
+        assertEquals(0, f.stops)
+
+        // The service may have already stopped itself on idle before we see the next upload.
+        f.registry.release(second.deviceId, second.transferId)
+        f.start(second.copy(transferId = "tx-3"), secondUri)
+        assertEquals(1, f.stops)
+        assertEquals(3, f.starts.size)
+        assertEquals(listOf(secondUri), f.starts.last())
     }
 }
