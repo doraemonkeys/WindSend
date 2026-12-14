@@ -16,6 +16,7 @@ import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transport.ConnectionDeadline
 import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.RouteOutcome
 import com.doraemon.windsend.protocol.transport.TcpDialer
 import com.doraemon.windsend.protocol.transport.withSocketDeadline
 import kotlinx.coroutines.CancellationException
@@ -89,7 +90,7 @@ class RelayConnector(
         return try {
             val deadline = ConnectionDeadline.after(timeoutMs.toLong(), nowNanos)
             val attempt = RouteAttempt()
-            val result = attempt.verify {
+            val result = attempt.verifyRelay {
                 deadline.withSocketDeadline(ioDispatcher) { track ->
                     tcpDialer.connect(relayEndpoint, ConnectionMode.RELAY, deadline, attempt, track).use { socket ->
                         val handshake = performHandshakeBlocking(socket, relaySecretKey, cachedKdf, deadline)
@@ -158,7 +159,7 @@ class RelayConnector(
         var retryCount = 0
         var derived: RelayKdfCache? = null
 
-        suspend fun connectOnce(deadline: ConnectionDeadline): TransportConnection = attempt.verify {
+        suspend fun connectOnce(deadline: ConnectionDeadline): TransportConnection = attempt.verifyRelay {
             val (rawSocket, tlsDeadline) = deadline.withSocketDeadline(ioDispatcher) { track ->
                 val socket = tcpDialer.connect(relayEndpoint, ConnectionMode.RELAY, deadline, attempt, track)
                 val handshake = performHandshakeBlocking(socket, profile.relaySecretKey, derived ?: initialCache, deadline)
@@ -179,6 +180,8 @@ class RelayConnector(
                 tlsUpgrader.upgradeToTls(rawSocket, relayEndpoint, profile.tlsPolicy, tlsDeadline)
             } catch (err: Throwable) {
                 withContext(NonCancellable + ioDispatcher) { runCatching { rawSocket.close() } }
+                // Once bridged, a desktop TLS failure cannot disprove the shared path to the relay.
+                if (err is IOException) throw mapRelayError(relayEndpoint, err)
                 throw err
             }
         }
@@ -241,6 +244,18 @@ class RelayConnector(
             }
         }
     }
+
+    // Classify transport evidence before mapRelayError folds local and remote errors into
+    // NetworkUnreachable. A valid negative reply must neither promote nor evict a path.
+    private suspend fun <T> RouteAttempt.verifyRelay(block: suspend () -> T): T = verify(
+        onFailure = { err ->
+            when (err) {
+                is IOException, is ProtocolException.Framing -> RouteOutcome.FAILED
+                else -> RouteOutcome.INCONCLUSIVE
+            }
+        },
+        block = block,
+    )
 
     private fun requestBridge(socket: Socket, routeId: String, cipher: AesGcmCipher, deadline: ConnectionDeadline) {
         socket.soTimeout = deadline.requireMillis("Relay request timed out")

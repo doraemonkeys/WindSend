@@ -58,14 +58,14 @@ class TransportRouterTest {
                 override fun epochMillis(): Long = nowMs.get()
                 override fun monotonicNanos(): Long = nowMs.get() * 1_000_000L
             }
-            val networkRef = AtomicReference(NetworkSnapshot(generation = 1L, hasLanTransport = true))
+            val networkRef = AtomicReference(NetworkSnapshot(generation = 0L, hasLanTransport = true))
             val directShouldSucceed = AtomicBoolean(false)
             val directCalls = AtomicInteger(0)
             val relayCalls = AtomicInteger(0)
             val fallbackHookCalls = AtomicInteger(0)
 
             // A cold VPN may publish its first LAN paths while the dialer waits for readiness.
-            val firstLink = NetworkSnapshot(generation = 10L, hasLanTransport = true)
+            val firstLink = NetworkSnapshot(generation = 1L, hasLanTransport = true)
             val directFactory = object : TlsConnectionFactory {
                 override suspend fun connect(
                     endpoint: DeviceEndpoint,

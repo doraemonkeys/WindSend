@@ -2,8 +2,11 @@ package com.doraemon.windsend.protocol.transport
 
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
@@ -41,9 +44,22 @@ internal data class RoutePlan(val key: RouteKey, val first: Path, val verified: 
     val systemFirst get() = first == Path.SYSTEM
     val fallback get() = if (systemFirst) Path.PHYSICAL else Path.SYSTEM
     fun route(path: Path) = if (path == Path.SYSTEM) null else requireNotNull(key.identity.physical)
+
+    // This delay starts a competitor, never a timeout for the preferred path. Short probes
+    // reserve half their budget for fallback, or a quarter when the first path is proven.
+    fun headStartMs(remainingMs: Long): Long = if (verified) {
+        minOf(VERIFIED_HEAD_START_MS, remainingMs * 3 / 4)
+    } else {
+        minOf(INITIAL_HEAD_START_MS, remainingMs / 2)
+    }
+
+    private companion object {
+        const val INITIAL_HEAD_START_MS = 250L
+        const val VERIFIED_HEAD_START_MS = 500L
+    }
 }
 
-internal enum class RouteOutcome { VERIFIED, FAILED }
+internal enum class RouteOutcome { VERIFIED, FAILED, INCONCLUSIVE }
 
 /**
  * Owned by one logical connection, including its handshake. The dial may wait for an initial
@@ -63,18 +79,25 @@ class RouteAttempt(internal val hint: RouteHint? = null) {
         report = { outcome -> routes.record(plan, path, outcome) }
     }
 
-    internal suspend fun <T> verify(block: suspend () -> T): T {
+    internal suspend fun <T> verify(
+        onFailure: (Throwable) -> RouteOutcome = { if (it is IOException) RouteOutcome.FAILED else RouteOutcome.INCONCLUSIVE },
+        block: suspend () -> T,
+    ): T {
+        var outcome = RouteOutcome.INCONCLUSIVE
         try {
             val result = block()
-            report?.invoke(RouteOutcome.VERIFIED)
+            outcome = RouteOutcome.VERIFIED
             return result
-        } catch (err: CancellationException) {
-            throw err
         } catch (err: Throwable) {
-            report?.invoke(RouteOutcome.FAILED)
+            currentCoroutineContext().ensureActive()
+            outcome = onFailure(err)
             throw err
         } finally {
+            val publish = report
             report = null
+            // Closing a blocked socket on cancellation can surface as a plain IOException before
+            // the connector translates it. Neither a late success nor that exception is evidence.
+            if (publish != null && currentCoroutineContext().isActive) publish(outcome)
         }
     }
 }
@@ -121,17 +144,17 @@ class TcpRoutes(
         select(plan.key.endpoint, plan.key.mode) == plan.key.identity
 
     internal fun record(plan: RoutePlan, path: Path, outcome: RouteOutcome) {
-        if (!current(plan)) return
+        if (outcome == RouteOutcome.INCONCLUSIVE || !current(plan)) return
         synchronized(preferences) {
             val previous = preferences[plan.key]
-            when (outcome) {
-                RouteOutcome.FAILED -> if (previous?.path == path) preferences.remove(plan.key)
-                RouteOutcome.VERIFIED -> {
-                    // Repeated system successes must not suppress a recovered physical path forever.
-                    if (previous?.path != path || nowNanos() - previous.verifiedAt >= PREFERENCE_TTL_NANOS) {
-                        preferences[plan.key] = Preference(path, nowNanos())
-                    }
-                }
+            if (outcome == RouteOutcome.FAILED) {
+                if (previous?.path == path) preferences.remove(plan.key)
+                return
+            }
+            // Repeated system successes must not suppress a recovered physical path forever.
+            val now = nowNanos()
+            if (previous?.path != path || now - previous.verifiedAt >= PREFERENCE_TTL_NANOS) {
+                preferences[plan.key] = Preference(path, now)
             }
         }
     }

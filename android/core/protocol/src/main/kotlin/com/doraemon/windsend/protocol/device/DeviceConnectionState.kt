@@ -3,152 +3,99 @@ package com.doraemon.windsend.protocol.device
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 
 sealed interface EndpointReachability {
     data object Unknown : EndpointReachability
 
-    data class Reachable(
-        val checkedAtEpochMs: Long,
-        val networkGeneration: Long,
-    ) : EndpointReachability
+    data class Reachable(val checkedAtEpochMs: Long) : EndpointReachability
 
-    data class Unreachable(
-        val errorKind: DiagnosticErrorKind,
-        val checkedAtEpochMs: Long,
-        val networkGeneration: Long,
-    ) : EndpointReachability
+    // A device can be offline or busy even when the route to its relay is healthy.
+    data class Unavailable(val errorKind: DiagnosticErrorKind, val checkedAtEpochMs: Long) : EndpointReachability
 }
 
-/**
- * Ephemeral in-memory reachability and single-flight LAN rediscovery state for a single
- * [DeviceProfile].
- *
- * Reachability observations are scoped to a monotonic `networkGeneration` and a bounded TTL so
- * switching back to home Wi-Fi or waking a desktop immediately resumes high-speed Direct LAN
- * without getting stuck on a stale relay route.
- */
+/** Per-device session availability and single-flight LAN rediscovery. */
 class DeviceConnectionState {
-    private val directRef = AtomicReference<EndpointReachability>(EndpointReachability.Unknown)
-    private val relayRef = AtomicReference<EndpointReachability>(EndpointReachability.Unknown)
-    private val rediscoveryMutex = Mutex()
-    private var inFlightRediscovery: CompletableDeferred<RediscoveryOutcome>? = null
+    private data class Observations(
+        val generation: Long,
+        val direct: EndpointReachability = EndpointReachability.Unknown,
+        val relay: EndpointReachability = EndpointReachability.Unknown,
+    )
 
-    val directReachability: EndpointReachability
-        get() = directRef.get()
+    @Volatile
+    private var observations = Observations(0L)
+    private val scans = ConcurrentHashMap<Long, CompletableDeferred<RediscoveryOutcome>>()
 
-    val relayReachability: EndpointReachability
-        get() = relayRef.get()
+    val directReachability get() = observations.direct
+    val relayReachability get() = observations.relay
 
-    fun recordDirectSuccess(epochMs: Long, networkGeneration: Long = 0L) {
-        directRef.set(
-            EndpointReachability.Reachable(
-                checkedAtEpochMs = epochMs,
-                networkGeneration = networkGeneration,
-            ),
-        )
+    // Both observations belong to the same network. A late prewarm or tunnel must not roll
+    // either one back, even if its wall-clock completion time is newer.
+    @Synchronized
+    private fun update(generation: Long, change: (Observations) -> Observations) {
+        val previous = observations
+        if (generation < previous.generation) return
+        observations = change(if (generation == previous.generation) previous else Observations(generation))
     }
 
-    fun recordDirectFailure(
-        errorKind: DiagnosticErrorKind,
-        epochMs: Long,
-        networkGeneration: Long = 0L,
-    ) {
-        directRef.set(
-            EndpointReachability.Unreachable(
-                errorKind = errorKind,
-                checkedAtEpochMs = epochMs,
-                networkGeneration = networkGeneration,
-            ),
-        )
+    fun recordDirectSuccess(epochMs: Long, networkGeneration: Long) = update(networkGeneration) {
+        it.copy(direct = EndpointReachability.Reachable(epochMs))
     }
 
-    fun recordRelaySuccess(epochMs: Long, networkGeneration: Long = 0L) {
-        relayRef.set(
-            EndpointReachability.Reachable(
-                checkedAtEpochMs = epochMs,
-                networkGeneration = networkGeneration,
-            ),
-        )
+    fun recordDirectFailure(errorKind: DiagnosticErrorKind, epochMs: Long, networkGeneration: Long) = update(networkGeneration) {
+        it.copy(direct = EndpointReachability.Unavailable(errorKind, epochMs))
     }
 
-    fun recordRelayFailure(
-        errorKind: DiagnosticErrorKind,
-        epochMs: Long,
-        networkGeneration: Long = 0L,
-    ) {
-        relayRef.set(
-            EndpointReachability.Unreachable(
-                errorKind = errorKind,
-                checkedAtEpochMs = epochMs,
-                networkGeneration = networkGeneration,
-            ),
-        )
+    fun recordRelaySuccess(epochMs: Long, networkGeneration: Long) = update(networkGeneration) {
+        it.copy(relay = EndpointReachability.Reachable(epochMs))
     }
 
-    fun resetDirectStatus() {
-        directRef.set(EndpointReachability.Unknown)
+    fun recordRelayFailure(errorKind: DiagnosticErrorKind, epochMs: Long, networkGeneration: Long) = update(networkGeneration) {
+        it.copy(relay = EndpointReachability.Unavailable(errorKind, epochMs))
     }
 
+    fun resetDirectStatus(networkGeneration: Long) = update(networkGeneration) {
+        it.copy(direct = EndpointReachability.Unknown)
+    }
+
+    @Synchronized
     fun resetAll() {
-        directRef.set(EndpointReachability.Unknown)
-        relayRef.set(EndpointReachability.Unknown)
+        observations = Observations(observations.generation)
     }
 
-    /**
-     * Returns `true` only when Direct LAN failed recently on the *exact same* network generation
-     * within [directFailureTtlMs] AND Relay already succeeded on that same network generation.
-     */
     fun shouldPreferRelayFirst(
         nowEpochMs: Long,
         currentNetworkGeneration: Long,
         directFailureTtlMs: Long = DEFAULT_DIRECT_FAILURE_TTL_MS,
     ): Boolean {
-        val direct = directRef.get() as? EndpointReachability.Unreachable ?: return false
-        if (direct.networkGeneration != currentNetworkGeneration) return false
-        val elapsed = nowEpochMs - direct.checkedAtEpochMs
-        if (elapsed < 0L || elapsed > directFailureTtlMs) return false
-
-        val relay = relayRef.get() as? EndpointReachability.Reachable ?: return false
-        return relay.networkGeneration == currentNetworkGeneration
+        val current = observations
+        if (current.generation != currentNetworkGeneration || current.relay !is EndpointReachability.Reachable) return false
+        val direct = current.direct as? EndpointReachability.Unavailable ?: return false
+        return nowEpochMs - direct.checkedAtEpochMs in 0L..directFailureTtlMs
     }
 
     /**
-     * Deduplicates concurrent `findServer()` LAN scans for the same device.
+     * Only callers on the same LAN generation may share a device scan.
      *
      * The first caller executes [scan]; concurrent callers share the in-flight result. Cancelling a
      * follower only cancels its own await, and cancelling the leader wakes surviving followers to
      * elect a new leader rather than propagating the leader's [CancellationException].
      */
-    suspend fun runSingleFlightRediscovery(scan: suspend () -> String?): String? {
+    suspend fun runSingleFlightRediscovery(networkGeneration: Long, scan: suspend () -> String?): String? {
         while (true) {
-            var leaderDeferred: CompletableDeferred<RediscoveryOutcome>? = null
-            val sharedDeferred = rediscoveryMutex.withLock {
-                val existing = inFlightRediscovery
-                if (existing != null && existing.isActive) {
-                    existing
-                } else {
-                    CompletableDeferred<RediscoveryOutcome>().also { created ->
-                        inFlightRediscovery = created
-                        leaderDeferred = created
-                    }
-                }
-            }
-
-            if (leaderDeferred == null) {
-                return when (val outcome = sharedDeferred.await()) {
+            currentCoroutineContext().ensureActive()
+            val owned = CompletableDeferred<RediscoveryOutcome>()
+            val shared = scans.putIfAbsent(networkGeneration, owned)
+            if (shared != null) {
+                return when (val outcome = shared.await()) {
                     is RediscoveryOutcome.Completed -> outcome.ip
                     is RediscoveryOutcome.Failed -> throw outcome.error
                     RediscoveryOutcome.LeaderCancelled -> continue
                 }
             }
 
-            val owned = leaderDeferred
             var finalOutcome: RediscoveryOutcome = RediscoveryOutcome.LeaderCancelled
             return try {
                 val discoveredIp = scan()
@@ -161,16 +108,9 @@ class DeviceConnectionState {
                 finalOutcome = RediscoveryOutcome.Failed(err)
                 throw err
             } finally {
-                // Clear inFlightRediscovery BEFORE completing owned under NonCancellable so woken
-                // followers immediately see a cleared slot and can elect a new leader cleanly.
-                withContext(NonCancellable) {
-                    rediscoveryMutex.withLock {
-                        if (inFlightRediscovery === owned) {
-                            inFlightRediscovery = null
-                        }
-                    }
-                    owned.complete(finalOutcome)
-                }
+                // Remove before waking followers so they can immediately replace a cancelled leader.
+                scans.remove(networkGeneration, owned)
+                owned.complete(finalOutcome)
             }
         }
     }

@@ -56,6 +56,7 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
@@ -367,6 +368,47 @@ class RelayProtocolIntegrationTest {
     }
 
     @Test
+    fun `busy retries and an offline peer preserve the shared relay path without extending its lifetime`() =
+        withOpenRelay { _, relay, profile ->
+            val endpoint = requireNotNull(profile.relayEndpointOrNull)
+            val binds = AtomicInteger()
+            val physical = object : SocketRoute {
+                override val name = "wifi"
+                override fun bind(socket: Socket) {
+                    binds.incrementAndGet()
+                    throw SocketException("unavailable")
+                }
+                override suspend fun resolve(host: String): InetAddress = error("unexpected DNS")
+            }
+            var now = 0L
+            val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(physical) }) { now }
+            val connector = RelayConnector(
+                JvmTlsSocketConnector(), DiagnosticRecorder(), waitForRetry = {}, tcpDialer = TcpDialer(routes),
+            )
+            fun plan() = requireNotNull(routes.plan(endpoint, ConnectionMode.RELAY))
+            suspend fun open() = connector.openRelayTunnel(profile, timeoutMs = 5_000).close()
+
+            relay.forceOffline.set(true)
+            assertFailsWith<ProtocolException.RelayDeviceOffline> { open() }
+            assertTrue(!plan().verified)
+            relay.forceOffline.set(false)
+            open()
+            assertTrue(plan().systemFirst && plan().verified)
+            val initialBinds = binds.get()
+
+            relay.busyResponsesRemaining.set(2)
+            open()
+            assertEquals(initialBinds, binds.get())
+            now = TimeUnit.SECONDS.toNanos(25)
+            relay.forceOffline.set(true)
+            assertFailsWith<ProtocolException.RelayDeviceOffline> { open() }
+            assertEquals(6, relay.relayRequestsReceived.get())
+            assertTrue(plan().systemFirst && plan().verified)
+            now = TimeUnit.SECONDS.toNanos(31)
+            assertTrue(!plan().verified)
+        }
+
+    @Test
     fun `busy recovery can cross the first deadline and still submit a single write`() = withOpenRelay { peer, relay, profile ->
         val attemptMs = 5_000
         val clockMs = AtomicLong()
@@ -444,8 +486,10 @@ class RelayProtocolIntegrationTest {
     fun `a short upload finishes without retrying a busy extra tunnel when demand drains`() = withOpenRelay { peer, relay, profile ->
         val diagnostics = DiagnosticRecorder()
         val tls = JvmTlsSocketConnector()
+        val registry = DeviceRuntimeRegistry()
         val client = WindSendClient(
             tls, diagnostics,
+            runtimeRegistry = registry,
             relayConnector = RelayConnector(tls, diagnostics, waitForRetry = { error("Unexpected expansion retry") }),
         )
         val expansionStarted = CountDownLatch(1)
@@ -469,6 +513,7 @@ class RelayProtocolIntegrationTest {
             maxConcurrency = 4,
         )
         assertEquals(2, relay.relayRequestsReceived.get())
+        assertTrue(registry.stateFor(profile.id).relayReachability is EndpointReachability.Reachable)
         val file = peer.receivedUploads.values.single()
         assertArrayEquals(payload, file.bytes)
         assertEquals(4, file.ranges.size)

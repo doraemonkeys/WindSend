@@ -27,6 +27,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -47,7 +48,19 @@ class RouteRecoveryTest {
     private fun deadline(ms: Long) = ConnectionDeadline.after(ms)
 
     @Test
-    fun `the verified system route retains the whole budget on a repeated slow lookup`() = runBlocking {
+    fun `a proven route gets a longer lead while short probes still leave time for recovery`() {
+        val endpoint = DeviceEndpoint("relay.example")
+        val initial = routes.plan(endpoint, RELAY)!!
+        routes.record(initial, Path.SYSTEM, RouteOutcome.VERIFIED)
+        val verified = routes.plan(endpoint, RELAY)!!
+        assertEquals(250L, initial.headStartMs(5000))
+        assertEquals(500L, verified.headStartMs(5000))
+        assertEquals(50L, initial.headStartMs(100))
+        assertEquals(75L, verified.headStartMs(100))
+    }
+
+    @Test
+    fun `a verified system route keeps its lead during a repeated slow lookup`() = runBlocking {
         val dialer = TcpDialer(routes, systemDns = HostResolver { _, _ -> delay(360); local })
         ServerSocket(0, 4, local).use { server ->
             val endpoint = DeviceEndpoint("slow.example", server.localPort)
@@ -58,6 +71,79 @@ class RouteRecoveryTest {
                 }
             }
             assertEquals(1, physical.binds)
+        }
+    }
+
+    @Test
+    fun `a verified route may still win after the backup has already failed`() = runBlocking {
+        val backup = CompletableDeferred<Unit>()
+        val wifi = object : SocketRoute {
+            override val name = "wifi"
+            override fun bind(socket: Socket) {
+                backup.complete(Unit)
+                throw SocketException("wifi unavailable")
+            }
+            override suspend fun resolve(host: String) = error("unavailable")
+        }
+        val candidate = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(wifi) })
+        val dialer = TcpDialer(candidate, systemDns = HostResolver { _, _ ->
+            backup.await()
+            local
+        })
+        ServerSocket(0, 2, local).use { server ->
+            val endpoint = DeviceEndpoint("relay.example", server.localPort)
+            candidate.record(candidate.plan(endpoint, RELAY)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
+            val tracked = mutableListOf<Socket>()
+            dialer.connect(endpoint, RELAY, deadline(2500), trackSocket = tracked::add).use {
+                assertTrue(it === tracked.single() && it.isConnected)
+                assertTrue(candidate.plan(endpoint, RELAY)!!.systemFirst)
+            }
+        }
+    }
+
+    @Test
+    fun `a revoked physical backup cannot mask the verified system dial failure`() = runBlocking {
+        val allowed = AtomicBoolean(true)
+        val candidate = TcpRoutes(SocketRouteSelector { _, _ ->
+            if (allowed.get()) RouteIdentity(physical, 1) else RouteIdentity(null, 2)
+        })
+        val endpoint = DeviceEndpoint("relay.example")
+        candidate.record(candidate.plan(endpoint, RELAY)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
+        val dialer = TcpDialer(candidate, systemDns = HostResolver { _, _ ->
+            allowed.set(false)
+            throw SocketTimeoutException("system lookup failed")
+        })
+        val failure = assertFailsWith<SocketTimeoutException> {
+            dialer.connect(endpoint, RELAY, deadline(2000)) { error("unexpected handoff") }
+        }
+        assertEquals("system lookup failed", failure.message)
+        assertEquals(0, physical.binds)
+    }
+
+    @Test
+    fun `revoking bypass during physical DNS prevents a late connect and stale route publication`() = runBlocking {
+        val allowed = AtomicBoolean(true)
+        val wifi = object : SocketRoute {
+            override val name = "wifi"
+            lateinit var bound: Socket
+            override fun bind(socket: Socket) { bound = socket }
+            override suspend fun resolve(host: String): InetAddress {
+                allowed.set(false)
+                return local
+            }
+        }
+        val candidate = TcpRoutes(SocketRouteSelector { _, _ ->
+            if (allowed.get()) RouteIdentity(wifi, 1) else RouteIdentity(null, 2)
+        })
+        val dialer = TcpDialer(candidate, systemDns = HostResolver { _, _ -> local })
+        ServerSocket(0, 2, local).use { server ->
+            val endpoint = DeviceEndpoint("relay.example", server.localPort)
+            val attempt = RouteAttempt()
+            attempt.verify { dialer.connect(endpoint, RELAY, deadline(2000), attempt) {}.close() }
+            assertTrue(wifi.bound.isClosed && !wifi.bound.isConnected)
+            assertEquals(2L, attempt.generation)
+            allowed.set(true)
+            assertFalse(candidate.plan(endpoint, RELAY)!!.verified)
         }
     }
 
@@ -88,7 +174,66 @@ class RouteRecoveryTest {
             client.match(endpoint, "Pixel")
             assertTrue(routes.plan(endpoint, DIRECT)!!.systemFirst)
             client.match(endpoint, "Pixel")
+            server.allowMatch = false
+            assertFailsWith<ProtocolException.PairingRejected> { client.match(endpoint, "Pixel") }
+            assertTrue(routes.plan(endpoint, DIRECT)!!.systemFirst)
             assertEquals(2, physical.binds)
+        }
+    }
+
+    @Test
+    fun `closing a socket to cancel a blocked TLS handshake preserves the verified path`() = runBlocking {
+        val certs = TestCertificateAuthority.generateWindSendPair(fakeDomain = "cancel.internal")
+        val connector = JvmTlsSocketConnector(tcpDialer = TcpDialer(routes))
+        ServerSocket(0, 2, local).use { listener ->
+            listener.soTimeout = 3000
+            val endpoint = DeviceEndpoint(local.hostAddress, listener.localPort)
+            routes.record(routes.plan(endpoint, DIRECT)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
+            val job = async(Dispatchers.IO) {
+                connector.connect(endpoint, TlsTrustPolicy.PinnedCa(certs.caPem), 5000)
+            }
+            listener.accept().use { peer ->
+                peer.soTimeout = 3000
+                // A byte of ClientHello proves that the dial completed and TLS now owns the socket.
+                assertTrue(peer.getInputStream().read() >= 0)
+                withTimeout(2000) { job.cancelAndJoin() }
+                assertTrue(routes.plan(endpoint, DIRECT)!!.systemFirst)
+            }
+        }
+    }
+
+    @Test
+    fun `an unresponsive verified system route yields to recovered wifi within the same dial`() = runBlocking {
+        val wifi = object : SocketRoute {
+            override val name = "wifi"
+            override fun bind(socket: Socket) = Unit
+            override suspend fun resolve(host: String) = local
+        }
+        val candidate = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(wifi) })
+        val stopped = CompletableDeferred<Unit>()
+        val dialer = TcpDialer(candidate, systemDns = HostResolver { _, _ ->
+            try {
+                awaitCancellation()
+            } finally {
+                stopped.complete(Unit)
+            }
+        })
+        ServerSocket(0, 2, local).use { server ->
+            val endpoint = DeviceEndpoint("relay.example", server.localPort)
+            candidate.record(candidate.plan(endpoint, RELAY)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
+            val attempt = RouteAttempt()
+            val tracked = mutableListOf<Socket>()
+            withTimeout(2500) {
+                attempt.verify {
+                    dialer.connect(endpoint, RELAY, deadline(5000), attempt, tracked::add).use {
+                        assertTrue(it === tracked.single() && it.isConnected)
+                        assertTrue(stopped.isCompleted)
+                        assertTrue(candidate.plan(endpoint, RELAY)!!.systemFirst)
+                    }
+                }
+            }
+            val plan = candidate.plan(endpoint, RELAY)!!
+            assertTrue(plan.verified && !plan.systemFirst)
         }
     }
 

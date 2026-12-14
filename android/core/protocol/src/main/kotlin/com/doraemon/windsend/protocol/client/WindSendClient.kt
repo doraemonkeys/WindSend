@@ -29,6 +29,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionPreference
 import com.doraemon.windsend.protocol.transfer.OpenedSession
 import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.RouteOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +88,14 @@ class WindSendClient(
             null
         }
 
-        return attempt.verify {
+        // Bootstrap TLS alone cannot verify a peer. A valid rejection is still a policy decision.
+        return attempt.verify(onFailure = { err ->
+            when (err) {
+                is ProtocolException.NetworkUnreachable, is ProtocolException.Timeout,
+                is ProtocolException.TlsHandshake, is ProtocolException.Framing -> RouteOutcome.FAILED
+                else -> RouteOutcome.INCONCLUSIVE
+            }
+        }) {
             try {
                 val connection = connectionFactory.connect(
                     attempt = attempt,

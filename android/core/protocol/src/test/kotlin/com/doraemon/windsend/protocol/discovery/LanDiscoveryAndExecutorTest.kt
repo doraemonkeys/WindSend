@@ -17,6 +17,8 @@ import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
+import com.doraemon.windsend.protocol.device.NetworkSnapshot
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
@@ -737,13 +739,54 @@ class LanDiscoveryAndExecutorTest {
         }
 
     @Test
+    fun `a new LAN scans independently and ignores a late address from the previous LAN`() = runBlocking {
+        val oldStarted = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        var generation = 1L
+        val registry = DeviceRuntimeRegistry()
+        val profile = DeviceProfile(
+            id = "desktop", name = "Desktop", ip = "192.168.1.2", autoSelect = true,
+            secretKeyHex = MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX, trustedCertificatePem = "unused",
+        )
+        val discovery = object : DeviceDiscoveryService {
+            override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) = error("unused")
+            override suspend fun pairAt(endpoint: DeviceEndpoint, localDeviceName: String, timeoutMs: Int) = error("unused")
+            override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): String {
+                if (generation == 2L) return "192.168.2.22"
+                oldStarted.complete(Unit)
+                releaseOld.await()
+                return "192.168.1.11"
+            }
+        }
+        val executor = DeviceActionExecutor(
+            discovery, registry, DiagnosticRecorder(), NetworkEnvironmentProvider { NetworkSnapshot(generation) },
+        )
+        val learned = mutableListOf<String>()
+        suspend fun scan() = executor.tryBackgroundRediscovery(profile, "Pixel") { device, address ->
+            learned.add(address)
+            device.withUpdatedIp(address)
+        }
+        val old = async { scan() }
+        oldStarted.await()
+        generation = 2L
+        assertEquals("192.168.2.22", withTimeout(2000) { scan() })
+        val state = registry.stateFor(profile.id)
+        state.recordDirectFailure(DiagnosticErrorKind.TIMEOUT, 100, generation)
+        state.recordRelaySuccess(101, generation)
+        releaseOld.complete(Unit)
+        assertNull(old.await())
+        assertEquals(listOf("192.168.2.22"), learned)
+        assertTrue(state.shouldPreferRelayFirst(102, generation))
+    }
+
+    @Test
     fun `single-flight rediscovery hands over to surviving follower when leader is cancelled`() = runBlocking {
         val state = com.doraemon.windsend.protocol.device.DeviceConnectionState()
         val scanCalls = AtomicInteger(0)
         val leaderStarted = CompletableDeferred<Unit>()
 
         val leader = launch(Dispatchers.Default) {
-            state.runSingleFlightRediscovery {
+            state.runSingleFlightRediscovery(1) {
                 scanCalls.incrementAndGet()
                 leaderStarted.complete(Unit)
                 delay(5_000L)
@@ -753,7 +796,7 @@ class LanDiscoveryAndExecutorTest {
         leaderStarted.await()
 
         val follower = async(Dispatchers.Default) {
-            state.runSingleFlightRediscovery {
+            state.runSingleFlightRediscovery(1) {
                 scanCalls.incrementAndGet()
                 "192.168.1.99"
             }
@@ -767,7 +810,7 @@ class LanDiscoveryAndExecutorTest {
         assertEquals(2, scanCalls.get())
 
         // Subsequent scan must not be stuck on any stale inFlightRediscovery reference.
-        val next = state.runSingleFlightRediscovery { "192.168.1.100" }
+        val next = state.runSingleFlightRediscovery(1) { "192.168.1.100" }
         assertEquals("192.168.1.100", next)
     }
 

@@ -43,46 +43,39 @@ class TcpDialer(
         attempt.selected(identity)
         val plan = routes.plan(endpoint, mode, identity, attempt.hint)
             ?: return dial(endpoint, null, identity.generation, deadline, trackSocket)
+        val headStartMs = plan.headStartMs(deadline.requireMillis(TCP_TIMEOUT_MESSAGE).toLong())
         val opId = currentDiagnosticOpId() ?: diagnostics?.nextOperationId()
         val fields = mapOf(
             "mode" to mode.wireTag,
             "network" to requireNotNull(identity.physical).name,
             "generation" to identity.generation.toString(),
+            "epoch" to identity.epoch.toString(),
+            "headStartMs" to headStartMs.toString(),
             "first" to plan.first.name,
             "verified" to plan.verified.toString(),
         )
         fun logFallback(error: Throwable?) {
+            val remaining = deadline.remainingMillis()
             diagnostics?.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.CONNECTION,
                 event = if (plan.systemFirst) "tcp.network.retry_physical" else "tcp.network.fallback_default",
                 opId = opId,
-                fields = fields + ("cause" to (error?.javaClass?.simpleName ?: "pending")),
+                fields = fields + mapOf(
+                    "cause" to (error?.javaClass?.simpleName ?: "pending"),
+                    "remainingMs" to remaining.toString(),
+                ),
             )
         }
         suspend fun open(path: Path, publish: (Socket) -> Unit): Connected {
             val selected = routes.select(endpoint, mode)
             if (path == Path.PHYSICAL && selected != identity) throw IOException("Route no longer available")
-            val socket = dial(endpoint, plan.route(path), selected.generation, deadline, publish)
+            val physicalPlan = plan.takeIf { path == Path.PHYSICAL }
+            val socket = dial(endpoint, physicalPlan, selected.generation, deadline, publish)
             return Connected(path, socket, selected)
         }
 
-        val winner = if (plan.verified) {
-            // A prior success is entitled to the full budget, including a slow system DNS lookup.
-            try {
-                open(plan.first, trackSocket)
-            } catch (err: Exception) {
-                requireRetryable(err)
-                routes.record(plan, plan.first, RouteOutcome.FAILED)
-                deadline.requireMillis(TCP_TIMEOUT_MESSAGE)
-                if (plan.systemFirst && !routes.current(plan)) throw err
-                logFallback(err)
-                open(plan.fallback, trackSocket)
-            }
-        } else {
-            val graceMs = minOf(MAX_HEAD_START_MS, deadline.requireMillis(TCP_TIMEOUT_MESSAGE) / 2L)
-            race(plan, graceMs, trackSocket, ::logFallback, ::open)
-        }
+        val winner = race(plan, headStartMs, trackSocket, ::logFallback, ::open)
         // A fallback on a newly selected system network says nothing about the original path.
         attempt.selected(winner.identity)
         if (winner.identity == identity) attempt.connected(routes, plan, winner.path)
@@ -105,7 +98,7 @@ class TcpDialer(
 
     private suspend fun race(
         plan: RoutePlan,
-        graceMs: Long,
+        headStartMs: Long,
         trackSocket: (Socket) -> Unit,
         onFallback: (Throwable?) -> Unit,
         open: suspend (Path, (Socket) -> Unit) -> Connected,
@@ -124,15 +117,20 @@ class TcpDialer(
                         Result.success(open(path, slot::set))
                     } catch (err: Exception) {
                         requireRetryable(err)
+                        // Losing the race is inconclusive. Only a real dial failure evicts a preference.
+                        if (plan.verified && path == plan.first) routes.record(plan, path, RouteOutcome.FAILED)
                         Result.failure(err)
                     }
                 }
                 var winner: Connected? = null
                 val first = start(plan.first, firstSocket)
                 try {
-                    val early = withTimeoutOrNull(graceMs) { first.await() }
+                    val early = withTimeoutOrNull(headStartMs) { first.await() }
                     if (early?.isSuccess == true) {
                         winner = early.getOrThrow()
+                    } else if (plan.systemFirst && !routes.current(plan)) {
+                        // Revocation removes the alternative, not the system dial already in flight.
+                        winner = first.await().getOrThrow()
                     } else {
                         onFallback(early?.exceptionOrNull())
                         val second = start(plan.fallback, nextSocket)
@@ -166,7 +164,7 @@ class TcpDialer(
 
     private suspend fun dial(
         endpoint: DeviceEndpoint,
-        route: SocketRoute?,
+        physicalPlan: RoutePlan?,
         generation: Long,
         deadline: ConnectionDeadline,
         trackSocket: (Socket) -> Unit,
@@ -178,6 +176,7 @@ class TcpDialer(
             trackSocket(socket)
             currentCoroutineContext().ensureActive()
             socket.tcpNoDelay = true
+            val route = physicalPlan?.route(Path.PHYSICAL)
             route?.bind(socket)
             val host = endpoint.host
             // Numeric LAN addresses never need a resolver thread or a timeout coroutine.
@@ -185,6 +184,8 @@ class TcpDialer(
                 route?.resolve(host) ?: systemDns.resolve(host, generation)
             } ?: throw SocketTimeoutException("DNS lookup deadline exceeded")
             currentCoroutineContext().ensureActive()
+            // VPN policy may have changed while the network-specific resolver was suspended.
+            if (physicalPlan != null && !routes.current(physicalPlan)) throw IOException("Route no longer available")
             socket.connect(InetSocketAddress(address, endpoint.port), deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
             currentCoroutineContext().ensureActive()
             return socket
@@ -196,6 +197,5 @@ class TcpDialer(
 
     private companion object {
         const val TCP_TIMEOUT_MESSAGE = "TCP connect deadline exceeded"
-        const val MAX_HEAD_START_MS = 250L
     }
 }
