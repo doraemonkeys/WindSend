@@ -14,6 +14,8 @@ import com.doraemon.windsend.protocol.crypto.KeyDerivation
 import com.doraemon.windsend.protocol.crypto.X25519
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.EndpointReachability
 import com.doraemon.windsend.protocol.io.ByteArrayByteSink
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
@@ -28,6 +30,7 @@ import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
@@ -372,7 +375,40 @@ class RelayProtocolIntegrationTest {
     }
 
     @Test
-    fun `a busy extra tunnel does not retry or interrupt a multipart upload`() = withOpenRelay { peer, relay, profile ->
+    fun `a transiently busy desktop can replenish its bridge while upload ranges still need it`() =
+        withOpenRelay { peer, relay, profile ->
+            val diagnostics = DiagnosticRecorder()
+            val tls = JvmTlsSocketConnector()
+            val client = WindSendClient(tls, diagnostics, relayConnector = RelayConnector(tls, diagnostics))
+            relay.onRelayRequest = { number ->
+                if (number == 2) relay.busyResponsesRemaining.set(1)
+            }
+            // Keep the first range in flight until another connection serves the second range.
+            val secondRange = CountDownLatch(1)
+            peer.beforeNextFilePart.set {
+                peer.beforeNextFilePart.set { secondRange.countDown() }
+                check(secondRange.await(4, TimeUnit.SECONDS))
+            }
+            val partBytes = 64 * 1024
+            val payload = ByteArray(2 * partBytes) { (it / partBytes).toByte() }
+            val entry = UploadSourceEntry(
+                "recover.bin", "recover.bin", payload.size.toLong(), UploadReadMode.MEMORY,
+            ) { ByteArrayByteSource(payload) }
+            val result = FileUploader(diagnostics, minPartBytes = partBytes.toLong()).upload(
+                plan = UploadPlan(files = listOf(entry)),
+                deviceId = profile.id,
+                connector = client.sessionConnector(profile, "Pixel"),
+                maxConcurrency = 2,
+            )
+            assertEquals(3, relay.relayRequestsReceived.get())
+            assertEquals(2, result.peakConnections)
+            val file = peer.receivedUploads.values.single()
+            assertEquals(2, file.ranges.size)
+            assertArrayEquals(payload, file.bytes)
+        }
+
+    @Test
+    fun `a short upload finishes without retrying a busy extra tunnel when demand drains`() = withOpenRelay { peer, relay, profile ->
         val diagnostics = DiagnosticRecorder()
         val tls = JvmTlsSocketConnector()
         val client = WindSendClient(
@@ -409,16 +445,18 @@ class RelayProtocolIntegrationTest {
     fun `a silent extra tunnel leaves all download ranges on the first session`() = withOpenRelay { peer, relay, profile ->
         val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
         val tls = JvmTlsSocketConnector()
-        val client = WindSendClient(tls, diagnostics, relayConnector = RelayConnector(tls, diagnostics))
-        val expansionStarted = CountDownLatch(1)
+        val registry = DeviceRuntimeRegistry()
+        val client = WindSendClient(tls, diagnostics, relayConnector = RelayConnector(tls, diagnostics), runtimeRegistry = registry)
+        val connector = client.sessionConnector(profile, "Pixel", timeouts = ClientTimeouts(relayConnectMs = 1_000))
+        val expansionTimedOut = CountDownLatch(1)
         val releaseRelay = CountDownLatch(1)
         relay.onRelayRequest = { number ->
             if (number > 1) {
-                expansionStarted.countDown()
                 releaseRelay.await()
             }
         }
-        peer.beforeNextFilePart.set { check(expansionStarted.await(3, TimeUnit.SECONDS)) }
+        // Keep demand alive until an actual socket timeout, even if the first tunnel is very fast.
+        peer.beforeNextFilePart.set { check(expansionTimedOut.await(4, TimeUnit.SECONDS)) }
         val partBytes = 64 * 1024
         val payload = ByteArray(4 * partBytes) { it.toByte() }
         val entry = DownloadFileEntry("remote.bin", "remote.bin", "", payload.size.toLong(), DownloadTargetBucket.FILES)
@@ -438,7 +476,14 @@ class RelayProtocolIntegrationTest {
             FileDownloader(diagnostics, minPartBytes = partBytes.toLong()).download(
                 plan = DownloadPlan(listOf(entry)),
                 deviceId = profile.id,
-                connector = client.sessionConnector(profile, "Pixel", timeouts = ClientTimeouts(relayConnectMs = 1_000)),
+                connector = SessionConnector { request ->
+                    try {
+                        connector.open(request)
+                    } catch (error: ProtocolException.Timeout) {
+                        expansionTimedOut.countDown()
+                        throw error
+                    }
+                },
                 destinationFactory = destination,
                 maxConcurrency = 4,
             )
@@ -452,6 +497,7 @@ class RelayProtocolIntegrationTest {
         assertEquals(expected, peer.downloadRequests.sortedBy { it.second })
         val event = diagnostics.recentEvents().single { it.event == "transfer.relay.reuse_existing" }
         assertEquals(DiagnosticErrorKind.TIMEOUT.name, event.fields["reason"])
+        assertTrue(registry.stateFor(profile.id).relayReachability is EndpointReachability.Reachable)
     }
 
     private fun withOpenRelay(

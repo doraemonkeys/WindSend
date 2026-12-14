@@ -314,7 +314,10 @@ class TransportRouter(
         } catch (err: CancellationException) {
             throw err
         } catch (err: ProtocolException) {
-            runtimeState.recordRelayFailure(err.errorKind, diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
+            // An optional channel can be refused while the first tunnel is still carrying data.
+            if (purpose == RelayTunnelPurpose.REQUIRED) {
+                runtimeState.recordRelayFailure(err.errorKind, diagnosticClock.epochMillis(), attempt.generation ?: initialGeneration)
+            }
             throw err
         }
     }

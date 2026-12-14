@@ -86,13 +86,6 @@ class FileUploader(
             ),
         )
 
-        val pool = SessionPool(
-            connector = connector,
-            maxDirectConnections = effectiveConcurrency,
-            maxRelayConnections = maxRelayConnections,
-            relayEndTimeoutMs = timeouts.probeMs,
-            trace = trace,
-        )
         val bufferPool = BoundedBufferPool(
             maxBuffers = effectiveConcurrency,
             bufferSize = streamBufferBytes,
@@ -121,6 +114,14 @@ class FileUploader(
         }
 
         return withContext(DiagnosticOperationContext(trace.opId)) {
+            val pool = SessionPool(
+                scope = this,
+                connector = connector,
+                maxDirectConnections = effectiveConcurrency,
+                maxRelayConnections = maxRelayConnections,
+                relayEndTimeoutMs = timeouts.probeMs,
+                trace = trace,
+            )
             try {
                 val opInfo = plan.toOperationInfo()
                 val probeMode = sendOperationInfoWithPool(

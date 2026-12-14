@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,6 +41,7 @@ class SessionPoolTest {
         val openPreferences = CopyOnWriteArrayList<ConnectionPreference>()
 
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector { request ->
                 openPreferences.add((request as SessionRequest.Required).preference)
                 val concurrent = activeOpens.incrementAndGet()
@@ -84,6 +86,7 @@ class SessionPoolTest {
         val createdTransports = CopyOnWriteArrayList<FakeTransportConnection>()
 
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 val concurrent = activeOpens.incrementAndGet()
                 peakConcurrentOpens.accumulateAndGet(concurrent, ::maxOf)
@@ -125,6 +128,7 @@ class SessionPoolTest {
     fun `probe failure propagates to all waiting followers without deadlocking`() = runBlocking {
         val attempts = AtomicInteger(0)
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 attempts.incrementAndGet()
                 delay(30)
@@ -150,6 +154,7 @@ class SessionPoolTest {
     fun `discarding broken session and cancelling a waiter never leaks pool capacity`() = runBlocking {
         val created = AtomicInteger(0)
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 created.incrementAndGet()
                 OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.DIRECT)
@@ -185,6 +190,7 @@ class SessionPoolTest {
     fun `discarding a broken relay session closes socket immediately without sending endConnection`() = runBlocking {
         val transport = FakeTransportConnection()
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 OpenedSession(buildSession(transport), ConnectionMode.RELAY)
             },
@@ -204,59 +210,133 @@ class SessionPoolTest {
     }
 
     @Test
-    fun `relay scale-out DEVICE_BUSY degrades cleanly to reusing existing healthy session`() = runBlocking {
-        val dialAttempts = AtomicInteger(0)
-        val createdTransports = CopyOnWriteArrayList<FakeTransportConnection>()
+    fun `persistent busy allows one replenishment attempt then caps only this pool`() = runBlocking {
+        val exhausted = CompletableDeferred<Unit>()
+        val attempts = AtomicInteger()
+        val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
         val pool = SessionPool(
-            connector = SessionConnector {
-                val attempt = dialAttempts.incrementAndGet()
-                if (attempt == 1) {
-                    val transport = FakeTransportConnection()
-                    createdTransports.add(transport)
-                    OpenedSession(buildSession(transport), ConnectionMode.RELAY)
-                } else {
-                    delay(25)
-                    throw ProtocolException.RelayDeviceBusy("Only one desktop bridge ready")
+            scope = this,
+            connector = SessionConnector { request ->
+                when (attempts.incrementAndGet()) {
+                    1 -> first
+                    2, 3 -> {
+                        assertEquals(SessionRequest.ExpandRelay, request)
+                        if (attempts.get() == 3) exhausted.complete(Unit)
+                        throw ProtocolException.RelayDeviceBusy("Only one desktop bridge ready")
+                    }
+                    else -> error("Repeated expansion after the limit was reduced")
                 }
             },
             maxDirectConnections = 4,
-            maxRelayConnections = 2,
         )
 
-        // Worker 1 establishes relay session #1 and holds it while workers 2..4 contend.
-        val first = pool.acquire()
+        val held = pool.acquire()
         val followers = (1..3).map {
-            async(Dispatchers.Default) {
+            async(start = CoroutineStart.UNDISPATCHED) {
                 val acquired = pool.acquire()
-                delay(15)
+                assertEquals(first, acquired)
                 pool.release(acquired)
             }
         }
-        delay(60)
-        pool.release(first)
-        followers.awaitAll()
+        try {
+            withTimeout(2_000) { exhausted.await() }
+            pool.release(held)
+            withTimeout(2_000) { followers.awaitAll() }
+            val stats = pool.stats()
+            assertEquals(1, stats.totalCreated)
+            assertEquals(1, stats.peakConnections)
+            assertEquals(3, stats.reusedCount)
+            assertEquals(3, attempts.get())
+        } finally {
+            pool.close()
+        }
+    }
 
-        val stats = pool.stats()
-        assertEquals(ConnectionMode.RELAY, stats.mode)
-        assertEquals(1, stats.totalCreated, "Only the initial healthy relay session should be created")
-        assertEquals(1, stats.peakConnections, "A failed attempt never becomes an established channel")
-        assertEquals(3, stats.reusedCount, "All contending workers must reuse session #1 after busy scale-out")
-        assertEquals(2, dialAttempts.get(), "Pool must cap relay scale-out after DEVICE_BUSY instead of busy-looping")
-        pool.close()
-        assertEquals(1, createdTransports.size)
-        assertTrue(createdTransports.single().closed.get())
+    @Test
+    fun `a replacement for the last discarded session requires a relay even after a timeout`() = runBlocking {
+        val requests = mutableListOf<SessionRequest>()
+        val timeout = CompletableDeferred<Unit>()
+        val pool = SessionPool(
+            scope = this,
+            connector = SessionConnector { request ->
+                requests.add(request)
+                if (request == SessionRequest.ExpandRelay) {
+                    timeout.complete(Unit)
+                    throw ProtocolException.Timeout("extra tunnel timed out")
+                }
+                OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+            },
+            maxDirectConnections = 2,
+        )
+        try {
+            val first = pool.acquire()
+            val waiting = async { pool.acquire() }
+            withTimeout(2_000) { timeout.await() }
+            pool.discard(first)
+            val replacement = withTimeout(2_000) { waiting.await() }
+            assertEquals(
+                listOf(
+                    SessionRequest.Required(ConnectionPreference.AUTO),
+                    SessionRequest.ExpandRelay,
+                    SessionRequest.Required(ConnectionPreference.ONLY_RELAY),
+                ),
+                requests,
+            )
+            pool.release(replacement)
+        } finally {
+            pool.close()
+        }
+    }
+
+    @Test
+    fun `the sole pending range can use a returned relay without waiting for its own dial`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+        val pool = SessionPool(
+            scope = this,
+            connector = SessionConnector { request ->
+                when (request) {
+                    is SessionRequest.Required -> first
+                    SessionRequest.ExpandRelay -> try {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    } finally {
+                        stopped.complete(Unit)
+                    }
+                }
+            },
+            maxDirectConnections = 2,
+        )
+        val held = pool.acquire()
+        val lastRange = async { pool.acquire() }
+        try {
+            withTimeout(2_000) { started.await() }
+            pool.release(held)
+            val reused = withTimeout(2_000) { lastRange.await() }
+            assertEquals(first, reused)
+            pool.release(reused)
+        } finally {
+            lastRange.cancelAndJoin()
+            pool.close()
+        }
+        assertTrue(stopped.isCompleted)
+        assertEquals(0, pool.stats().activeConnections)
     }
 
     @Test
     fun `a released relay serves waiters while expansion is still pending, then a timeout caps concurrency`() = runBlocking {
         val attempts = AtomicInteger()
+        val dialStarted = CompletableDeferred<Unit>()
         val releaseDial = CompletableDeferred<Unit>()
         val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 when (attempts.incrementAndGet()) {
                     1 -> first
                     2 -> {
+                        dialStarted.complete(Unit)
                         releaseDial.await()
                         throw ProtocolException.Timeout("second channel timed out")
                     }
@@ -266,14 +346,15 @@ class SessionPoolTest {
             maxDirectConnections = 4,
         )
         val held = pool.acquire()
-        val expansion = async(start = CoroutineStart.UNDISPATCHED) { pool.acquire() }
+        val firstWaiting = async(start = CoroutineStart.UNDISPATCHED) { pool.acquire() }
         val follower = async(start = CoroutineStart.UNDISPATCHED) { pool.acquire() }
         try {
+            withTimeout(2_000) { dialStarted.await() }
             pool.release(held)
-            assertEquals(first, withTimeout(2_000) { follower.await() })
+            assertEquals(first, withTimeout(2_000) { firstWaiting.await() })
             releaseDial.complete(Unit)
             pool.release(first)
-            assertEquals(first, expansion.await())
+            assertEquals(first, withTimeout(2_000) { follower.await() })
             assertEquals(2, attempts.get())
             pool.release(first)
         } finally {
@@ -286,16 +367,22 @@ class SessionPoolTest {
     fun `a failed expansion cannot hide authentication, cancellation or loss of the last channel`() = runBlocking {
         for (error in listOf(
             ProtocolException.RelayAuthFailed("rejected"),
+            ProtocolException.TlsHandshake("certificate mismatch"),
+            ProtocolException.RelayDeviceOffline("offline"),
+            ProtocolException.NetworkUnreachable("disconnected"),
             CancellationException("cancelled"),
             ProtocolException.Timeout("no remaining session"),
             ProtocolException.RelayDeviceBusy("no remaining session"),
         )) {
             val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+            val started = CompletableDeferred<Unit>()
             val finish = CompletableDeferred<Unit>()
             val attempts = AtomicInteger()
             val pool = SessionPool(
+                scope = this,
                 connector = SessionConnector {
                     if (attempts.incrementAndGet() == 1) first else {
+                        started.complete(Unit)
                         finish.await()
                         throw error
                     }
@@ -304,10 +391,14 @@ class SessionPoolTest {
             )
             val held = pool.acquire()
             val expansion = async(start = CoroutineStart.UNDISPATCHED) { runCatching { pool.acquire() } }
+            withTimeout(2_000) { started.await() }
             if (error is ProtocolException.RelayDeviceBusy) pool.discard(held)
             if (error is ProtocolException.Timeout) held.session.close()
             finish.complete(Unit)
-            assertEquals(error, withTimeout(2_000) { expansion.await() }.exceptionOrNull())
+            val failure = withTimeout(2_000) { expansion.await() }.exceptionOrNull()
+            // Coroutine stack-trace recovery may copy a CancellationException across the waiter boundary.
+            assertInstanceOf(error.javaClass, failure)
+            assertEquals(error.message, failure?.message)
             if (error !is ProtocolException.RelayDeviceBusy) pool.release(held)
             pool.close()
         }
@@ -320,6 +411,7 @@ class SessionPoolTest {
         val directDialRelease = CompletableDeferred<Unit>()
         val directCount = AtomicInteger(0)
         val directPool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 val n = directCount.incrementAndGet()
                 if (n == 2) {
@@ -352,6 +444,7 @@ class SessionPoolTest {
         val relayDialRelease = CompletableDeferred<Unit>()
         val relayCount = AtomicInteger(0)
         val relayPool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 val n = relayCount.incrementAndGet()
                 if (n == 2) {
@@ -414,6 +507,7 @@ class SessionPoolTest {
 
         val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 OpenedSession(
                     WindSendSession(
@@ -446,6 +540,7 @@ class SessionPoolTest {
         val attempts = AtomicInteger(0)
         val leaderEntered = CompletableDeferred<Unit>()
         val pool = SessionPool(
+            scope = this,
             connector = SessionConnector {
                 val n = attempts.incrementAndGet()
                 if (n == 1) {

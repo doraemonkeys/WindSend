@@ -81,13 +81,6 @@ class FileDownloader(
             ),
         )
 
-        val pool = SessionPool(
-            connector = connector,
-            maxDirectConnections = effectiveConcurrency,
-            maxRelayConnections = maxRelayConnections,
-            relayEndTimeoutMs = timeouts.probeMs,
-            trace = trace,
-        )
         val bufferPool = BoundedBufferPool(
             maxBuffers = effectiveConcurrency,
             bufferSize = streamBufferBytes,
@@ -136,6 +129,14 @@ class FileDownloader(
         }
 
         return withContext(DiagnosticOperationContext(trace.opId)) {
+            val pool = SessionPool(
+                scope = this,
+                connector = connector,
+                maxDirectConnections = effectiveConcurrency,
+                maxRelayConnections = maxRelayConnections,
+                relayEndTimeoutMs = timeouts.probeMs,
+                trace = trace,
+            )
             var createdEmptyDirCount = 0
             var skippedEmptyDirCount = 0
             try {
