@@ -1,5 +1,7 @@
 package com.doraemon.windsend.protocol.transport
 
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.discovery.LanProbePlan
@@ -28,7 +30,7 @@ import kotlin.test.assertTrue
 
 class TcpDialerTest {
     @Test
-    fun `a rejected network bind closes the socket and falls back on a tracked fresh socket`() = runBlocking {
+    fun `a rejected bind falls back on a fresh tracked socket`() = runBlocking(DiagnosticOperationContext("bind-denied")) {
         val recorder = DiagnosticRecorder()
         val sockets = mutableListOf<Socket>()
         lateinit var rejected: Socket
@@ -44,7 +46,26 @@ class TcpDialerTest {
                 assertTrue(live === sockets.single() && live.isConnected)
             }
         }
-        assertEquals("tcp.network.fallback_default", recorder.recentEvents().first().event)
+        val event = recorder.recentEvents().single()
+        assertEquals("bind-denied", event.opId)
+        assertEquals(DiagnosticLevel.INFO, event.level)
+        assertEquals("tcp.network.connected", event.event)
+        assertEquals("BYPASS_POLICY", event.fields["firstSource"])
+        assertEquals("FIRST_FAILED", event.fields["fallbackReason"])
+        assertEquals("SecurityException", event.fields["firstErrorType"])
+        assertEquals("SYSTEM", event.fields["selected"])
+        assertEquals("system", event.fields["selectedNetwork"])
+    }
+
+    @Test
+    fun `system-only dials never create route events even at trace level`() = runBlocking {
+        val recorder = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.TRACE)
+        val dialer = TcpDialer(diagnostics = recorder)
+        ServerSocket(0, 1, loopback).use { server ->
+            val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
+            dialer.connect(endpoint, ConnectionMode.DIRECT, deadline()) {}.close()
+        }
+        assertTrue(recorder.recentEvents().isEmpty())
     }
 
     @Test
@@ -223,7 +244,14 @@ class TcpDialerTest {
             assertEquals(1, summary.routeRetries)
             assertEquals(listOf(endpoint.host), hits)
             assertFalse(routes.plan(endpoint, ConnectionMode.DIRECT)!!.systemFirst)
-            TcpDialer(routes).connect(endpoint, ConnectionMode.DIRECT, deadline(), RouteAttempt(hint)) {}.close()
+            val recorder = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            TcpDialer(routes, recorder).connect(endpoint, ConnectionMode.DIRECT, deadline(), RouteAttempt(hint)) {}.close()
+            val event = recorder.recentEvents().single()
+            assertEquals(DiagnosticLevel.DEBUG, event.level)
+            assertEquals("DISCOVERY_HINT", event.fields["firstSource"])
+            assertEquals("false", event.fields["firstVerified"])
+            assertEquals("SYSTEM", event.fields["selected"])
+            assertFalse("fallbackReason" in event.fields)
             assertEquals(1, binds)
         }
     }

@@ -24,6 +24,11 @@ import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.RouteIdentity
+import com.doraemon.windsend.protocol.transport.SocketRoute
+import com.doraemon.windsend.protocol.transport.SocketRouteSelector
+import com.doraemon.windsend.protocol.transport.TcpDialer
+import com.doraemon.windsend.protocol.transport.TcpRoutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -46,6 +51,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicInteger
@@ -700,8 +707,17 @@ class LanDiscoveryAndExecutorTest {
             val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "nio-e2e.internal")
             MockWindSendTlsServer(certPair = certPair, serverDeviceName = "NioDesktop").use { server ->
                 val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+                // Even a fallback on every TLS verification must not flood the scan log.
+                val denied = object : SocketRoute {
+                    override val name = "wifi"
+                    override fun bind(socket: Socket) = throw SecurityException("bind denied")
+                    override suspend fun resolve(host: String): InetAddress = error("unexpected DNS")
+                }
+                val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(denied) })
                 val client = WindSendClient(
-                    connectionFactory = com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector(),
+                    connectionFactory = com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector(
+                        tcpDialer = TcpDialer(routes, diagnostics),
+                    ),
                     diagnostics = diagnostics,
                 )
                 val discovery = LanDiscoveryService(
@@ -735,6 +751,13 @@ class LanDiscoveryAndExecutorTest {
                 )
                 val foundIp = discovery.findServer(profile = profile, localDeviceName = "Pixel-E2E")
                 assertEquals("127.0.0.1", foundIp)
+                assertEquals(
+                    listOf(
+                        "discovery.discover.start", "discovery.discover.found",
+                        "discovery.find_server.start", "discovery.find_server.found",
+                    ),
+                    diagnostics.recentEvents().map { it.event },
+                )
             }
         }
 

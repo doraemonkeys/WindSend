@@ -1,5 +1,7 @@
 package com.doraemon.windsend.protocol.transport
 
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode.RELAY
 import kotlinx.coroutines.CompletableDeferred
@@ -50,10 +52,11 @@ class VerifiedRouteRaceTest {
         }
     }
     private val routes = TcpRoutes(SocketRouteSelector { _, _ ->
-        RouteIdentity(wifi.takeIf { allowPhysical })
+        if (allowPhysical) RouteIdentity(wifi, 3, 9) else RouteIdentity(null, 4, 10)
     }, ::nowNanos)
+    private val diagnostics = DiagnosticRecorder()
     private val dialer = TcpDialer(
-        routes,
+        routes, diagnostics,
         systemDns = HostResolver { _, _ ->
             lookups.add(Path.SYSTEM to clock.currentTime)
             systemDns()
@@ -108,6 +111,7 @@ class VerifiedRouteRaceTest {
                 assertSame(socket, handoffs.single())
             }
             assertEquals(listOf(Path.PHYSICAL to 0L), lookups)
+            assertTrue(diagnostics.recentEvents().isEmpty())
         }
 
     @Test
@@ -124,6 +128,16 @@ class VerifiedRouteRaceTest {
                 assertFalse(socket.isClosed)
             }
             assertEquals(listOf(Path.PHYSICAL to 0L, Path.SYSTEM to 1_000L), lookups)
+            val event = diagnostics.recentEvents().single()
+            assertEquals(DiagnosticLevel.INFO, event.level)
+            assertEquals("tcp.network.connected", event.event)
+            assertFalse(event.opId.isNullOrBlank())
+            assertEquals("VERIFIED_CACHE", event.fields["firstSource"])
+            assertEquals("PHYSICAL", event.fields["first"])
+            assertEquals("FIRST_PENDING", event.fields["fallbackReason"])
+            assertEquals("600", event.fields["remainingMsAtFallback"])
+            assertEquals("PHYSICAL", event.fields["selected"])
+            assertEquals("wifi", event.fields["selectedNetwork"])
         }
 
     @Test
@@ -143,7 +157,32 @@ class VerifiedRouteRaceTest {
         assertEquals(600L, clock.currentTime)
         assertEquals(listOf(Path.PHYSICAL to 0L, Path.SYSTEM to 450L), lookups)
         assertTrue(bindings.single().isClosed && handoffs.isEmpty())
+        val event = diagnostics.recentEvents().single()
+        assertEquals("tcp.network.failed", event.event)
+        assertEquals("FIRST_PENDING", event.fields["fallbackReason"])
+        assertEquals("150", event.fields["remainingMsAtFallback"])
+        assertEquals("SocketTimeoutException", event.fields["errorType"])
+        assertFalse("selected" in event.fields)
     }
+
+    @Test
+    fun `a relay deadline interrupting the race preserves the fallback context without naming a winner`() =
+        withVerifiedRoute(Path.PHYSICAL) { endpoint ->
+            physicalDns = { awaitCancellation() }
+            systemDns = { awaitCancellation() }
+            val deadline = ConnectionDeadline.after(600, ::nowNanos)
+            assertFailsWith<SocketTimeoutException> {
+                deadline.withSocketDeadline(dispatcher) { track ->
+                    dialer.connect(endpoint, RELAY, deadline, trackSocket = track)
+                }
+            }
+            val event = diagnostics.recentEvents().single()
+            assertEquals(DiagnosticLevel.INFO, event.level)
+            assertEquals("tcp.network.interrupted", event.event)
+            assertEquals("TIMEOUT", event.fields["reason"])
+            assertEquals("150", event.fields["remainingMsAtFallback"])
+            assertFalse("selected" in event.fields)
+        }
 
     @Test
     fun `revocation during bind prevents a new network DNS request`() =
@@ -152,6 +191,14 @@ class VerifiedRouteRaceTest {
             connect(endpoint, 2_000).use { assertSame(it, handoffs.single()) }
             assertEquals(listOf(Path.SYSTEM to 0L), lookups)
             assertTrue(bindings.single().isClosed)
+            val fields = diagnostics.recentEvents().single().fields
+            assertEquals("wifi", fields["plannedPhysicalNetwork"])
+            assertEquals("3", fields["plannedNetworkGeneration"])
+            assertEquals("9", fields["plannedRouteRevision"])
+            assertEquals("SYSTEM", fields["selected"])
+            assertEquals("system", fields["selectedNetwork"])
+            assertEquals("4", fields["selectedNetworkGeneration"])
+            assertEquals("10", fields["selectedRouteRevision"])
         }
 
     @Test
@@ -180,6 +227,7 @@ class VerifiedRouteRaceTest {
             val pending = async { connect(endpoint, 2_000) }
             started.await()
             pending.cancelAndJoin()
+            assertTrue(diagnostics.recentEvents().isEmpty())
             assertTrue(bindings.single().isClosed && handoffs.isEmpty())
             assertTrue(routes.plan(endpoint, RELAY)!!.verified)
         }

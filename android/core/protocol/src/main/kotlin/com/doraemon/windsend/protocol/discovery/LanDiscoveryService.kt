@@ -10,6 +10,7 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transport.AggregateRouteDiagnostics
 import com.doraemon.windsend.protocol.transport.RouteAttempt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -338,7 +339,7 @@ class LanDiscoveryService(
         val reachableChannel = Channel<TcpReachableHost>(Channel.UNLIMITED)
         val workerCount = minOf(maxConcurrency, MAX_VERIFY_CONCURRENCY).coerceAtLeast(1)
 
-        val scanJob = launch {
+        val scanJob = launch(AggregateRouteDiagnostics) {
             supervisorScope {
                 launch(scanDispatcher) {
                     try {
@@ -402,7 +403,7 @@ class LanDiscoveryService(
         val probesStarted = AtomicInteger(0)
 
         val completedWithinDeadline = withTimeoutOrNull(scanDeadlineMs) {
-            val scanJob = launch {
+            val scanJob = launch(AggregateRouteDiagnostics) {
                 supervisorScope {
                     fun launchWave(ips: List<String>, waveName: String): List<Job> {
                         return ips.map { ip ->

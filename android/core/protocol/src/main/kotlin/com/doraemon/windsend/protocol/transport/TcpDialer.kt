@@ -1,9 +1,6 @@
 package com.doraemon.windsend.protocol.transport
 
-import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
-import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CoroutineDispatcher
@@ -44,41 +41,19 @@ class TcpDialer(
         val plan = routes.plan(endpoint, mode, identity, attempt.hint)
             ?: return dial(endpoint, null, identity.generation, deadline, trackSocket)
         val fallbackDelayMs = plan.fallbackDelayMs(deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
-        val opId = currentDiagnosticOpId() ?: diagnostics?.nextOperationId()
-        val fields = mapOf(
-            "mode" to mode.wireTag,
-            "network" to requireNotNull(identity.physical).name,
-            "generation" to identity.generation.toString(),
-            "epoch" to identity.epoch.toString(),
-            "fallbackDelayMs" to fallbackDelayMs.toString(),
-            "first" to plan.first.name,
-            "verified" to plan.verified.toString(),
-        )
-        fun logFallback(error: Throwable?) {
-            val remaining = deadline.remainingMillis()
-            diagnostics?.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.CONNECTION,
-                event = if (plan.systemFirst) "tcp.network.retry_physical" else "tcp.network.fallback_default",
-                opId = opId,
-                fields = fields + mapOf(
-                    "cause" to (error?.javaClass?.simpleName ?: "pending"),
-                    "remainingMs" to remaining.toString(),
-                ),
-            )
+        val trace = if (diagnostics != null && currentCoroutineContext()[AggregateRouteDiagnostics] == null) {
+            TcpRouteTrace(diagnostics, plan, fallbackDelayMs)
+        } else null
+        val winner = try {
+            race(plan, deadline, fallbackDelayMs, trackSocket, trace)
+        } catch (err: Exception) {
+            trace?.failed(err)
+            throw err
         }
-
-        val winner = race(plan, deadline, fallbackDelayMs, trackSocket, ::logFallback)
         // A fallback on a newly selected system network says nothing about the original path.
         attempt.selected(winner.identity)
         if (winner.identity == identity) attempt.connected(routes, plan, winner.path)
-        diagnostics?.record(
-            level = DiagnosticLevel.DEBUG,
-            stage = DiagnosticStage.CONNECTION,
-            event = "tcp.network.connected",
-            opId = opId,
-            fields = fields + mapOf("selected" to winner.path.name, "generation" to winner.identity.generation.toString()),
-        )
+        trace?.connected(winner.path, winner.identity)
         return winner.socket
     }
 
@@ -112,7 +87,7 @@ class TcpDialer(
         deadline: ConnectionDeadline,
         fallbackDelayMs: Long,
         trackSocket: (Socket) -> Unit,
-        onFallback: (Throwable?) -> Unit,
+        trace: TcpRouteTrace?,
     ): Connected {
         val firstSocket = AtomicReference<Socket>()
         val nextSocket = AtomicReference<Socket>()
@@ -138,7 +113,7 @@ class TcpDialer(
                         deadline.remainingMillis() == 0 -> first.await().getOrThrow()
                         plan.systemFirst && !routes.current(plan) -> first.await().getOrThrow()
                         else -> {
-                            onFallback(early?.exceptionOrNull())
+                            trace?.fallbackStarted(early?.exceptionOrNull(), deadline.remainingMillis())
                             val second = start(plan.fallback, nextSocket)
                             try {
                                 select<Connected> {

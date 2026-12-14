@@ -40,7 +40,18 @@ internal enum class Path { PHYSICAL, SYSTEM }
 /** A port answering the discovery scan is a hint for its own verifier only. */
 class RouteHint internal constructor(internal val key: RouteKey, internal val path: Path)
 
-internal data class RoutePlan(val key: RouteKey, val first: Path, val verified: Boolean) {
+internal enum class RouteSource { DISCOVERY_HINT, VERIFIED_CACHE, BYPASS_POLICY }
+
+internal data class RoutePlan(val key: RouteKey, private val hinted: Path?, private val verifiedPath: Path?) {
+    // A discovery hint takes precedence but only a matching cached verification earns a longer lead.
+    val first = hinted ?: verifiedPath ?: Path.PHYSICAL
+    val verified get() = first == verifiedPath
+    val firstSource get() = when {
+        hinted != null -> RouteSource.DISCOVERY_HINT
+        verifiedPath != null -> RouteSource.VERIFIED_CACHE
+        else -> RouteSource.BYPASS_POLICY
+    }
+
     val systemFirst get() = first == Path.SYSTEM
     val fallback get() = if (systemFirst) Path.PHYSICAL else Path.SYSTEM
     fun route(path: Path) = if (path == Path.SYSTEM) null else requireNotNull(key.identity.physical)
@@ -141,8 +152,7 @@ class TcpRoutes(
         val cached = synchronized(preferences) {
             preferences[key]?.takeIf { nowNanos() - it.verifiedAt < PREFERENCE_TTL_NANOS }
         }
-        val first = hint?.takeIf { it.key == key }?.path ?: cached?.path ?: Path.PHYSICAL
-        return RoutePlan(key, first, cached?.path == first)
+        return RoutePlan(key, hint?.takeIf { it.key == key }?.path, cached?.path)
     }
 
     internal fun current(plan: RoutePlan): Boolean =
