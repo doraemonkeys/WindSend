@@ -6,6 +6,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transport.ConnectionDeadline
 import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.ReadTimeout
 import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.RouteOutcome
 import com.doraemon.windsend.protocol.transport.TcpDialer
@@ -53,6 +54,10 @@ interface TransportConnection : Closeable {
 }
 
 interface TlsConnectionFactory {
+    /**
+     * [connectTimeoutMs] covers route selection, DNS and TCP. Direct TLS uses the remaining
+     * time per read, so callers needing a total limit must bound the enclosing operation.
+     */
     suspend fun connect(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
@@ -126,18 +131,18 @@ class JvmTlsSocketConnector(
 
                 var networkGeneration: Long? = null
                 try {
-                    val deadline = ConnectionDeadline.after(connectTimeoutMs.toLong(), nowNanos)
+                    val tcpDeadline = ConnectionDeadline.after(connectTimeoutMs.toLong(), nowNanos)
                     val pinned = when (trustPolicy) {
                         is TlsTrustPolicy.PinnedCa -> getOrCompilePinnedTls(trustPolicy.caCertificatePem)
                         TlsTrustPolicy.BootstrapPairing -> null
                     }
-                    val target = tcpDialer.selectTarget(endpoint, ConnectionMode.DIRECT, deadline)
+                    val target = tcpDialer.selectTarget(endpoint, ConnectionMode.DIRECT, tcpDeadline)
                     networkGeneration = target.identity.networkGeneration
                     val tcp = tcpDialer.connect(target, hint, activeSocket::set)
                     networkGeneration = tcp.networkGeneration
                     val connection = try {
-                        deadline.requireMillis("TLS handshake deadline exceeded after TCP connect")
-                        wrapSocketWithTls(tcp.value, endpoint.port, pinned, endpoint.host, deadline, activeSocket::set)
+                        val readTimeout = tcpDeadline.snapshotReadTimeout("Direct connect budget exhausted before TLS")
+                        wrapSocketWithTls(tcp.value, endpoint.port, pinned, endpoint.host, readTimeout, activeSocket::set)
                     } catch (err: Throwable) {
                         runCatching { tcp.value.close() }
                         currentCoroutineContext().ensureActive()
@@ -180,7 +185,7 @@ class JvmTlsSocketConnector(
                     endpointPort = peerLabel.port,
                     compiledPinned = getOrCompilePinnedTls(trustPolicy.caCertificatePem),
                     fallbackHost = peerLabel.host,
-                    deadline = deadline,
+                    readTimeout = deadline.snapshotReadTimeout("Relay TLS deadline exceeded"),
                     trackSocket = track,
                 )
             }
@@ -196,7 +201,7 @@ class JvmTlsSocketConnector(
         endpointPort: Int,
         compiledPinned: CompiledPinnedTls?,
         fallbackHost: String,
-        deadline: ConnectionDeadline,
+        readTimeout: ReadTimeout,
         trackSocket: (Socket) -> Unit,
     ): TransportConnection {
         var sslSocket: SSLSocket? = null
@@ -236,9 +241,8 @@ class JvmTlsSocketConnector(
                 }
             }
             wrapped.sslParameters = params
-            wrapped.soTimeout = deadline.requireMillis("TLS handshake deadline exceeded")
+            wrapped.soTimeout = readTimeout.millis
             wrapped.startHandshake()
-            deadline.requireMillis("TLS handshake deadline exceeded")
 
             val peerCerts = runCatching {
                 wrapped.session.peerCertificates.filterIsInstance<X509Certificate>()

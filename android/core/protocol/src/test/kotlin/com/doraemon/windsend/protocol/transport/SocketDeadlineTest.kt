@@ -25,9 +25,10 @@ class SocketDeadlineTest {
         var now = Long.MAX_VALUE
         val deadline = ConnectionDeadline.after(1) { now }
         now += 999_999
-        assertEquals(1, deadline.requireMillis("test"))
+        val timeout = deadline.snapshotReadTimeout("test")
         now++
-        assertFailsWith<SocketTimeoutException> { deadline.requireMillis("test") }
+        assertFailsWith<SocketTimeoutException> { deadline.snapshotReadTimeout("test") }
+        assertEquals(1, timeout.millis)
     }
 
     @Test
