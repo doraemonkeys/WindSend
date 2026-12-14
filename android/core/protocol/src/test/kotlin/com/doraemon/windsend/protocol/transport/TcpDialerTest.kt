@@ -3,9 +3,13 @@ package com.doraemon.windsend.protocol.transport
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.discovery.LanProbePlan
 import com.doraemon.windsend.protocol.discovery.NioLanTcpProber
+import com.doraemon.windsend.protocol.discovery.TcpReachableHost
+import com.doraemon.windsend.protocol.discovery.TcpScanListener
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -104,15 +108,32 @@ class TcpDialerTest {
                 RouteIdentity(route)
             }
             ServerSocket(0, 1, loopback).use { server ->
-                val summary = NioLanTcpProber(routes = TcpRoutes(routes)).scanReachable(
-                    plan = LanProbePlan(listOf(loopback.hostAddress), emptyList()),
-                    port = server.localPort,
-                    tcpConnectTimeoutMs = 600,
-                    scanDeadlineMs = 1_500,
-                ) {}
+                val summary = NioLanTcpProber(routes = TcpRoutes(routes)).scanLoopback(server) {}
+                assertEquals(if (denied) 1 else 0, summary.routeRetries)
                 assertEquals(1, summary.tcpHits)
                 assertEquals(1, binds)
             }
+        }
+    }
+
+    @Test
+    fun `discovery rechecks bypass after bind and falls back without a stale hint`() = runBlocking {
+        lateinit var bound: Socket
+        var allowPhysical = true
+        val route = TestRoute { socket ->
+            bound = socket
+            allowPhysical = false
+        }
+        val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route.takeIf { allowPhysical }) })
+        ServerSocket(0, 1, loopback).use { server ->
+            val hits = mutableListOf<TcpReachableHost>()
+            val summary = NioLanTcpProber(routes = routes).scanLoopback(server) { hits.add(it) }
+
+            assertTrue(bound.isClosed)
+            assertNull(bound.remoteSocketAddress, "The revoked socket must never connect")
+            assertEquals(1, summary.routeRetries)
+            assertEquals(1, summary.tcpHits)
+            assertNull(hits.single().hint)
         }
     }
 
@@ -237,9 +258,10 @@ class TcpDialerTest {
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
             val hits = mutableListOf<String>()
             var hint: RouteHint? = null
-            val summary = prober.scanReachable(
-                LanProbePlan(listOf(endpoint.host), emptyList()), endpoint.port, 600, 1_500,
-            ) { hits.add(it.ip); hint = it.hint }
+            val summary = prober.scanLoopback(server) {
+                hits.add(it.ip)
+                hint = it.hint
+            }
             assertEquals(1, summary.probesStarted)
             assertEquals(1, summary.routeRetries)
             assertEquals(listOf(endpoint.host), hits)
@@ -255,6 +277,15 @@ class TcpDialerTest {
             assertEquals(1, binds)
         }
     }
+
+    private suspend fun NioLanTcpProber.scanLoopback(server: ServerSocket, listener: TcpScanListener) =
+        scanReachable(
+            plan = LanProbePlan(listOf(loopback.hostAddress), emptyList()),
+            port = server.localPort,
+            tcpConnectTimeoutMs = ClientTimeouts.DEFAULT_LAN_TCP_PROBE_TIMEOUT_MS,
+            scanDeadlineMs = LanDiscoveryService.DEFAULT_SCAN_DEADLINE_MS,
+            listener = listener,
+        )
 
     private class TestRoute(
         val lookup: suspend () -> InetAddress = { error("unexpected DNS lookup") },

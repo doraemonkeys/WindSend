@@ -285,6 +285,10 @@ class NioLanTcpProber(
         return try {
             probe.route?.bind(channel.socket())
             channel.configureBlocking(false)
+            // Binding can outlive consent. Let the scheduler retry on a fresh system socket.
+            if (probe.path == Path.PHYSICAL && !routes.current(checkNotNull(probe.plan))) {
+                return ProbeLaunchOutcome.FAILED_IMMEDIATELY
+            }
             if (channel.connect(probe.address)) {
                 ProbeLaunchOutcome.CONNECTED_IMMEDIATELY
             } else {
