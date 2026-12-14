@@ -17,8 +17,10 @@ import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.InMemoryDeviceStore
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
 import com.doraemon.windsend.protocol.device.NetworkSnapshot
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
@@ -57,6 +59,7 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class LanDiscoveryAndExecutorTest {
@@ -216,7 +219,7 @@ class LanDiscoveryAndExecutorTest {
     fun `executor retries once with single-flight LAN rediscovery and skips non-rediscovery errors`() =
         runBlocking {
             val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "exec.internal")
-            val profileRef = AtomicReference(
+            val profiles = InMemoryDeviceStore(
                 DeviceProfile(
                     id = "dev-exec",
                     name = "Desktop",
@@ -234,16 +237,16 @@ class LanDiscoveryAndExecutorTest {
                 override suspend fun pairAt(endpoint: DeviceEndpoint, localDeviceName: String, timeoutMs: Int) =
                     error("unused")
 
-                override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): String {
+                override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): VerifiedLanEndpoint {
                     findCalls.incrementAndGet()
                     delay(40)
-                    return "192.168.1.88"
+                    return VerifiedLanEndpoint(DeviceEndpoint("192.168.1.88", profile.port), 0L)
                 }
             }
 
             val diagnostics = DiagnosticRecorder()
             val registry = DeviceRuntimeRegistry()
-            val executor = DeviceActionExecutor(fakeDiscovery, registry, diagnostics)
+            val executor = DeviceActionExecutor(fakeDiscovery, registry, diagnostics, profiles)
 
             // Two concurrent failing actions on the same device share ONE single-flight findServer scan.
             val results = listOf(
@@ -252,10 +255,6 @@ class LanDiscoveryAndExecutorTest {
                         deviceId = "dev-exec",
                         actionName = "copy",
                         localDeviceName = "Pixel",
-                        resolveProfile = { profileRef.get() },
-                        onIpDiscovered = { old, ip ->
-                            old.withUpdatedIp(ip).also { profileRef.set(it) }
-                        },
                     ) { profile ->
                         if (profile.ip == "192.168.1.10") {
                             throw ProtocolException.NetworkUnreachable("stale IP")
@@ -268,10 +267,6 @@ class LanDiscoveryAndExecutorTest {
                         deviceId = "dev-exec",
                         actionName = "pasteText",
                         localDeviceName = "Pixel",
-                        resolveProfile = { profileRef.get() },
-                        onIpDiscovered = { old, ip ->
-                            old.withUpdatedIp(ip).also { profileRef.set(it) }
-                        },
                     ) { profile ->
                         if (profile.ip == "192.168.1.10") {
                             throw ProtocolException.Timeout("stale IP timeout")
@@ -283,7 +278,8 @@ class LanDiscoveryAndExecutorTest {
 
             assertEquals(listOf("copied-from-192.168.1.88", "pasted-to-192.168.1.88"), results)
             assertEquals(1, findCalls.get(), "Concurrent rediscoveries must deduplicate into one scan")
-            assertEquals("192.168.1.88", profileRef.get().ip)
+            assertEquals(1, profiles.updates, "Followers share the commit as well as the scan")
+            assertEquals("192.168.1.88", profiles.profile.ip)
 
             // Non-rediscovery error (TLS mismatch) must NOT trigger findServer
             assertThrows(ProtocolException.TlsHandshake::class.java) {
@@ -292,8 +288,6 @@ class LanDiscoveryAndExecutorTest {
                         deviceId = "dev-exec",
                         actionName = "copy",
                         localDeviceName = "Pixel",
-                        resolveProfile = { profileRef.get() },
-                        onIpDiscovered = { old, ip -> old.withUpdatedIp(ip) },
                     ) {
                         throw ProtocolException.TlsHandshake("cert mismatch")
                     }
@@ -302,15 +296,13 @@ class LanDiscoveryAndExecutorTest {
             assertEquals(1, findCalls.get())
 
             // autoSelect = false must NOT trigger findServer
-            profileRef.set(profileRef.get().copy(autoSelect = false))
+            profiles.profile = profiles.profile.copy(autoSelect = false)
             assertThrows(ProtocolException.NetworkUnreachable::class.java) {
                 runBlocking {
                     executor.execute(
                         deviceId = "dev-exec",
                         actionName = "copy",
                         localDeviceName = "Pixel",
-                        resolveProfile = { profileRef.get() },
-                        onIpDiscovered = { old, ip -> old.withUpdatedIp(ip) },
                     ) {
                         throw ProtocolException.NetworkUnreachable("offline")
                     }
@@ -367,7 +359,7 @@ class LanDiscoveryAndExecutorTest {
                         runCatching { clientToServerOut.close() }
                         runCatching { serverToClientIn.close() }
                     }
-                }, 0L)
+                }, 7L)
             }
         }
 
@@ -389,7 +381,7 @@ class LanDiscoveryAndExecutorTest {
         )
 
         val discovered = discovery.findServer(profile, "Pixel")
-        assertEquals("10.0.0.42", discovered)
+        assertEquals(VerifiedLanEndpoint(DeviceEndpoint("10.0.0.42", profile.port), 7L), discovered)
         assertNull(
             LanDiscoveryService(
                 client = WindSendClient(fakeFactory, diagnostics),
@@ -405,6 +397,7 @@ class LanDiscoveryAndExecutorTest {
     @Test
     fun `propagates single correlated opId across executor, client RPC, LAN rediscovery, and retry`() =
         runBlocking {
+            val generation = AtomicLong(1L)
             val certPair = TestCertificateAuthority.generateWindSendPair(fakeDomain = "trace-chain.internal")
             val cipher = AesGcmCipher.fromHex(MockWindSendTlsServer.DEFAULT_SECRET_KEY_HEX)
             val fakeFactory = object : TlsConnectionFactory {
@@ -415,8 +408,10 @@ class LanDiscoveryAndExecutorTest {
                     hint: RouteHint?,
                 ): NetworkResult<TransportConnection> {
                     if (endpoint.host != "10.0.0.42") {
-                        return NetworkResult.Failure(ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}"), 0L)
+                        return NetworkResult.Failure(ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}"), generation.get())
                     }
+                    // Route readiness completes between starting the scan and dialing the verifier.
+                    generation.set(2L)
                     val clientToServerOut = PipedOutputStream()
                     val clientToServerIn = PipedInputStream(clientToServerOut)
                     val serverToClientOut = PipedOutputStream()
@@ -468,7 +463,7 @@ class LanDiscoveryAndExecutorTest {
                             runCatching { clientToServerOut.close() }
                             runCatching { serverToClientIn.close() }
                         }
-                    }, 0L)
+                    }, generation.get())
                 }
             }
 
@@ -482,8 +477,7 @@ class LanDiscoveryAndExecutorTest {
                 diagnostics = diagnostics,
                 tcpProber = LanTcpProber.Direct,
             )
-            val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics)
-            val profileRef = AtomicReference(
+            val profiles = InMemoryDeviceStore(
                 DeviceProfile(
                     id = "dev-chain",
                     name = "Desktop",
@@ -494,13 +488,15 @@ class LanDiscoveryAndExecutorTest {
                 ),
             )
 
+            val executor = DeviceActionExecutor(
+                discovery, DeviceRuntimeRegistry(), diagnostics, profiles,
+                NetworkEnvironmentProvider { NetworkSnapshot(generation.get()) },
+            )
             val payload = withContext(DiagnosticOperationContext("trace-op-99")) {
                 executor.execute(
                     deviceId = "dev-chain",
                     actionName = "copy",
                     localDeviceName = "Pixel",
-                    resolveProfile = { profileRef.get() },
-                    onIpDiscovered = { old, ip -> old.withUpdatedIp(ip).also(profileRef::set) },
                 ) { current ->
                     client.copy(profile = current, localDeviceName = "Pixel")
                 }
@@ -513,6 +509,11 @@ class LanDiscoveryAndExecutorTest {
             assertTrue("rpc.copy.failed" in eventNames)
             assertTrue("discovery.find_server.start" in eventNames)
             assertTrue("discovery.find_server.found" in eventNames)
+            val accepted = correlated.single { it.event == "device_action.rediscover.accepted" }
+            assertEquals("1", accepted.fields["scanGeneration"])
+            assertEquals("2", accepted.fields["verifiedGeneration"])
+            assertEquals("2", accepted.fields["currentGeneration"])
+            assertEquals("10.0.0.42", profiles.profile.ip)
             assertTrue("rpc.copy.complete" in eventNames)
             assertTrue("device_action.copy.complete" in eventNames)
             assertTrue(
@@ -750,8 +751,8 @@ class LanDiscoveryAndExecutorTest {
                     trustedCertificatePem = matched.caCertificatePem,
                     autoSelect = true,
                 )
-                val foundIp = discovery.findServer(profile = profile, localDeviceName = "Pixel-E2E")
-                assertEquals("127.0.0.1", foundIp)
+                val verified = discovery.findServer(profile = profile, localDeviceName = "Pixel-E2E")
+                assertEquals(VerifiedLanEndpoint(DeviceEndpoint("127.0.0.1", server.port), 0L), verified)
                 assertEquals(
                     listOf(
                         "discovery.discover.start", "discovery.discover.found",
@@ -775,31 +776,29 @@ class LanDiscoveryAndExecutorTest {
         val discovery = object : DeviceDiscoveryService {
             override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) = error("unused")
             override suspend fun pairAt(endpoint: DeviceEndpoint, localDeviceName: String, timeoutMs: Int) = error("unused")
-            override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): String {
-                if (generation == 2L) return "192.168.2.22"
+            override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): VerifiedLanEndpoint {
+                if (generation == 2L) return VerifiedLanEndpoint(DeviceEndpoint("192.168.2.22"), 2L)
                 oldStarted.complete(Unit)
                 releaseOld.await()
-                return "192.168.1.11"
+                return VerifiedLanEndpoint(DeviceEndpoint("192.168.1.11"), 1L)
             }
         }
+        val profiles = InMemoryDeviceStore(profile)
         val executor = DeviceActionExecutor(
-            discovery, registry, DiagnosticRecorder(), NetworkEnvironmentProvider { NetworkSnapshot(generation) },
+            discovery, registry, DiagnosticRecorder(), profiles, NetworkEnvironmentProvider { NetworkSnapshot(generation) },
         )
-        val learned = mutableListOf<String>()
-        suspend fun scan() = executor.tryBackgroundRediscovery(profile, "Pixel") { device, address ->
-            learned.add(address)
-            device.withUpdatedIp(address)
-        }
+        suspend fun scan() = executor.tryBackgroundRediscovery(profile, "Pixel")
         val old = async { scan() }
         oldStarted.await()
         generation = 2L
-        assertEquals("192.168.2.22", withTimeout(2000) { scan() })
+        assertEquals("192.168.2.22", withTimeout(2000) { scan() }?.endpoint?.host)
         val state = registry.stateFor(profile.id)
         state.recordDirectFailure(DiagnosticErrorKind.TIMEOUT, 100, generation)
         state.recordRelaySuccess(101, generation)
         releaseOld.complete(Unit)
         assertNull(old.await())
-        assertEquals(listOf("192.168.2.22"), learned)
+        assertEquals("192.168.2.22", profiles.profile.ip)
+        assertEquals(1, profiles.updates)
         assertTrue(state.shouldPreferRelayFirst(102, generation))
     }
 
@@ -808,13 +807,14 @@ class LanDiscoveryAndExecutorTest {
         val state = com.doraemon.windsend.protocol.device.DeviceConnectionState()
         val scanCalls = AtomicInteger(0)
         val leaderStarted = CompletableDeferred<Unit>()
+        fun verified(ip: String) = VerifiedLanEndpoint(DeviceEndpoint(ip), 1L)
 
         val leader = launch(Dispatchers.Default) {
             state.runSingleFlightRediscovery(1) {
                 scanCalls.incrementAndGet()
                 leaderStarted.complete(Unit)
                 delay(5_000L)
-                "192.168.1.2"
+                verified("192.168.1.2")
             }
         }
         leaderStarted.await()
@@ -822,7 +822,7 @@ class LanDiscoveryAndExecutorTest {
         val follower = async(Dispatchers.Default) {
             state.runSingleFlightRediscovery(1) {
                 scanCalls.incrementAndGet()
-                "192.168.1.99"
+                verified("192.168.1.99")
             }
         }
         delay(30L)
@@ -830,12 +830,12 @@ class LanDiscoveryAndExecutorTest {
         leader.join()
 
         val discovered = withTimeout(2_000L) { follower.await() }
-        assertEquals("192.168.1.99", discovered)
+        assertEquals(verified("192.168.1.99"), discovered)
         assertEquals(2, scanCalls.get())
 
         // Subsequent scan must not be stuck on any stale inFlightRediscovery reference.
-        val next = state.runSingleFlightRediscovery(1) { "192.168.1.100" }
-        assertEquals("192.168.1.100", next)
+        val next = state.runSingleFlightRediscovery(1) { verified("192.168.1.100") }
+        assertEquals(verified("192.168.1.100"), next)
     }
 
     private fun scriptedMatchConnection(

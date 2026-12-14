@@ -53,7 +53,6 @@ class TransferCoordinator(
     private val downloader: FileDownloader,
     private val destinationFactoryProvider: () -> DownloadDestinationFactory,
     private val devices: StateFlow<DeviceStoreState>,
-    private val onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
     private val localDeviceNameProvider: () -> String,
     private val connectorFactory: (DeviceProfile, String, Boolean) -> SessionConnector,
     private val downloadClipboard: DownloadClipboard,
@@ -331,8 +330,6 @@ class TransferCoordinator(
                     deviceId = deviceId,
                     actionName = "pasteFile",
                     localDeviceName = localName,
-                    resolveProfile = { resolveProfile(deviceId) },
-                    onIpDiscovered = onIpDiscovered,
                     // Skip LAN rediscovery if the peer already accepted uploadInfo on this IP;
                     // mid-stream socket drops mean the link broke, not that the host changed IP.
                     canRestart = { !opAccepted },
@@ -450,8 +447,6 @@ class TransferCoordinator(
                 deviceId = deviceId,
                 actionName = "download",
                 localDeviceName = localName,
-                resolveProfile = { resolveProfile(deviceId) },
-                onIpDiscovered = onIpDiscovered,
                 canRestart = { !firstResponseAccepted },
             ) { currentProfile ->
                 firstResponseAccepted = false

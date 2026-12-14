@@ -77,3 +77,12 @@ data class DeviceEndpoint(
         }
     }
 }
+
+/** The generation belongs to the connection that completed the authenticated ping. */
+data class VerifiedLanEndpoint(
+    val endpoint: DeviceEndpoint,
+    val networkGeneration: Long,
+) {
+    fun isCurrent(network: NetworkSnapshot): Boolean =
+        network.hasLanTransport && network.generation == networkGeneration
+}

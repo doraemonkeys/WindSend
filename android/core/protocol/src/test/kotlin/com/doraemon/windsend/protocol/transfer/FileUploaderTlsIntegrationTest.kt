@@ -9,8 +9,11 @@ import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.client.mapSessionIoError
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.InMemoryDeviceStore
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSource
@@ -336,7 +339,7 @@ class FileUploaderTlsIntegrationTest {
                     error("unused")
 
                 override suspend fun pairAt(
-                    endpoint: com.doraemon.windsend.protocol.device.DeviceEndpoint,
+                    endpoint: DeviceEndpoint,
                     localDeviceName: String,
                     timeoutMs: Int,
                 ) = error("unused")
@@ -345,12 +348,11 @@ class FileUploaderTlsIntegrationTest {
                     profile: DeviceProfile,
                     localDeviceName: String,
                     probeTimeoutMs: Int,
-                ): String {
+                ): VerifiedLanEndpoint {
                     rediscoveryCalls.incrementAndGet()
-                    return "127.0.0.1"
+                    return VerifiedLanEndpoint(DeviceEndpoint("127.0.0.1", profile.port), 0L)
                 }
             }
-            val executor = DeviceActionExecutor(fakeDiscovery, DeviceRuntimeRegistry(), diagnostics)
 
             // 1. Stale IP before uploadInfo succeeds -> rediscovers and retries with re-opened source.
             val staleProfile = createProfile(certPair.caPem, server.port, ip = "127.0.0.254")
@@ -371,14 +373,13 @@ class FileUploaderTlsIntegrationTest {
                 ),
             )
 
-            var activeProfile = staleProfile
+            val profiles = InMemoryDeviceStore(staleProfile)
+            val executor = DeviceActionExecutor(fakeDiscovery, DeviceRuntimeRegistry(), diagnostics, profiles)
             var opAccepted = false
             val result = executor.execute(
                 deviceId = staleProfile.id,
                 actionName = "pasteFile",
                 localDeviceName = "Pixel-9",
-                resolveProfile = { activeProfile },
-                onIpDiscovered = { p, newIp -> p.withUpdatedIp(newIp).also { activeProfile = it } },
                 canRestart = { !opAccepted },
             ) { current ->
                 opAccepted = false
@@ -397,7 +398,7 @@ class FileUploaderTlsIntegrationTest {
             }
 
             assertEquals(1, rediscoveryCalls.get())
-            assertEquals("127.0.0.1", activeProfile.ip)
+            assertEquals("127.0.0.1", profiles.profile.ip)
             assertEquals(1, result.fileCount)
             assertEquals(1, opens.get(), "Lazy source should only open after uploadInfo succeeds")
 
@@ -406,11 +407,9 @@ class FileUploaderTlsIntegrationTest {
             var acceptedSecond = false
             val failed = runCatching {
                 executor.execute(
-                    deviceId = activeProfile.id,
+                    deviceId = profiles.profile.id,
                     actionName = "pasteFile",
                     localDeviceName = "Pixel-9",
-                    resolveProfile = { activeProfile },
-                    onIpDiscovered = { p, newIp -> p.withUpdatedIp(newIp) },
                     canRestart = { !acceptedSecond },
                 ) { current ->
                     acceptedSecond = false

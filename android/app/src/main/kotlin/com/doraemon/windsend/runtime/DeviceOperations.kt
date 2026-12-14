@@ -184,9 +184,6 @@ class DeviceOperations(
             actionExecutor.tryBackgroundRediscovery(
                 profile = profile,
                 localDeviceName = localDeviceName,
-                onIpDiscovered = { stale, newIp ->
-                    deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
-                },
             )
         }
     }
@@ -219,19 +216,12 @@ class DeviceOperations(
             relaySecretKey = draftProfile.relaySecretKey,
             enableRelay = draftProfile.enableRelay,
         )
-        val pushProfile = if (draftProfile.hasDirectEndpoint) {
-            draftProfile.copy(onlyUseRelay = false)
-        } else {
-            draftProfile
-        }
         actionExecutor.execute(
             deviceId = draftProfile.id,
             actionName = "setRelayServer",
             localDeviceName = localName,
-            resolveProfile = { pushProfile },
-            onIpDiscovered = { profile, newIp ->
-                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) }
-                profile.withUpdatedIp(newIp)
+            profileForAction = { profile ->
+                if (profile.hasDirectEndpoint) profile.copy(onlyUseRelay = false) else profile
             },
         ) { target ->
             client.setRelayServer(
@@ -249,8 +239,6 @@ class DeviceOperations(
             deviceId = deviceId,
             actionName = "ping",
             localDeviceName = localName,
-            resolveProfile = { deviceRepository.findById(deviceId) },
-            onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
             client.ping(profile = profile, localDeviceName = localName)
         }
@@ -266,8 +254,6 @@ class DeviceOperations(
             deviceId = deviceId,
             actionName = "copy",
             localDeviceName = localName,
-            resolveProfile = { deviceRepository.findById(deviceId) },
-            onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
             peerDeviceName = profile.name
             client.copy(profile = profile, localDeviceName = localName)
@@ -299,8 +285,6 @@ class DeviceOperations(
             deviceId = deviceId,
             actionName = "pasteText",
             localDeviceName = localName,
-            resolveProfile = { deviceRepository.findById(deviceId) },
-            onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
             peerDeviceName = profile.name
             client.pasteText(profile = profile, text = text, localDeviceName = localName)
@@ -397,8 +381,6 @@ class DeviceOperations(
             deviceId = deviceId,
             actionName = "syncClipboard",
             localDeviceName = localName,
-            resolveProfile = { deviceRepository.findById(deviceId) },
-            onIpDiscovered = ::persistDiscoveredIp,
         ) { profile ->
             peerDeviceName = profile.name
             client.syncClipboard(
@@ -443,10 +425,6 @@ class DeviceOperations(
         check(devices is DeviceStoreState.Ready) { "Paired devices are unavailable" }
         val profile = devices.findById(deviceId) ?: return
         awaitTransferEnvironmentReady(profile.canUseRelay || profile.autoSelect)
-    }
-
-    private suspend fun persistDiscoveredIp(profile: DeviceProfile, newIp: String): DeviceProfile {
-        return deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
     }
 
     private data class SentImageHistoryMeta(

@@ -22,7 +22,6 @@ class ClipboardSyncStore(
     private val client: WindSendClient,
     private val actionExecutor: DeviceActionExecutor,
     private val resolveDevice: (String) -> DeviceProfile?,
-    private val onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
     private val localDeviceNameProvider: () -> String,
     private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit,
     private val saveImageHandler: suspend (fileName: String, pngBytes: ByteArray) -> SavedMediaHandle?,
@@ -91,8 +90,6 @@ class ClipboardSyncStore(
                 deviceId = deviceId,
                 actionName = "subscribeClipboard",
                 localDeviceName = localName,
-                resolveProfile = { resolveDevice(deviceId) },
-                onIpDiscovered = onIpDiscovered,
             ) { profile ->
                 client.openClipboardSyncTransport(
                     profile = profile,

@@ -22,6 +22,7 @@ class DeviceConnectionState {
         val generation: Long,
         val direct: EndpointReachability = EndpointReachability.Unknown,
         val relay: EndpointReachability = EndpointReachability.Unknown,
+        val acceptedScanGeneration: Long? = null,
     )
 
     @Volatile
@@ -56,8 +57,19 @@ class DeviceConnectionState {
         it.copy(relay = EndpointReachability.Unavailable(errorKind, epochMs))
     }
 
-    fun resetDirectStatus(networkGeneration: Long) = update(networkGeneration) {
-        it.copy(direct = EndpointReachability.Unknown)
+    // Independent scans can both verify on the new LAN. Once its own scan commits, a
+    // previous LAN's scan must not reset newer observations, even if the IP didn't change.
+    @Synchronized
+    internal fun acceptRediscovery(scanGeneration: Long, verified: VerifiedLanEndpoint): Boolean {
+        val current = observations
+        if (verified.networkGeneration < current.generation) return false
+        val sameNetwork = verified.networkGeneration == current.generation
+        if (sameNetwork && current.acceptedScanGeneration != null && current.acceptedScanGeneration > scanGeneration) {
+            return false
+        }
+        val base = if (sameNetwork) current else Observations(verified.networkGeneration)
+        observations = base.copy(direct = EndpointReachability.Unknown, acceptedScanGeneration = scanGeneration)
+        return true
     }
 
     @Synchronized
@@ -83,14 +95,17 @@ class DeviceConnectionState {
      * follower only cancels its own await, and cancelling the leader wakes surviving followers to
      * elect a new leader rather than propagating the leader's [CancellationException].
      */
-    suspend fun runSingleFlightRediscovery(networkGeneration: Long, scan: suspend () -> String?): String? {
+    internal suspend fun runSingleFlightRediscovery(
+        scanGeneration: Long,
+        scan: suspend () -> VerifiedLanEndpoint?,
+    ): VerifiedLanEndpoint? {
         while (true) {
             currentCoroutineContext().ensureActive()
             val owned = CompletableDeferred<RediscoveryOutcome>()
-            val shared = scans.putIfAbsent(networkGeneration, owned)
+            val shared = scans.putIfAbsent(scanGeneration, owned)
             if (shared != null) {
                 return when (val outcome = shared.await()) {
-                    is RediscoveryOutcome.Completed -> outcome.ip
+                    is RediscoveryOutcome.Completed -> outcome.verified
                     is RediscoveryOutcome.Failed -> throw outcome.error
                     RediscoveryOutcome.LeaderCancelled -> continue
                 }
@@ -98,9 +113,9 @@ class DeviceConnectionState {
 
             var finalOutcome: RediscoveryOutcome = RediscoveryOutcome.LeaderCancelled
             return try {
-                val discoveredIp = scan()
-                finalOutcome = RediscoveryOutcome.Completed(discoveredIp)
-                discoveredIp
+                val verified = scan()
+                finalOutcome = RediscoveryOutcome.Completed(verified)
+                verified
             } catch (err: CancellationException) {
                 finalOutcome = RediscoveryOutcome.LeaderCancelled
                 throw err
@@ -109,14 +124,14 @@ class DeviceConnectionState {
                 throw err
             } finally {
                 // Remove before waking followers so they can immediately replace a cancelled leader.
-                scans.remove(networkGeneration, owned)
+                scans.remove(scanGeneration, owned)
                 owned.complete(finalOutcome)
             }
         }
     }
 
     private sealed interface RediscoveryOutcome {
-        data class Completed(val ip: String?) : RediscoveryOutcome
+        data class Completed(val verified: VerifiedLanEndpoint?) : RediscoveryOutcome
         data class Failed(val error: Throwable) : RediscoveryOutcome
         data object LeaderCancelled : RediscoveryOutcome
     }

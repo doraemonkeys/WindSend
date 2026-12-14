@@ -8,6 +8,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.transport.NetworkResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +40,7 @@ class LanPrewarmCoordinator(
     private val isAppForeground: () -> Boolean,
     private val resolvePrimaryDevice: () -> DeviceProfile?,
     private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int) -> NetworkResult<Unit>,
-    private val backgroundRediscover: suspend (DeviceProfile) -> String?,
+    private val backgroundRediscover: suspend (DeviceProfile) -> VerifiedLanEndpoint?,
     private val isTransferActive: () -> Boolean = { false },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val pingTimeoutMs: Int = DEFAULT_PING_TIMEOUT_MS,
@@ -106,13 +107,24 @@ class LanPrewarmCoordinator(
             return
         }
         val observed = result.networkGeneration
-        if (observed != null && observed != networkGeneration) {
-            // Android may publish its first LAN while the dial waits for route readiness.
-            synchronized(lock) {
-                if (lastAttemptKey == AttemptKey(profile.id, networkGeneration)) {
-                    lastAttemptKey = AttemptKey(profile.id, observed)
-                }
+        if (observed != null) {
+            val current = networkEnvironment.snapshot()
+            if (!current.hasLanTransport || current.generation != observed) {
+                diagnostics.record(
+                    level = DiagnosticLevel.DEBUG,
+                    stage = DiagnosticStage.DISCOVERY,
+                    event = "lan_prewarm.stale_network",
+                    opId = opId,
+                    deviceId = profile.id,
+                    fields = mapOf(
+                        "startGeneration" to networkGeneration.toString(),
+                        "probeGeneration" to observed.toString(),
+                        "currentGeneration" to current.generation.toString(),
+                    ),
+                )
+                return
             }
+            moveCooldown(profile.id, networkGeneration, observed)
         }
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
         if (result is NetworkResult.Success) {
@@ -145,12 +157,9 @@ class LanPrewarmCoordinator(
                 )
                 return
             }
-            val currentNet = networkEnvironment.snapshot()
-            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != observed) {
-                return
-            }
+            if (!isAppForeground() || isTransferActive()) return
 
-            val discoveredIp = try {
+            val discovered = try {
                 withContext(DiagnosticOperationContext(opId)) {
                     backgroundRediscover(profile)
                 }
@@ -159,21 +168,35 @@ class LanPrewarmCoordinator(
             } catch (_: Exception) {
                 null
             }
+            val current = networkEnvironment.snapshot()
+            val healed = discovered?.takeIf { it.isCurrent(current) }
+            if (healed != null) moveCooldown(profile.id, observed, healed.networkGeneration)
             val totalMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
             diagnostics.record(
-                level = if (discoveredIp != null) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
+                level = if (healed != null) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.DISCOVERY,
-                event = if (discoveredIp != null) "lan_prewarm.healed_ip" else "lan_prewarm.unreachable",
+                event = if (healed != null) "lan_prewarm.healed_ip" else "lan_prewarm.unreachable",
                 opId = opId,
                 deviceId = profile.id,
                 durationMs = totalMs,
                 fields = mapOf(
                     "reason" to reason,
-                    "networkGeneration" to observed.toString(),
+                    "probeGeneration" to observed.toString(),
+                    "verifiedGeneration" to (discovered?.networkGeneration?.toString() ?: "none"),
+                    "currentGeneration" to current.generation.toString(),
                     "triggerError" to err.errorKind.name,
-                    "healed" to (discoveredIp != null).toString(),
+                    "healed" to (healed != null).toString(),
                 ),
             )
+        }
+    }
+
+    // Android may publish its first LAN during either dial. Charge the cooldown to
+    // the LAN we actually tried, without suppressing a later move to another LAN.
+    private fun moveCooldown(deviceId: String, from: Long, to: Long) {
+        if (from == to) return
+        synchronized(lock) {
+            if (lastAttemptKey == AttemptKey(deviceId, from)) lastAttemptKey = AttemptKey(deviceId, to)
         }
     }
 

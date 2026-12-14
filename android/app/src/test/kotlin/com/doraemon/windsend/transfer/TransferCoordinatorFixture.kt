@@ -8,7 +8,9 @@ import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceProfileStore
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
@@ -60,9 +62,14 @@ internal fun createCoordinator(
             profile: DeviceProfile,
             localDeviceName: String,
             probeTimeoutMs: Int,
-        ): String? = null
+        ): VerifiedLanEndpoint? = null
     }
-    val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics)
+    val store = object : DeviceProfileStore {
+        override fun findById(deviceId: String) = (devices.value as? DeviceStoreState.Ready)?.findById(deviceId)
+        override suspend fun updateById(deviceId: String, transform: (DeviceProfile) -> DeviceProfile?) =
+            error("Unexpected discovery")
+    }
+    val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics, store)
     return TransferCoordinator(
         scope = scope,
         actionExecutor = executor,
@@ -70,7 +77,6 @@ internal fun createCoordinator(
         downloader = FileDownloader(diagnostics = diagnostics),
         destinationFactoryProvider = destinationFactoryProvider,
         devices = devices,
-        onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
         localDeviceNameProvider = { "Pixel-Unit" },
         connectorFactory = { _, _, _ -> connector },
         downloadClipboard = downloadClipboard,

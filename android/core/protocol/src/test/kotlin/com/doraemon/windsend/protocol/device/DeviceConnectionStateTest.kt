@@ -13,7 +13,7 @@ class DeviceConnectionStateTest {
         state.recordDirectFailure(DiagnosticErrorKind.TIMEOUT, 100, 2)
         state.recordRelaySuccess(101, 2)
         state.recordDirectSuccess(102, 1)
-        state.resetDirectStatus(1)
+        assertFalse(state.acceptRediscovery(1, VerifiedLanEndpoint(DeviceEndpoint("192.168.1.2"), 1)))
         state.recordRelayFailure(DiagnosticErrorKind.NETWORK_UNREACHABLE, 103, 1)
         assertTrue(state.shouldPreferRelayFirst(104, 2))
         assertFalse(state.shouldPreferRelayFirst(104, 1))

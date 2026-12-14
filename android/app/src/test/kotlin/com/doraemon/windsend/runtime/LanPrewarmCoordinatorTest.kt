@@ -2,11 +2,13 @@ package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.ProtocolException
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.EndpointReachability
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
 import com.doraemon.windsend.protocol.device.NetworkSnapshot
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.transport.NetworkResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +131,7 @@ class LanPrewarmCoordinatorTest {
                 directPing = { _, _, _ -> NetworkResult.Failure(ProtocolException.Timeout("probe timed out"), 3L) },
                 backgroundRediscover = {
                     rediscoverCalls.incrementAndGet()
-                    "192.168.1.42"
+                    VerifiedLanEndpoint(DeviceEndpoint("192.168.1.42"), 3L)
                 },
             )
 
@@ -163,7 +165,7 @@ class LanPrewarmCoordinatorTest {
                 directPing = { _, _, _ -> NetworkResult.Failure(ProtocolException.TlsHandshake("cert mismatch"), 4L) },
                 backgroundRediscover = {
                     rediscoverCalls.incrementAndGet()
-                    "192.168.1.42"
+                    null
                 },
             )
 
@@ -202,7 +204,7 @@ class LanPrewarmCoordinatorTest {
                 },
                 backgroundRediscover = {
                     rediscoverCalls.incrementAndGet()
-                    "192.168.1.99"
+                    null
                 },
             )
 
@@ -268,6 +270,50 @@ class LanPrewarmCoordinatorTest {
         assertTrue(coordinator.triggerIfEligible("changed_while_dialing"))
         assertTrue(coordinator.triggerIfEligible("new_wifi"))
         assertEquals(0, scans)
+    }
+
+    @Test
+    fun cooldownFollowsTheVerifiedLanWhenItChangesDuringRediscovery() {
+        val profile = sampleProfile(autoSelect = true, onlyUseRelay = false)
+        var generation = 1L
+        val coordinator = LanPrewarmCoordinator(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            diagnostics = DiagnosticRecorder(),
+            networkEnvironment = NetworkEnvironmentProvider { NetworkSnapshot(generation) },
+            runtimeRegistry = DeviceRuntimeRegistry(),
+            isAppForeground = { true },
+            resolvePrimaryDevice = { profile },
+            directPing = { _, _, _ -> NetworkResult.Failure(ProtocolException.Timeout("timeout"), generation) },
+            backgroundRediscover = {
+                generation++
+                VerifiedLanEndpoint(DeviceEndpoint("192.168.1.42", profile.port), generation)
+            },
+        )
+        assertTrue(coordinator.triggerIfEligible("first_frame"))
+        assertEquals(2L, generation)
+        assertFalse(coordinator.triggerIfEligible("same_wifi"))
+        generation++
+        assertTrue(coordinator.triggerIfEligible("new_wifi"))
+    }
+
+    @Test
+    fun lateSuccessfulProbeDoesNotMarkTheNextNetworkReachableOrSuppressItsPrewarm() {
+        val profile = sampleProfile(autoSelect = true, onlyUseRelay = false)
+        val registry = DeviceRuntimeRegistry()
+        var generation = 1L
+        val coordinator = LanPrewarmCoordinator(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            diagnostics = DiagnosticRecorder(),
+            networkEnvironment = NetworkEnvironmentProvider { NetworkSnapshot(generation) },
+            runtimeRegistry = registry,
+            isAppForeground = { true },
+            resolvePrimaryDevice = { profile },
+            directPing = { _, _, _ -> NetworkResult.Success(Unit, generation++) },
+            backgroundRediscover = { error("Unexpected scan") },
+        )
+        assertTrue(coordinator.triggerIfEligible("first_frame"))
+        assertEquals(EndpointReachability.Unknown, registry.stateFor(profile.id).directReachability)
+        assertTrue(coordinator.triggerIfEligible("new_wifi"))
     }
 
     private fun sampleProfile(autoSelect: Boolean, onlyUseRelay: Boolean): DeviceProfile {

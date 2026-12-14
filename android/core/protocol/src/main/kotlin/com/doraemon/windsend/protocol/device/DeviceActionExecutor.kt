@@ -12,6 +12,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+interface DeviceProfileStore {
+    fun findById(deviceId: String): DeviceProfile?
+
+    /** Evaluate [transform] once under the write lock. Null rejects the update and the retry. */
+    suspend fun updateById(deviceId: String, transform: (DeviceProfile) -> DeviceProfile?): DeviceProfile?
+}
+
 /**
  * Start with the cached address so a healthy LAN costs no extra round trip. Rediscovery
  * re-executes the whole action once, so both the failed RPC and any earlier transfer steps
@@ -21,19 +28,20 @@ class DeviceActionExecutor(
     private val discoveryService: DeviceDiscoveryService,
     private val runtimeRegistry: DeviceRuntimeRegistry,
     private val diagnostics: DiagnosticRecorder,
+    private val profiles: DeviceProfileStore,
     private val networkEnvironment: NetworkEnvironmentProvider = NetworkEnvironmentProvider.DefaultLan,
 ) {
     suspend fun <T> execute(
         deviceId: String,
         actionName: String,
         localDeviceName: String,
-        resolveProfile: () -> DeviceProfile?,
-        onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
+        profileForAction: (DeviceProfile) -> DeviceProfile = { it },
         canRestart: () -> Boolean = { true },
         block: suspend (DeviceProfile) -> T,
     ): T {
-        var profile = resolveProfile()
+        val source = profiles.findById(deviceId)
             ?: throw IllegalStateException("Device '$deviceId' no longer exists")
+        var profile = profileForAction(source)
         val runtimeState = runtimeRegistry.stateFor(profile.id)
         val operation = coroutineContext[DiagnosticOperationContext]
         val trace = diagnostics.startOperation(
@@ -97,8 +105,8 @@ class DeviceActionExecutor(
                         event = "device_action.$actionName.rediscover.start",
                         fields = mapOf("triggerError" to err.errorKind.name),
                     )
-                    val newIp = runtimeState.findOnNetwork(profile, localDeviceName, network.generation)
-                    if (newIp.isNullOrBlank()) {
+                    val hit = runtimeState.findOnNetwork(source, localDeviceName, network.generation)
+                    if (hit == null) {
                         trace.fail(
                             errorKind = err.errorKind,
                             event = "device_action.$actionName.rediscover.miss",
@@ -107,8 +115,7 @@ class DeviceActionExecutor(
                         throw err
                     }
 
-                    profile = onIpDiscovered(profile, newIp)
-                    runtimeState.resetDirectStatus(network.generation)
+                    profile = profileForAction(hit.profile)
                     trace.milestone(
                         event = "device_action.$actionName.rediscover.hit",
                         fields = mapOf("newEndpoint" to profile.displayAuthority),
@@ -128,26 +135,57 @@ class DeviceActionExecutor(
         }
     }
 
+    private data class RediscoveryHit(val profile: DeviceProfile, val verified: VerifiedLanEndpoint)
+
     private suspend fun DeviceConnectionState.findOnNetwork(
-        profile: DeviceProfile,
+        source: DeviceProfile,
         localDeviceName: String,
-        generation: Long,
-    ): String? {
-        val ip = runSingleFlightRediscovery(generation) {
-            discoveryService.findServer(profile = profile, localDeviceName = localDeviceName)
+        scanGeneration: Long,
+    ): RediscoveryHit? {
+        val verified = runSingleFlightRediscovery(scanGeneration) {
+            val result = discoveryService.findServer(source, localDeviceName)
+                ?: return@runSingleFlightRediscovery null
+            // A scan can wait behind another device's disk write. Decide at publication,
+            // and share that decision so followers never write or clear routing state again.
+            val updated = profiles.updateById(source.id) { current ->
+                if (!result.isCurrent(networkEnvironment.snapshot()) ||
+                    !current.matchesDiscovery(source, result) ||
+                    (current.ip != source.ip && current.ip != result.endpoint.host) ||
+                    !acceptRediscovery(scanGeneration, result)
+                ) return@updateById null
+                if (current.ip == result.endpoint.host) current else current.withUpdatedIp(result.endpoint.host)
+            }
+            val network = networkEnvironment.snapshot()
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.DISCOVERY,
+                event = when {
+                    !result.isCurrent(network) -> "device_action.rediscover.stale_network"
+                    updated == null -> "device_action.rediscover.superseded"
+                    else -> "device_action.rediscover.accepted"
+                },
+                opId = currentDiagnosticOpId(),
+                deviceId = source.id,
+                fields = mapOf(
+                    "scanGeneration" to scanGeneration.toString(),
+                    "verifiedGeneration" to result.networkGeneration.toString(),
+                    "currentGeneration" to network.generation.toString(),
+                    "hasLanTransport" to network.hasLanTransport.toString(),
+                ),
+            )
+            result.takeIf { updated != null }
         } ?: return null
-        val current = networkEnvironment.snapshot()
-        if (current.generation == generation && current.hasLanTransport) return ip
-        diagnostics.record(
-            level = DiagnosticLevel.DEBUG,
-            stage = DiagnosticStage.DISCOVERY,
-            event = "device_action.rediscover.stale_network",
-            opId = currentDiagnosticOpId(),
-            deviceId = profile.id,
-            fields = mapOf("scanGeneration" to generation.toString(), "generation" to current.generation.toString()),
-        )
-        return null
+        // Disk persistence and waiting for a leader can both outlive the verified network.
+        val current = profiles.findById(source.id) ?: return null
+        if (current.ip != verified.endpoint.host || !current.matchesDiscovery(source, verified)) return null
+        if (!verified.isCurrent(networkEnvironment.snapshot())) return null
+        return RediscoveryHit(current, verified)
     }
+
+    private fun DeviceProfile.matchesDiscovery(source: DeviceProfile, result: VerifiedLanEndpoint): Boolean =
+        autoSelect && isRelayOnly == source.isRelayOnly &&
+            port == source.port && port == result.endpoint.port &&
+            secretKeyHex == source.secretKeyHex && trustedCertificatePem == source.trustedCertificatePem
 
     /**
      * Runs a deduplicated single-flight LAN scan in the background after a direct-to-relay fallback
@@ -156,8 +194,7 @@ class DeviceActionExecutor(
     suspend fun tryBackgroundRediscovery(
         profile: DeviceProfile,
         localDeviceName: String,
-        onIpDiscovered: suspend (DeviceProfile, String) -> DeviceProfile,
-    ): String? {
+    ): VerifiedLanEndpoint? {
         val network = networkEnvironment.snapshot()
         if (!profile.autoSelect || profile.isRelayOnly || !network.hasLanTransport) {
             return null
@@ -166,22 +203,20 @@ class DeviceActionExecutor(
         val opId = currentDiagnosticOpId() ?: diagnostics.nextOperationId()
         return withContext(DiagnosticOperationContext(opId)) {
             val discovered = try {
-                runtimeState.findOnNetwork(profile, localDeviceName, network.generation)
+                runtimeState.findOnNetwork(profile, localDeviceName, network.generation)?.verified
             } catch (err: CancellationException) {
                 throw err
             } catch (_: Exception) {
                 null
             }
-            if (!discovered.isNullOrBlank()) {
-                onIpDiscovered(profile, discovered)
-                runtimeState.resetDirectStatus(network.generation)
+            if (discovered != null) {
                 diagnostics.record(
                     level = DiagnosticLevel.INFO,
                     stage = DiagnosticStage.DISCOVERY,
                     event = "device_action.background_rediscover.hit",
                     opId = opId,
                     deviceId = profile.id,
-                    fields = mapOf("newIp" to discovered),
+                    fields = mapOf("newEndpoint" to discovered.endpoint.authority),
                 )
             }
             discovered

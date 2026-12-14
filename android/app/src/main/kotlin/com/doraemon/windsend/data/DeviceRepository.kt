@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.DeviceProfileStore
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -43,7 +44,7 @@ class DeviceRepository(
     private val storageFile: File,
     private val diagnostics: DiagnosticRecorder,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : DeviceProfileStore {
     private val mutationMutex = Mutex()
     private val json = Json {
         encodeDefaults = true
@@ -58,7 +59,7 @@ class DeviceRepository(
         "Paired devices are unavailable"
     }
 
-    fun findById(deviceId: String): DeviceProfile? =
+    override fun findById(deviceId: String): DeviceProfile? =
         (_state.value as? DeviceStoreState.Ready)?.findById(deviceId)
 
     suspend fun hydrate() {
@@ -82,15 +83,15 @@ class DeviceRepository(
         }
     }
 
-    suspend fun updateById(
+    override suspend fun updateById(
         deviceId: String,
-        transform: (DeviceProfile) -> DeviceProfile,
+        transform: (DeviceProfile) -> DeviceProfile?,
     ): DeviceProfile? {
         return mutationMutex.withLock {
             val base = ensureHydratedLocked()
             val index = base.indexOfFirst { it.id == deviceId }
             if (index < 0) return@withLock null
-            val nextProfile = transform(base[index])
+            val nextProfile = transform(base[index]) ?: return@withLock null
             if (nextProfile === base[index]) return@withLock nextProfile
             val updated = base.toMutableList().apply { set(index, nextProfile) }
             _state.value = DeviceStoreState.Ready(updated)

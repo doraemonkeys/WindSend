@@ -226,6 +226,7 @@ class AppGraph(
     val actionExecutor: DeviceActionExecutor by lazy {
         DeviceActionExecutor(
             discoveryService = discoveryService,
+            profiles = deviceRepository,
             runtimeRegistry = runtimeRegistry,
             diagnostics = diagnostics,
             networkEnvironment = routing,
@@ -293,9 +294,6 @@ class AppGraph(
             downloader = fileDownloader,
             destinationFactoryProvider = downloadStorageStore::createBatchDestinationFactory,
             devices = deviceStoreState,
-            onIpDiscovered = { profile, newIp ->
-                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
-            },
             localDeviceNameProvider = { settings.value.localDeviceName },
             connectorFactory = { profile, localName, preferDirectFirst ->
                 client.sessionConnector(
@@ -323,9 +321,6 @@ class AppGraph(
             client = client,
             actionExecutor = actionExecutor,
             resolveDevice = { deviceId -> deviceRepository.findById(deviceId) },
-            onIpDiscovered = { profile, newIp ->
-                deviceRepository.updateById(profile.id) { it.withUpdatedIp(newIp) } ?: profile.withUpdatedIp(newIp)
-            },
             localDeviceNameProvider = { settings.value.localDeviceName },
             awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
             saveImageHandler = { fileName, pngBytes ->
@@ -413,9 +408,6 @@ class AppGraph(
                 actionExecutor.tryBackgroundRediscovery(
                     profile = profile,
                     localDeviceName = settings.value.localDeviceName,
-                    onIpDiscovered = { stale, newIp ->
-                        deviceRepository.updateById(stale.id) { it.withUpdatedIp(newIp) } ?: stale.withUpdatedIp(newIp)
-                    },
                 )
             },
         )

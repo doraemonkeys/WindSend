@@ -9,6 +9,8 @@ import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
+import com.doraemon.windsend.protocol.device.InMemoryDeviceStore
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
@@ -18,6 +20,7 @@ import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transport.NetworkResult
 import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.map
+import com.doraemon.windsend.protocol.transport.requireSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -179,11 +182,14 @@ class ClipboardDeliveryTest {
         private val tls = JvmTlsSocketConnector()
         private val registry = DeviceRuntimeRegistry()
         val client = WindSendClient(this, diagnostics, runtimeRegistry = registry)
-        private val executor = DeviceActionExecutor(this, registry, diagnostics)
-        var profile = DeviceProfile(
-            id = "desktop", name = "Desktop", ip = LOOPBACK, port = peer.port,
-            secretKeyHex = peer.secretKeyHex, trustedCertificatePem = certPair.caPem, autoSelect = true,
+        private val profiles = InMemoryDeviceStore(
+            DeviceProfile(
+                id = "desktop", name = "Desktop", ip = LOOPBACK, port = peer.port,
+                secretKeyHex = peer.secretKeyHex, trustedCertificatePem = certPair.caPem, autoSelect = true,
+            ),
         )
+        var profile by profiles::profile
+        private val executor = DeviceActionExecutor(this, registry, diagnostics, profiles)
 
         // Stall exactly the first reply until the client has made its retry decision.
         suspend fun <T> withDelayedReply(afterWrite: () -> Unit = {}, action: suspend () -> T): T {
@@ -207,7 +213,6 @@ class ClipboardDeliveryTest {
         suspend fun <T> execute(name: String, action: suspend (DeviceProfile) -> T): T =
             executor.execute(
                 deviceId = profile.id, actionName = name, localDeviceName = LOCAL_NAME,
-                resolveProfile = { profile }, onIpDiscovered = { old, ip -> old.withUpdatedIp(ip) },
                 block = action,
             )
 
@@ -222,9 +227,10 @@ class ClipboardDeliveryTest {
         }
 
         // Only the loopback peer is a candidate, independent of the host's network interfaces.
-        override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): String {
-            client.probeDirect(profile, localDeviceName, DeviceEndpoint(LOOPBACK, peer.port), probeTimeoutMs).getOrThrow()
-            return LOOPBACK
+        override suspend fun findServer(profile: DeviceProfile, localDeviceName: String, probeTimeoutMs: Int): VerifiedLanEndpoint {
+            val endpoint = DeviceEndpoint(LOOPBACK, peer.port)
+            val verified = client.probeDirect(profile, localDeviceName, endpoint, probeTimeoutMs).requireSuccess()
+            return VerifiedLanEndpoint(endpoint, verified.networkGeneration)
         }
 
         override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) = error("unused")

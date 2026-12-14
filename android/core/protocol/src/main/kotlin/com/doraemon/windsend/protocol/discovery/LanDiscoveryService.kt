@@ -10,8 +10,10 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.device.VerifiedLanEndpoint
 import com.doraemon.windsend.protocol.transport.AggregateRouteDiagnostics
 import com.doraemon.windsend.protocol.transport.RouteHint
+import com.doraemon.windsend.protocol.transport.requireSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -99,7 +101,7 @@ interface DeviceDiscoveryService {
         profile: DeviceProfile,
         localDeviceName: String,
         probeTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
-    ): String?
+    ): VerifiedLanEndpoint?
 }
 
 /**
@@ -243,7 +245,7 @@ class LanDiscoveryService(
         profile: DeviceProfile,
         localDeviceName: String,
         probeTimeoutMs: Int,
-    ): String? {
+    ): VerifiedLanEndpoint? {
         val localIps = withContext(scanDispatcher) {
             networkProvider.localPrivateIpv4Addresses()
         }
@@ -278,14 +280,15 @@ class LanDiscoveryService(
             effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
         ) { ip, hint ->
             try {
-                client.probeDirect(
+                val endpoint = DeviceEndpoint(host = ip, port = profile.port)
+                val verified = client.probeDirect(
                     profile = profile,
                     localDeviceName = localDeviceName,
-                    endpoint = DeviceEndpoint(host = ip, port = profile.port),
+                    endpoint = endpoint,
                     hint = hint,
                     timeoutMs = probeTimeoutMs,
-                ).getOrThrow()
-                ip
+                ).requireSuccess()
+                VerifiedLanEndpoint(endpoint, verified.networkGeneration)
             } catch (err: CancellationException) {
                 throw err
             } catch (_: Throwable) {
@@ -293,11 +296,12 @@ class LanDiscoveryService(
             }
         }
 
-        val discoveredIp = scanResult.hit?.value
+        val verifiedEndpoint = scanResult.hit?.value
         trace.complete(
-            event = if (discoveredIp != null) "discovery.find_server.found" else "discovery.find_server.not_found",
+            event = if (verifiedEndpoint != null) "discovery.find_server.found" else "discovery.find_server.not_found",
             fields = mapOf(
-                "found" to (discoveredIp != null).toString(),
+                "found" to (verifiedEndpoint != null).toString(),
+                "verifiedGeneration" to (verifiedEndpoint?.networkGeneration?.toString() ?: "none"),
                 "matchedWave" to (scanResult.hit?.wave ?: "none"),
                 "probesStarted" to scanResult.probesStarted.toString(),
                 "tcpHits" to scanResult.tcpHits.toString(),
@@ -305,7 +309,7 @@ class LanDiscoveryService(
                 "reachedDeadline" to scanResult.reachedDeadline.toString(),
             ),
         )
-        return discoveredIp
+        return verifiedEndpoint
     }
 
     private suspend fun <R : Any> runScan(
