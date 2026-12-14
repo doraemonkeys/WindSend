@@ -34,6 +34,7 @@ import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
+import com.doraemon.windsend.protocol.transport.HostResolver
 import com.doraemon.windsend.protocol.transport.RouteIdentity
 import com.doraemon.windsend.protocol.transport.SocketRoute
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
@@ -366,6 +367,44 @@ class RelayProtocolIntegrationTest {
             }
         }
     }
+
+    @Test
+    fun `a stalled verified relay path recovers without repeating the tunnel request or clipboard write`() =
+        withOpenRelay { peer, relay, profile ->
+            val endpoint = DeviceEndpoint("relay.example", relay.port)
+            val target = profile.copy(relayServerAddress = endpoint.authority)
+            val local = InetAddress.getByName("127.0.0.1")
+            val physicalLookups = AtomicInteger()
+            val systemLookups = AtomicInteger()
+            val wifi = object : SocketRoute {
+                override val name = "wifi"
+                override fun bind(socket: Socket) = Unit
+                override suspend fun resolve(host: String): InetAddress {
+                    if (physicalLookups.incrementAndGet() == 1) return local
+                    awaitCancellation()
+                }
+            }
+            val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(wifi) })
+            val dialer = TcpDialer(routes, systemDns = HostResolver { _, _ ->
+                systemLookups.incrementAndGet()
+                local
+            })
+            val diagnostics = DiagnosticRecorder()
+            val tls = JvmTlsSocketConnector()
+            val connector = RelayConnector(tls, diagnostics, tcpDialer = dialer)
+            val client = WindSendClient(tls, diagnostics, relayConnector = connector)
+
+            connector.openRelayTunnel(target, timeoutMs = 5_000).close()
+            assertTrue(routes.plan(endpoint, ConnectionMode.RELAY)!!.verified)
+            assertEquals(0, systemLookups.get())
+            client.pasteText(target, "once", "Pixel")
+            assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
+            assertEquals("once", peer.clipboardText.get())
+            assertEquals(2, relay.relayRequestsReceived.get())
+            assertEquals(2, physicalLookups.get())
+            assertEquals(1, systemLookups.get())
+            assertTrue(routes.plan(endpoint, ConnectionMode.RELAY)!!.systemFirst)
+        }
 
     @Test
     fun `busy retries and an offline peer preserve the shared relay path without extending its lifetime`() =

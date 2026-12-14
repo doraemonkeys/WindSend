@@ -53,10 +53,14 @@ class RouteRecoveryTest {
         val initial = routes.plan(endpoint, RELAY)!!
         routes.record(initial, Path.SYSTEM, RouteOutcome.VERIFIED)
         val verified = routes.plan(endpoint, RELAY)!!
-        assertEquals(250L, initial.headStartMs(5000))
-        assertEquals(500L, verified.headStartMs(5000))
-        assertEquals(50L, initial.headStartMs(100))
-        assertEquals(75L, verified.headStartMs(100))
+        assertEquals(250L, initial.fallbackDelayMs(5000))
+        assertEquals(1000L, verified.fallbackDelayMs(5000))
+        assertEquals(50L, initial.fallbackDelayMs(100))
+        assertEquals(75L, verified.fallbackDelayMs(100))
+
+        val lan = routes.plan(DeviceEndpoint("192.168.1.2"), DIRECT)!!
+        routes.record(lan, Path.PHYSICAL, RouteOutcome.VERIFIED)
+        assertEquals(500L, routes.plan(lan.key.endpoint, DIRECT)!!.fallbackDelayMs(2000))
     }
 
     @Test

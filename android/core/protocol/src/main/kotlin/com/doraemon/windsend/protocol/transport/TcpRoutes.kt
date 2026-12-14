@@ -45,17 +45,22 @@ internal data class RoutePlan(val key: RouteKey, val first: Path, val verified: 
     val fallback get() = if (systemFirst) Path.PHYSICAL else Path.SYSTEM
     fun route(path: Path) = if (path == Path.SYSTEM) null else requireNotNull(key.identity.physical)
 
-    // This delay starts a competitor, never a timeout for the preferred path. Short probes
-    // reserve half their budget for fallback, or a quarter when the first path is proven.
-    fun headStartMs(remainingMs: Long): Long = if (verified) {
-        minOf(VERIFIED_HEAD_START_MS, remainingMs * 3 / 4)
-    } else {
-        minOf(INITIAL_HEAD_START_MS, remainingMs / 2)
+    // Android bypasses direct traffic only for local IPv4 literals. A verified relay may
+    // need network-specific DNS, and a faster TCP listener can still fail its handshake.
+    // Reserve at least a quarter of short budgets for a backup under the same deadline.
+    fun fallbackDelayMs(remainingMs: Int): Long {
+        if (!verified) return minOf(INITIAL_LEAD_MS, remainingMs / 2L)
+        val limit = when (key.mode) {
+            ConnectionMode.DIRECT -> VERIFIED_LAN_LEAD_MS
+            ConnectionMode.RELAY -> VERIFIED_RELAY_LEAD_MS
+        }
+        return minOf(limit, remainingMs * 3L / 4)
     }
 
     private companion object {
-        const val INITIAL_HEAD_START_MS = 250L
-        const val VERIFIED_HEAD_START_MS = 500L
+        const val INITIAL_LEAD_MS = 250L
+        const val VERIFIED_LAN_LEAD_MS = 500L
+        const val VERIFIED_RELAY_LEAD_MS = 1_000L
     }
 }
 

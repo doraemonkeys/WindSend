@@ -43,14 +43,14 @@ class TcpDialer(
         attempt.selected(identity)
         val plan = routes.plan(endpoint, mode, identity, attempt.hint)
             ?: return dial(endpoint, null, identity.generation, deadline, trackSocket)
-        val headStartMs = plan.headStartMs(deadline.requireMillis(TCP_TIMEOUT_MESSAGE).toLong())
+        val fallbackDelayMs = plan.fallbackDelayMs(deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
         val opId = currentDiagnosticOpId() ?: diagnostics?.nextOperationId()
         val fields = mapOf(
             "mode" to mode.wireTag,
             "network" to requireNotNull(identity.physical).name,
             "generation" to identity.generation.toString(),
             "epoch" to identity.epoch.toString(),
-            "headStartMs" to headStartMs.toString(),
+            "fallbackDelayMs" to fallbackDelayMs.toString(),
             "first" to plan.first.name,
             "verified" to plan.verified.toString(),
         )
@@ -67,15 +67,8 @@ class TcpDialer(
                 ),
             )
         }
-        suspend fun open(path: Path, publish: (Socket) -> Unit): Connected {
-            val selected = routes.select(endpoint, mode)
-            if (path == Path.PHYSICAL && selected != identity) throw IOException("Route no longer available")
-            val physicalPlan = plan.takeIf { path == Path.PHYSICAL }
-            val socket = dial(endpoint, physicalPlan, selected.generation, deadline, publish)
-            return Connected(path, socket, selected)
-        }
 
-        val winner = race(plan, headStartMs, trackSocket, ::logFallback, ::open)
+        val winner = race(plan, deadline, fallbackDelayMs, trackSocket, ::logFallback)
         // A fallback on a newly selected system network says nothing about the original path.
         attempt.selected(winner.identity)
         if (winner.identity == identity) attempt.connected(routes, plan, winner.path)
@@ -91,17 +84,35 @@ class TcpDialer(
 
     private data class Connected(val path: Path, val socket: Socket, val identity: RouteIdentity)
 
-    private suspend fun requireRetryable(err: Exception) {
-        currentCoroutineContext().ensureActive()
-        if (err !is IOException && err !is SecurityException) throw err
+    private suspend fun dialCandidate(
+        plan: RoutePlan,
+        path: Path,
+        deadline: ConnectionDeadline,
+        publish: (Socket) -> Unit,
+    ): Result<Connected> {
+        val (endpoint, mode, identity) = plan.key
+        return try {
+            val selected = routes.select(endpoint, mode)
+            val physicalPlan = plan.takeIf { path == Path.PHYSICAL }
+            if (physicalPlan != null && selected != identity) return Result.failure(IOException(ROUTE_UNAVAILABLE))
+            val socket = dial(endpoint, physicalPlan, selected.generation, deadline, publish)
+            Result.success(Connected(path, socket, selected))
+        } catch (err: Exception) {
+            // Closing a losing socket can surface as an I/O failure. Only independent
+            // connection failures count against a previously verified preference.
+            currentCoroutineContext().ensureActive()
+            if (err !is IOException && err !is SecurityException) throw err
+            if (plan.verified && path == plan.first) routes.record(plan, path, RouteOutcome.FAILED)
+            Result.failure(err)
+        }
     }
 
     private suspend fun race(
         plan: RoutePlan,
-        headStartMs: Long,
+        deadline: ConnectionDeadline,
+        fallbackDelayMs: Long,
         trackSocket: (Socket) -> Unit,
         onFallback: (Throwable?) -> Unit,
-        open: suspend (Path, (Socket) -> Unit) -> Connected,
     ): Connected {
         val firstSocket = AtomicReference<Socket>()
         val nextSocket = AtomicReference<Socket>()
@@ -113,43 +124,37 @@ class TcpDialer(
         try {
             val connected = coroutineScope {
                 fun start(path: Path, slot: AtomicReference<Socket>) = async(dialDispatcher) {
-                    try {
-                        Result.success(open(path, slot::set))
-                    } catch (err: Exception) {
-                        requireRetryable(err)
-                        // Losing the race is inconclusive. Only a real dial failure evicts a preference.
-                        if (plan.verified && path == plan.first) routes.record(plan, path, RouteOutcome.FAILED)
-                        Result.failure(err)
-                    }
+                    dialCandidate(plan, path, deadline, slot::set)
                 }
-                var winner: Connected? = null
+                var winner: Socket? = null
                 val first = start(plan.first, firstSocket)
                 try {
-                    val early = withTimeoutOrNull(headStartMs) { first.await() }
-                    if (early?.isSuccess == true) {
-                        winner = early.getOrThrow()
-                    } else if (plan.systemFirst && !routes.current(plan)) {
-                        // Revocation removes the alternative, not the system dial already in flight.
-                        winner = first.await().getOrThrow()
-                    } else {
-                        onFallback(early?.exceptionOrNull())
-                        val second = start(plan.fallback, nextSocket)
-                        try {
-                            val result = select<Result<Connected>> {
-                                first.onAwait { it }
-                                second.onAwait { it }
+                    // Only the wait expires. A completed dial takes priority even if the timer
+                    // resumed the caller first. Both sockets still use the original deadline.
+                    val early = withTimeoutOrNull(fallbackDelayMs) { first.await() }
+                        ?: if (first.isCompleted) first.await() else null
+                    when {
+                        early?.isSuccess == true -> early.getOrThrow()
+                        deadline.remainingMillis() == 0 -> first.await().getOrThrow()
+                        plan.systemFirst && !routes.current(plan) -> first.await().getOrThrow()
+                        else -> {
+                            onFallback(early?.exceptionOrNull())
+                            val second = start(plan.fallback, nextSocket)
+                            try {
+                                select<Connected> {
+                                    first.onAwait { result -> result.getOrElse { second.await().getOrThrow() } }
+                                    second.onAwait { result -> result.getOrElse { first.await().getOrThrow() } }
+                                }
+                            } finally {
+                                second.cancel()
                             }
-                            winner = result.getOrNull() ?: first.await().getOrNull() ?: second.await().getOrThrow()
-                        } finally {
-                            second.cancel()
                         }
-                    }
-                    requireNotNull(winner)
+                    }.also { winner = it.socket }
                 } finally {
                     // Close before joining a loser blocked in Socket.connect. A late child observes
                     // cancellation immediately after publishing into its own slot.
                     first.cancel()
-                    closeExcept(winner?.socket)
+                    closeExcept(winner)
                 }
             }
             // Only the joined winner may update the connector's single cancellation handle.
@@ -181,11 +186,13 @@ class TcpDialer(
             val host = endpoint.host
             // Numeric LAN addresses never need a resolver thread or a timeout coroutine.
             val address = numericAddress(host) ?: withTimeoutOrNull(deadline.requireMillis("DNS lookup deadline exceeded").toLong()) {
+                // Binding can block across a policy change. A revoked network must not see a new DNS request.
+                if (physicalPlan != null && !routes.current(physicalPlan)) throw IOException(ROUTE_UNAVAILABLE)
                 route?.resolve(host) ?: systemDns.resolve(host, generation)
             } ?: throw SocketTimeoutException("DNS lookup deadline exceeded")
             currentCoroutineContext().ensureActive()
             // VPN policy may have changed while the network-specific resolver was suspended.
-            if (physicalPlan != null && !routes.current(physicalPlan)) throw IOException("Route no longer available")
+            if (physicalPlan != null && !routes.current(physicalPlan)) throw IOException(ROUTE_UNAVAILABLE)
             socket.connect(InetSocketAddress(address, endpoint.port), deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
             currentCoroutineContext().ensureActive()
             return socket
@@ -197,5 +204,6 @@ class TcpDialer(
 
     private companion object {
         const val TCP_TIMEOUT_MESSAGE = "TCP connect deadline exceeded"
+        const val ROUTE_UNAVAILABLE = "Route no longer available"
     }
 }
