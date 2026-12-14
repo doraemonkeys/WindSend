@@ -16,20 +16,17 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.EndpointReachability
-import com.doraemon.windsend.protocol.io.ByteArrayByteSink
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsSocketUpgrader
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
 import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
-import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
-import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.protocol.transfer.InMemoryFileDestination
 import com.doraemon.windsend.protocol.transfer.SessionConnector
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
@@ -598,17 +595,7 @@ class RelayProtocolIntegrationTest {
         val payload = ByteArray(4 * partBytes) { it.toByte() }
         val entry = DownloadFileEntry("remote.bin", "remote.bin", "", payload.size.toLong(), DownloadTargetBucket.FILES)
         peer.downloadableFiles[entry.remotePath] = payload
-        val sink = ByteArrayByteSink(payload.size)
-        val destination = object : DownloadDestinationFactory {
-            override suspend fun createDirectory(relativePath: String) = error("Unexpected directory")
-            override suspend fun openFileSink(entry: DownloadFileEntry) = OpenedDownloadTarget(
-                sink = sink,
-                descriptor = SavedDownloadItem(
-                    entry.fileName, entry.relativePath, entry.sizeBytes, entry.bucket,
-                    "memory://remote.bin", "application/octet-stream",
-                ),
-            )
-        }
+        val destination = InMemoryFileDestination(entry)
         try {
             FileDownloader(diagnostics, minPartBytes = partBytes.toLong()).download(
                 plan = DownloadPlan(listOf(entry)),
@@ -627,8 +614,8 @@ class RelayProtocolIntegrationTest {
         } finally {
             releaseRelay.countDown()
         }
-        assertTrue(sink.isCommitted)
-        assertArrayEquals(payload, sink.toByteArray())
+        assertTrue(destination.sink.isCommitted)
+        assertArrayEquals(payload, destination.sink.toByteArray())
         assertEquals(2, relay.relayRequestsReceived.get())
         val expected = List(4) { Triple(entry.remotePath, it * partBytes.toLong(), (it + 1) * partBytes.toLong()) }
         assertEquals(expected, peer.downloadRequests.sortedBy { it.second })

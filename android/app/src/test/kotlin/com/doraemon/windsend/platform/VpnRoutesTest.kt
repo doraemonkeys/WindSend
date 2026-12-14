@@ -93,6 +93,9 @@ class VpnRoutesTest {
         val routing = NetworkRouting(DiagnosticRecorder())
         val start = async(start = CoroutineStart.UNDISPATCHED) { routing.awaitInitialSnapshot() }
         assertFalse(start.isCompleted)
+        // A direct-only share can dial before Android publishes its first network snapshot.
+        assertNull(routing.readiness(LAN_IP, DIRECT))
+        assertNull(routing.select(LAN_IP, DIRECT).physical)
         routing.updateDefault(vpn)
         start.await()
         fun ready(host: String, relay: Boolean = false) = async(start = CoroutineStart.UNDISPATCHED) {

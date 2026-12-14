@@ -84,6 +84,23 @@ class TransferForegroundControllerTest {
     }
 
     @Test
+    fun smallForegroundFilePromotesAt800ms() = runTest {
+        val f = Fixture(backgroundScope)
+        f.start(small.copy(startKind = TransferStartKind.FILE_UPLOAD))
+
+        // Keep the expected user-visible window independent of the controller's default.
+        val expectedGraceMs = 800L
+        advanceTimeBy(expectedGraceMs)
+        assertTrue(f.starts.isEmpty())
+        assertEquals(0, f.prompts)
+
+        // advanceTimeBy excludes work scheduled exactly at the boundary.
+        runCurrent()
+        assertEquals(1, f.starts.size)
+        assertEquals(1, f.prompts)
+    }
+
+    @Test
     fun largeDownloadAndFolderUploadPromoteImmediatelyAndEmitPromptOnlyInMainForeground() = runTest {
         val f = Fixture(backgroundScope)
         val large = small.copy(
