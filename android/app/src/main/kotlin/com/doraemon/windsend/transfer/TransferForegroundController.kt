@@ -25,26 +25,14 @@ enum class TransferStartKind {
 }
 
 /**
- * Governs on-demand promotion and teardown of [TransferForegroundService].
- *
- * Design rationale:
- * - Instant clipboard images and tiny LAN files (< 4 MiB, < 5 files, completing within 800 ms)
- *   never spawn a foreground service at all, eliminating notification flicker and Binder IPC
- *   overhead on high-frequency taps.
- * - Large transfers, bulk multi-file batches, folder uploads, and explicit share background
- *   handoffs promote immediately while the Activity is resumed so Android 12–16 never rejects
- *   delayed background starts with `ForegroundServiceStartNotAllowedException` and temporary
- *   `content://` URI grants are never revoked before `ShareReceiverActivity.finish()`.
- * - Emits [notificationPromptEvents] only when FGS actually promotes while `MainActivity` is
- *   resumed, keeping cold start, clipboard pushes, and `ShareReceiverActivity` completely free
- *   of intrusive permission popups.
+ * Owns start requests and the grace window. Only the service can order the last progress
+ * post with Android's removal of its notification, so it observes session expiry itself.
  */
 class TransferForegroundController(
     private val scope: CoroutineScope,
     private val foregroundState: ProcessForegroundState,
     private val diagnostics: DiagnosticRecorder,
-    private val startForegroundService: (uriStrings: List<String>) -> Boolean,
-    private val stopForegroundService: () -> Unit,
+    private val startForegroundService: (sessionId: String, uriStrings: List<String>) -> Boolean,
     private val currentSession: () -> ForegroundTransferSession?,
     private val shortTransferGraceMs: Long = SHORT_TRANSFER_GRACE_MS,
     private val immediateFgsBytes: Long = IMMEDIATE_FGS_BYTES,
@@ -58,14 +46,14 @@ class TransferForegroundController(
     private sealed class ServiceState(val sessionId: String?) {
         object Idle : ServiceState(null)
         class Waiting(sessionId: String, val timer: Job) : ServiceState(sessionId)
-        class Running(sessionId: String, val grantedUris: Set<String>) : ServiceState(sessionId)
+        class Requested(sessionId: String, val submittedUris: Set<String>) : ServiceState(sessionId)
     }
 
     private val _notificationPromptEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val notificationPromptEvents: SharedFlow<Unit> = _notificationPromptEvents.asSharedFlow()
 
-    val isForegroundServiceActive: Boolean
-        get() = synchronized(serviceLock) { service is ServiceState.Running }
+    val hasStartRequest: Boolean
+        get() = synchronized(serviceLock) { service is ServiceState.Requested }
 
     // A callback may arrive after another transfer has started or finished. Only the current
     // membership matters, and the read must be ordered with the resulting service request.
@@ -73,39 +61,37 @@ class TransferForegroundController(
         val session = reconcileSession() ?: return
         val state = service
         when {
-            state is ServiceState.Running -> refreshIfNeeded(session, state, "concurrent_upload_uri_grant")
+            state is ServiceState.Requested -> refreshIfNeeded(session, state, "concurrent_upload_uri_grant")
             shouldPromoteImmediately(session.transfers) -> promote(session, "immediate_threshold")
             state == ServiceState.Idle -> scheduleGrace(session.sessionId)
             else -> Unit
         }
     }
 
-    /** Keep the explicit grant synchronous so the share Activity can safely decide whether to finish. */
+    /** Finish the share Activity only if Android accepted this transfer's actual URI intent. */
     fun promoteForBackgroundHandoff(
+        transferId: String,
         reason: String = "share_background_handoff",
-        grantedUriStrings: List<String> = emptyList(),
-        promoteAction: () -> Boolean,
     ): Boolean = synchronized(serviceLock) {
         val session = reconcileSession() ?: return false
-        val alreadyActive = service is ServiceState.Running
-        // Even a running service needs the finishing Activity's temporary read grants.
-        val started = runCatching { promoteAction() }.getOrDefault(false)
-        if (started && !recordStart(session, grantedUriStrings)) return false
+        val uris = session.urisFor(transferId) ?: return false
+        val accepted = request(session, uris) && recordStart(session, uris) &&
+            currentSession()?.urisFor(transferId) != null
         diagnostics.record(
-            level = if (started) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
+            level = if (accepted) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
-            event = if (started) "transfer_fgs.promoted" else "transfer_fgs.handoff_failed",
+            event = if (accepted) "transfer_fgs.handoff_accepted" else "transfer_fgs.handoff_failed",
             sessionId = session.sessionId,
-            fields = mapOf("reason" to reason, "alreadyActive" to alreadyActive.toString()),
+            fields = mapOf("reason" to reason, "transferId" to transferId, "uriCount" to uris.size.toString()),
         )
-        started
+        accepted
     }
 
     /** onUserLeaveHint is the last chance to start or forward grants while still in foreground. */
     fun onUserLeavingForeground(): Unit = synchronized(serviceLock) {
         val session = reconcileSession() ?: return
         when (val state = service) {
-            is ServiceState.Running -> refreshIfNeeded(session, state, "user_leaving_uri_grant_refresh")
+            is ServiceState.Requested -> refreshIfNeeded(session, state, "user_leaving_uri_grant_refresh")
             else -> promote(session, "user_leaving_foreground")
         }
     }
@@ -116,15 +102,7 @@ class TransferForegroundController(
         if (previous.sessionId == session?.sessionId) return session
 
         service = ServiceState.Idle
-        when (previous) {
-            is ServiceState.Waiting -> previous.timer.cancel()
-            is ServiceState.Running -> {
-                stopService(previous.sessionId)
-                // Binder may block long enough for the replacement transfer to finish too.
-                return currentSession()
-            }
-            ServiceState.Idle -> Unit
-        }
+        if (previous is ServiceState.Waiting) previous.timer.cancel()
         return session
     }
 
@@ -145,14 +123,22 @@ class TransferForegroundController(
 
     private fun refreshIfNeeded(
         session: ForegroundTransferSession,
-        running: ServiceState.Running,
+        requested: ServiceState.Requested,
         reason: String,
     ) {
-        if (session.retainedUris.any { it !in running.grantedUris }) promote(session, reason)
+        val missing = session.retainedUris.filterNot { it in requested.submittedUris }
+        if (missing.isNotEmpty()) promote(session, reason, missing)
     }
 
-    private fun promote(session: ForegroundTransferSession, reason: String) {
-        val refreshing = service is ServiceState.Running
+    private fun request(session: ForegroundTransferSession, uris: List<String>): Boolean =
+        runCatching { startForegroundService(session.sessionId, uris) }.getOrDefault(false)
+
+    private fun promote(
+        session: ForegroundTransferSession,
+        reason: String,
+        uris: List<String> = session.retainedUris,
+    ) {
+        val refreshing = service is ServiceState.Requested
         val operation = if (refreshing) "uri_grant_refresh" else "promote"
         if (!foregroundState.isAnyActivityForeground) {
             diagnostics.record(
@@ -164,8 +150,14 @@ class TransferForegroundController(
             )
             return
         }
-        val started = runCatching { startForegroundService(session.retainedUris) }.getOrDefault(false)
-        if (!started) {
+        // A bare start protects the process but cannot stand in for a rejected read grant.
+        val submitted = when {
+            request(session, uris) -> uris
+            !refreshing && uris.isNotEmpty() && currentSession()?.sessionId == session.sessionId &&
+                request(session, emptyList()) -> emptyList()
+            else -> null
+        }
+        if (submitted == null) {
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.TRANSFER,
@@ -175,39 +167,33 @@ class TransferForegroundController(
             )
             return
         }
-        if (!recordStart(session, session.retainedUris)) return
+        if (!recordStart(session, submitted)) return
+        val fallback = submitted.size != uris.size
         diagnostics.record(
-            level = DiagnosticLevel.DEBUG,
+            level = if (fallback) DiagnosticLevel.WARN else DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
-            event = if (refreshing) "transfer_fgs.uri_grants_refreshed" else "transfer_fgs.promoted",
+            event = when {
+                fallback -> "transfer_fgs.started_without_grants"
+                refreshing -> "transfer_fgs.uri_grants_refreshed"
+                else -> "transfer_fgs.promoted"
+            },
             sessionId = session.sessionId,
-            fields = mapOf("reason" to reason, "grantedUriCount" to session.retainedUris.size.toString()),
+            fields = mapOf("reason" to reason, "submittedUriCount" to submitted.size.toString()),
         )
         if (!refreshing && foregroundState.isMainActivityResumed) _notificationPromptEvents.tryEmit(Unit)
     }
 
-    private fun recordStart(session: ForegroundTransferSession, grantedUris: List<String>): Boolean {
+    private fun recordStart(session: ForegroundTransferSession, submittedUris: List<String>): Boolean {
         (service as? ServiceState.Waiting)?.timer?.cancel()
         // Transfers can finish while Binder is in flight. Never carry grants or prompt eligibility
         // across an idle gap, even if another upload has already replaced the previous one.
         if (currentSession()?.sessionId != session.sessionId) {
             service = ServiceState.Idle
-            stopService(session.sessionId)
             return false
         }
-        val previousGrants = (service as? ServiceState.Running)?.grantedUris.orEmpty()
-        service = ServiceState.Running(session.sessionId, previousGrants + grantedUris)
+        val previousGrants = (service as? ServiceState.Requested)?.submittedUris.orEmpty()
+        service = ServiceState.Requested(session.sessionId, previousGrants + submittedUris)
         return true
-    }
-
-    private fun stopService(sessionId: String?) {
-        val requested = runCatching { stopForegroundService() }.isSuccess
-        diagnostics.record(
-            level = if (requested) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
-            stage = DiagnosticStage.TRANSFER,
-            event = if (requested) "transfer_fgs.stop_requested" else "transfer_fgs.stop_failed",
-            sessionId = sessionId,
-        )
     }
 
     private fun shouldPromoteImmediately(transfers: Collection<ActiveTransferState>): Boolean {

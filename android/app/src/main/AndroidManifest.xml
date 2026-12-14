@@ -75,6 +75,10 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".transfer.TransferCancelReceiver"
+            android:exported="false" />
+
         <service
             android:name=".transfer.TransferForegroundService"
             android:exported="false"

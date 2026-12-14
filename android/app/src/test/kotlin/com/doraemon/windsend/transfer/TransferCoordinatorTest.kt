@@ -244,7 +244,7 @@ class TransferCoordinatorTest {
         assertTrue(coordinator.activeTransfers.value.isEmpty())
         controller.onUserLeavingForeground()
         assertEquals(0, starts.get())
-        assertFalse(controller.isForegroundServiceActive)
+        assertFalse(controller.hasStartRequest)
     }
 
     @Test
@@ -256,11 +256,11 @@ class TransferCoordinatorTest {
         resumeFinish(first)
 
         assertEquals(next.transferId, coordinator.activeTransfers.value.getValue("A").transferId)
-        assertEquals(0, stops.get())
-        assertTrue(controller.isForegroundServiceActive)
+        assertFalse(stoppedSession.isCompleted)
+        assertTrue(controller.hasStartRequest)
         next.cancel()
         assertTrue(next.awaitOutcome() is TransferOutcome.Cancelled)
-        assertEquals(1, stops.get())
+        assertEquals(next.transferId, stoppedSession.await())
     }
 
     private fun withDelayedFinish(test: suspend DelayedFinish.() -> Unit) = runBlocking {
@@ -276,11 +276,19 @@ class TransferCoordinatorTest {
 
     private inner class DelayedFinish(scope: CoroutineScope) {
         val starts = AtomicInteger()
-        val stops = AtomicInteger()
+        val stoppedSession = CompletableDeferred<String>()
         val release = CountDownLatch(1)
         private val pauseNext = AtomicBoolean()
         private val paused = CompletableDeferred<Unit>()
         private val registry = ActiveTransferRegistry()
+        private val service = TransferServiceLifecycle(
+            scope = scope,
+            registry = registry,
+            elapsedMs = { 0L },
+            promote = { _, _ -> true },
+            publish = { _, _ -> },
+            stop = { sessionId, _ -> stoppedSession.complete(sessionId) },
+        )
         val controller = TransferForegroundController(
             scope = scope,
             currentSession = registry::foregroundSession,
@@ -289,8 +297,10 @@ class TransferCoordinatorTest {
                 override val isMainActivityResumed = true
             },
             diagnostics = DiagnosticRecorder(),
-            startForegroundService = { starts.incrementAndGet(); true },
-            stopForegroundService = { stops.incrementAndGet() },
+            startForegroundService = { sessionId, _ ->
+                service.start(sessionId, starts.incrementAndGet())
+                true
+            },
             shortTransferGraceMs = TEST_TIMEOUT_MS,
         )
         val coordinator = createCoordinator(

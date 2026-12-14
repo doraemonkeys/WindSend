@@ -48,7 +48,6 @@ object TransferNotificationManager {
     private const val RESULT_NOTIFICATION_SLOTS: Int = 16
     private const val PROGRESS_MAX: Int = 1000
     private const val REQUEST_OPEN_APP: Int = 2001
-    private const val REQUEST_CANCEL_ALL: Int = 2002
     private const val REQUEST_RESULT_BASE: Int = 2100
 
     private val resultSequence = AtomicInteger(0)
@@ -94,19 +93,13 @@ object TransferNotificationManager {
 
     fun buildOngoingNotification(
         context: Context,
+        sessionId: String,
         activeTransfers: Collection<ActiveTransferState>,
     ): Notification {
         ensureChannel(context)
 
         val openAppIntent = createOpenMainAppPendingIntent(context, REQUEST_OPEN_APP)
-        val cancelIntent = PendingIntent.getService(
-            context,
-            REQUEST_CANCEL_ALL,
-            Intent(context, TransferForegroundService::class.java).apply {
-                action = TransferForegroundService.ACTION_CANCEL_ALL
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val cancelIntent = TransferCancelReceiver.pendingIntent(context, sessionId)
 
         val primary = activeTransfers.firstOrNull()
         val title = when {

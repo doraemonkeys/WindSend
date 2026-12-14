@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Jobs and URI grants must become visible together, before a lazy transfer can run or be cancelled.
+ * Jobs and their URI requirements must be visible together before a lazy transfer can run or be cancelled.
  * Progress is independent of membership and never needs to wake the foreground controller.
  */
 class ActiveTransferRegistry {
@@ -23,8 +23,8 @@ class ActiveTransferRegistry {
         createLazyJob: () -> Job,
     ): Job? = synchronized(lock) {
         if (initial.deviceId in jobs) return null
-        // A gap with no jobs ends the grace period and all service grants, even if the idle
-        // notification is delivered after the next claim. Overlapping jobs share the first ID.
+        // Overlapping jobs share the first ID. Never carry a grace window or assume previously
+        // submitted grants cover a new session, even if the idle callback has yet to arrive.
         val sessionId = jobs.values.firstOrNull()?.sessionId ?: initial.transferId
         val job = createLazyJob()
         jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, retainedUris)
@@ -50,12 +50,18 @@ class ActiveTransferRegistry {
         }
     }
 
+    // StateFlow can conflate an empty interval with a replacement on the same device.
+    // Read identity and progress together without flattening the URI list on every tick.
+    internal fun transfersFor(sessionId: String): Collection<ActiveTransferState> = synchronized(lock) {
+        if (jobs.values.firstOrNull()?.sessionId == sessionId) states.value.values else emptyList()
+    }
+
     fun foregroundSession(): ForegroundTransferSession? = synchronized(lock) {
         val first = jobs.values.firstOrNull() ?: return null
         ForegroundTransferSession(
             sessionId = first.sessionId,
             transfers = states.value.values,
-            retainedUris = jobs.values.flatMap { it.retainedUris }.distinct(),
+            urisByTransfer = jobs.values.associate { it.transferId to it.retainedUris },
         )
     }
 
@@ -67,9 +73,15 @@ class ActiveTransferRegistry {
         synchronized(lock) { jobs.values.firstOrNull { it.transferId == transferId }?.job }?.cancelByUser()
     }
 
-    internal fun cancelAll() {
-        // Cancelling a lazy job may synchronously run its completion handler and release the claim.
-        synchronized(lock) { jobs.values.map { it.job } }.forEach { it.cancelByUser() }
+    internal fun cancelSession(sessionId: String): Boolean {
+        // A late notification tap must never target jobs admitted after an idle gap.
+        val targets = synchronized(lock) {
+            if (jobs.values.firstOrNull()?.sessionId != sessionId) return false
+            jobs.values.map { it.job }
+        }
+        // Lazy cancellation can synchronously release a claim.
+        targets.forEach { it.cancelByUser() }
+        return true
     }
 
     private fun Job.cancelByUser() = cancel(CancellationException("Transfer cancelled by user"))
@@ -85,5 +97,9 @@ class ActiveTransferRegistry {
 class ForegroundTransferSession(
     val sessionId: String,
     val transfers: Collection<ActiveTransferState>,
-    val retainedUris: List<String>,
-)
+    private val urisByTransfer: Map<String, List<String>>,
+) {
+    val retainedUris: List<String> get() = urisByTransfer.values.flatten().distinct()
+
+    fun urisFor(transferId: String): List<String>? = urisByTransfer[transferId]
+}

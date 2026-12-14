@@ -1,0 +1,68 @@
+package com.doraemon.windsend.transfer
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
+
+/**
+ * Confined to the service main dispatcher. The last notify must return before the only
+ * stop request, even if the registry drains while Android is building or posting progress.
+ */
+internal class TransferServiceLifecycle(
+    private val scope: CoroutineScope,
+    private val registry: ActiveTransferRegistry,
+    private val elapsedMs: () -> Long,
+    private val promote: (String, Collection<ActiveTransferState>) -> Boolean,
+    private val publish: (String, Collection<ActiveTransferState>) -> Unit,
+    private val stop: (String, Int) -> Unit,
+) {
+    private data class Observation(val sessionId: String, val startId: Int, val job: Job)
+
+    private var observation: Observation? = null
+
+    fun start(sessionId: String, startId: Int) {
+        // A grant refresh also advances Android's startId. Only the latest observer may stop.
+        observation?.job?.cancel()
+        observation = null
+        val initial = registry.transfersFor(sessionId)
+        // Android still expects promotion if the transfer finished before onStartCommand.
+        if (!promote(sessionId, initial) || initial.isEmpty()) {
+            stop(sessionId, startId)
+            return
+        }
+
+        var lastUpdate = elapsedMs()
+        var lastCount = initial.size
+        val observer = scope.launch {
+            registry.activeTransfers
+                .map { registry.transfersFor(sessionId) }
+                .takeWhile { it.isNotEmpty() }
+                .collect { current ->
+                    val now = elapsedMs()
+                    if (current.size != lastCount || now - lastUpdate >= MIN_UPDATE_INTERVAL_MS) {
+                        publish(sessionId, current)
+                        lastUpdate = now
+                        lastCount = current.size
+                    }
+                }
+            observation = null
+            stop(sessionId, startId)
+        }
+        observation = Observation(sessionId, startId, observer)
+    }
+
+    fun timeout(startId: Int): String? {
+        val current = observation?.takeIf { it.startId == startId } ?: return null
+        observation = null
+        current.job.cancel()
+        registry.cancelSession(current.sessionId)
+        stop(current.sessionId, startId)
+        return current.sessionId
+    }
+
+    private companion object {
+        const val MIN_UPDATE_INTERVAL_MS = 350L
+    }
+}

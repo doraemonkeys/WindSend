@@ -36,8 +36,8 @@ import kotlinx.coroutines.launch
 /**
  * Lightweight translucent Activity handling Android `ACTION_SEND` and `ACTION_SEND_MULTIPLE`.
  *
- * Valid shortcuts and ordinary single-device shares bypass the picker. Only the Activity can
- * transfer temporary URI grants to [TransferForegroundService] before returning to the caller.
+ * Valid shortcuts and ordinary single-device shares bypass the picker. The Activity must keep
+ * its temporary URI grants alive until the handoff to [TransferForegroundService] is accepted.
  */
 class ShareReceiverActivity : ComponentActivity() {
     private lateinit var graph: AppGraph
@@ -181,14 +181,10 @@ class ShareReceiverActivity : ComponentActivity() {
         // Transfer temporary URI read permissions to TransferForegroundService BEFORE finishing
         // this Activity. If Android refuses FGS promotion, keep the sheet alive so content://
         // grants stay valid until the upload completes rather than crashing with SecurityException.
-        val grantableUriStrings = TransferForegroundService.filterGrantableContentUris(filesPayload.uris)
-            .map { it.toString() }
         val promoted = graph.transferForegroundController.promoteForBackgroundHandoff(
+            transferId = handle.transferId,
             reason = if (showToast) "share_background_handoff" else "share_user_leave_handoff",
-            grantedUriStrings = grantableUriStrings,
-        ) {
-            TransferForegroundService.retainSharedUriPermissions(this, filesPayload.uris)
-        }
+        )
         if (!promoted) {
             val stillActive = graph.activeTransfers.value.containsKey(device.id)
             if (showToast && stillActive) {

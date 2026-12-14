@@ -10,170 +10,120 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
-/**
- * On-demand `dataSync` foreground service keeping active uploads and downloads alive across app
- * switches and screen lock without adding any cold-start or idle memory cost.
- *
- * Lifecycle:
- * - Started only when [TransferCoordinator.activeTransfers] becomes non-empty.
- * - Immediately calls `stopSelf()` as soon as all active transfers finish or cancel.
- * - Handles Android 15+ `onTimeout()` cleanly so long sessions never crash with `RemoteServiceException`.
- */
+/** Service callbacks and progress publication share the main queue, including teardown. */
 class TransferForegroundService : Service() {
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var observerJob: Job? = null
-    private var lastNotificationUpdateMs: Long = 0L
+    // Dispatch even on main so a registry write cannot reenter Android while holding its lock.
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val graph get() = (application as WindSendApplication).appGraph
+    private val lifecycle by lazy {
+        TransferServiceLifecycle(
+            scope = serviceScope,
+            registry = graph.transferRegistry,
+            elapsedMs = SystemClock::elapsedRealtime,
+            promote = ::promote,
+            publish = ::publish,
+            stop = ::stop,
+        )
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val graph = (application as WindSendApplication).appGraph
-        if (intent?.action == ACTION_CANCEL_ALL) {
-            graph.diagnostics.record(
-                level = DiagnosticLevel.INFO,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_service.cancel_all_requested",
-            )
-            graph.cancelAllTransfers()
-            stopSelfSafely()
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)
+        if (sessionId == null) {
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        lifecycle.start(sessionId, startId)
+        return START_NOT_STICKY
+    }
 
-        val activeNow = graph.activeTransfers.value.values
-        val initialNotification = TransferNotificationManager.buildOngoingNotification(this, activeNow)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val sessionId = lifecycle.timeout(startId) ?: return
+        graph.diagnostics.record(
+            level = DiagnosticLevel.WARN,
+            stage = DiagnosticStage.TRANSFER,
+            event = "transfer_service.fgs_timeout",
+            sessionId = sessionId,
+            fields = mapOf("fgsType" to fgsType.toString(), "startId" to startId.toString()),
+        )
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun promote(sessionId: String, active: Collection<ActiveTransferState>): Boolean = runCatching {
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        val startedForeground = runCatching {
-            ServiceCompat.startForeground(
-                this,
-                TransferNotificationManager.NOTIFICATION_ID,
-                initialNotification,
-                serviceType,
-            )
-            true
-        }.getOrElse { err ->
-            graph.diagnostics.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.TRANSFER,
-                event = "transfer_service.start_foreground_failed",
-                fields = mapOf("error" to (err.message ?: err::class.java.simpleName)),
-            )
-            false
-        }
-
-        if (!startedForeground || activeNow.isEmpty()) {
-            stopSelfSafely()
-            return START_NOT_STICKY
-        }
-
-        ensureObservingTransfers()
-        return START_NOT_STICKY
+        ServiceCompat.startForeground(
+            this,
+            TransferNotificationManager.NOTIFICATION_ID,
+            TransferNotificationManager.buildOngoingNotification(this, sessionId, active),
+            serviceType,
+        )
+        true
+    }.getOrElse { error ->
+        recordFailure("transfer_service.start_foreground_failed", sessionId, error)
+        false
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        val graph = (application as WindSendApplication).appGraph
+    private fun publish(sessionId: String, active: Collection<ActiveTransferState>) {
+        runCatching {
+            val notification = TransferNotificationManager.buildOngoingNotification(this, sessionId, active)
+            getSystemService(NotificationManager::class.java)
+                .notify(TransferNotificationManager.NOTIFICATION_ID, notification)
+        }.onFailure { recordFailure("transfer_service.progress_failed", sessionId, it) }
+    }
+
+    private fun recordFailure(event: String, sessionId: String, error: Throwable) {
         graph.diagnostics.record(
             level = DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
-            event = "transfer_service.fgs_timeout",
-            fields = mapOf("fgsType" to fgsType.toString()),
+            event = event,
+            sessionId = sessionId,
+            fields = mapOf("error" to error.javaClass.simpleName),
         )
-        graph.cancelAllTransfers()
-        stopSelfSafely()
     }
 
-    override fun onDestroy() {
-        observerJob?.cancel()
-        serviceScope.cancel()
-        super.onDestroy()
-    }
-
-    private fun ensureObservingTransfers() {
-        if (observerJob?.isActive == true) return
-        val graph = (application as WindSendApplication).appGraph
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        observerJob = serviceScope.launch {
-            graph.activeTransfers.collect { activeMap ->
-                if (activeMap.isEmpty()) {
-                    stopSelfSafely()
-                    return@collect
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastNotificationUpdateMs >= MIN_NOTIFICATION_UPDATE_INTERVAL_MS) {
-                    lastNotificationUpdateMs = now
-                    val notification = TransferNotificationManager.buildOngoingNotification(
-                        context = this@TransferForegroundService,
-                        activeTransfers = activeMap.values,
-                    )
-                    runCatching {
-                        notificationManager?.notify(TransferNotificationManager.NOTIFICATION_ID, notification)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun stopSelfSafely() {
-        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+    private fun stop(sessionId: String, startId: Int) {
+        // Android removes the foreground notification on stop. Detaching it first would
+        // remove a successor's notification even when a newer start is already in flight.
+        val stopped = stopSelfResult(startId)
+        graph.diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.TRANSFER,
+            event = if (stopped) "transfer_fgs.stop_requested" else "transfer_fgs.stop_superseded",
+            sessionId = sessionId,
+            fields = mapOf("startId" to startId.toString()),
+        )
     }
 
     companion object {
-        const val ACTION_CANCEL_ALL: String = "com.doraemon.windsend.action.CANCEL_ALL_TRANSFERS"
-        private const val MIN_NOTIFICATION_UPDATE_INTERVAL_MS: Long = 350L
+        private const val EXTRA_SESSION_ID = "com.doraemon.windsend.extra.TRANSFER_SESSION_ID"
 
-        fun requestStop(context: Context) {
-            context.stopService(Intent(context, TransferForegroundService::class.java))
-        }
-
-        fun requestStart(context: Context, contentUris: List<Uri>): Boolean {
-            val grantable = filterGrantableContentUris(contentUris)
-            if (grantable.isNotEmpty()) {
-                val grantedStart = runCatching {
-                    ContextCompat.startForegroundService(context, buildGrantIntent(context, grantable))
-                    true
-                }.getOrDefault(false)
-                if (grantedStart) return true
-            }
-            return runCatching {
-                ContextCompat.startForegroundService(context, Intent(context, TransferForegroundService::class.java))
-                true
-            }.getOrDefault(false)
-        }
-
-        /**
-         * Transfers temporary `content://` read grants from a finishing `ShareReceiverActivity` to
-         * this foreground service so lazy multi-file uploads never hit `SecurityException` after
-         * the share sheet closes. Non-`content://` URIs (e.g. `file://`) are excluded from
-         * `ClipData` so Android's `FileUriExposedException` check never blocks background handoff.
-         */
-        fun retainSharedUriPermissions(context: Context, uris: List<Uri>): Boolean {
-            if (uris.isEmpty()) return false
-            val grantable = filterGrantableContentUris(uris)
-            val intent = if (grantable.isNotEmpty()) {
-                buildGrantIntent(context, grantable)
-            } else {
+        fun requestStart(context: Context, sessionId: String, contentUris: List<Uri>): Boolean {
+            val intent = if (contentUris.isEmpty()) {
                 Intent(context, TransferForegroundService::class.java)
+            } else {
+                buildGrantIntent(context, contentUris)
             }
-            return runCatching {
-                ContextCompat.startForegroundService(context, intent)
-                true
-            }.getOrDefault(false)
+            intent.putExtra(EXTRA_SESSION_ID, sessionId)
+            return context.startForegroundService(intent) != null
         }
 
         internal fun filterGrantableContentUris(uris: List<Uri>): List<Uri> {

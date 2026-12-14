@@ -128,8 +128,6 @@ class TransferCoordinator(
 
     fun cancelTransfer(transferId: String) = registry.cancelTransfer(transferId)
 
-    fun cancelAllTransfers() = registry.cancelAll()
-
     private fun resolveProfile(deviceId: String): DeviceProfile? =
         (devices.value as? DeviceStoreState.Ready)?.findById(deviceId)
 

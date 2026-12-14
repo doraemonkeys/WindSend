@@ -25,23 +25,20 @@ class TransferForegroundControllerTest {
         override var isMainActivityResumed = true
         val registry = ActiveTransferRegistry()
         val starts = mutableListOf<List<String>>()
-        var stops = 0
+        val sessionIds = mutableListOf<String>()
+        var acceptRequest: (List<String>) -> Boolean = { true }
         var prompts = 0
         var duringStart: () -> Unit = {}
-        var duringStop: () -> Unit = {}
         val controller = TransferForegroundController(
             scope = scope,
             currentSession = registry::foregroundSession,
             foregroundState = this,
             diagnostics = DiagnosticRecorder(),
-            startForegroundService = { uris ->
+            startForegroundService = { sessionId, uris ->
+                sessionIds.add(sessionId)
                 starts.add(uris)
                 duringStart()
-                true
-            },
-            stopForegroundService = {
-                stops++
-                duringStop()
+                acceptRequest(uris)
             },
         )
 
@@ -81,9 +78,8 @@ class TransferForegroundControllerTest {
         f.finish(small)
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
         assertTrue(f.starts.isEmpty())
-        assertEquals(0, f.stops)
         assertEquals(0, f.prompts)
-        assertFalse(f.controller.isForegroundServiceActive)
+        assertFalse(f.controller.hasStartRequest)
     }
 
     @Test
@@ -95,17 +91,16 @@ class TransferForegroundControllerTest {
             totalBytes = IMMEDIATE_FGS_BYTES,
         )
         f.start(large)
-        assertTrue(f.controller.isForegroundServiceActive)
+        assertTrue(f.controller.hasStartRequest)
         assertEquals(1, f.starts.size)
         runCurrent()
         assertEquals(1, f.prompts)
         f.finish(large)
-        assertEquals(1, f.stops)
-        assertFalse(f.controller.isForegroundServiceActive)
+        assertFalse(f.controller.hasStartRequest)
 
         f.isMainActivityResumed = false
         f.start(small.copy(transferId = "tx-2", startKind = TransferStartKind.FOLDER_UPLOAD, totalBytes = 0))
-        assertTrue(f.controller.isForegroundServiceActive)
+        assertTrue(f.controller.hasStartRequest)
         assertEquals(2, f.starts.size)
         runCurrent()
         assertEquals(1, f.prompts)
@@ -134,7 +129,7 @@ class TransferForegroundControllerTest {
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
         runCurrent()
         assertTrue(f.starts.isEmpty())
-        assertFalse(f.controller.isForegroundServiceActive)
+        assertFalse(f.controller.hasStartRequest)
         f.finish(small)
 
         f.isAnyActivityForeground = true
@@ -142,7 +137,7 @@ class TransferForegroundControllerTest {
         advanceTimeBy(SHORT_TRANSFER_GRACE_MS)
         runCurrent()
         assertEquals(1, f.starts.size)
-        assertTrue(f.controller.isForegroundServiceActive)
+        assertTrue(f.controller.hasStartRequest)
     }
 
     @Test
@@ -179,60 +174,65 @@ class TransferForegroundControllerTest {
         assertTrue(f.starts.isEmpty())
         f.controller.onUserLeavingForeground()
         assertEquals(1, f.starts.size)
-        assertTrue(f.controller.isForegroundServiceActive)
+        assertTrue(f.controller.hasStartRequest)
 
-        var handoffs = 0
-        assertTrue(f.controller.promoteForBackgroundHandoff {
-            handoffs++
-            true
-        })
-        assertEquals(1, handoffs)
+        assertTrue(f.controller.promoteForBackgroundHandoff(small.transferId))
+        assertEquals(2, f.starts.size)
         f.finish(small)
-        assertFalse(f.controller.promoteForBackgroundHandoff {
-            handoffs++
-            true
-        })
-        assertEquals(1, handoffs)
-        assertEquals(1, f.stops)
-        assertFalse(f.controller.isForegroundServiceActive)
+        assertFalse(f.controller.promoteForBackgroundHandoff(small.transferId))
+        assertEquals(2, f.starts.size)
+        assertFalse(f.controller.hasStartRequest)
     }
 
     @Test
-    fun completionDuringHandoffStopsTheServiceAndDeclinesTheHandoff() = runTest {
+    fun completionDuringHandoffDeclinesTheHandoff() = runTest {
         val f = Fixture(backgroundScope)
         f.start(small)
-        assertFalse(f.controller.promoteForBackgroundHandoff {
-            f.registry.release(small.deviceId, small.transferId)
-            true
-        })
-        assertEquals(1, f.stops)
-        assertFalse(f.controller.isForegroundServiceActive)
+        f.duringStart = { f.registry.release(small.deviceId, small.transferId) }
+        assertFalse(f.controller.promoteForBackgroundHandoff(small.transferId))
+        assertFalse(f.controller.hasStartRequest)
     }
 
     @Test
-    fun completionDuringStartStopsWithoutPromptingOrCarryingGrantsForward() = runTest {
+    fun completionDuringStartDoesNotPromptOrCarryGrantsForward() = runTest {
         val f = Fixture(backgroundScope)
         val large = small.copy(totalBytes = IMMEDIATE_FGS_BYTES)
         f.duringStart = { f.registry.release(large.deviceId, large.transferId) }
         f.start(large, "content://provider/image")
         runCurrent()
-        assertEquals(1, f.stops)
         assertEquals(0, f.prompts)
-        assertFalse(f.controller.isForegroundServiceActive)
+        assertFalse(f.controller.hasStartRequest)
     }
 
     @Test
-    fun replacementThatFinishesWhileStoppingTheOldServiceDoesNotRestartIt() = runTest {
+    fun failedGrantCanStartBareServiceButCannotFinishShareOrSuppressRetry() = runTest {
         val f = Fixture(backgroundScope)
-        val folder = small.copy(startKind = TransferStartKind.FOLDER_UPLOAD)
-        f.start(folder)
-        f.registry.release(folder.deviceId, folder.transferId)
-        val next = folder.copy(transferId = "tx-2")
-        f.duringStop = { f.registry.release(next.deviceId, next.transferId) }
-        f.start(next)
-        assertEquals(1, f.starts.size)
-        assertEquals(1, f.stops)
-        assertFalse(f.controller.isForegroundServiceActive)
+        val uri = "content://provider/1"
+        f.acceptRequest = { it.isEmpty() }
+        f.start(small.copy(totalBytes = IMMEDIATE_FGS_BYTES), uri)
+        assertEquals(listOf(listOf(uri), emptyList()), f.starts)
+        assertTrue(f.controller.hasStartRequest)
+        assertFalse(f.controller.promoteForBackgroundHandoff(small.transferId))
+        assertEquals(3, f.starts.size)
+        f.acceptRequest = { true }
+        f.controller.onUserLeavingForeground()
+        f.controller.onTransferLifecycleChanged()
+        assertEquals(listOf(listOf(uri), emptyList(), listOf(uri), listOf(uri)), f.starts)
+        runCurrent()
+        assertEquals(1, f.prompts)
+    }
+
+    @Test
+    fun handoffUsesOnlyTheClaimedTransferAndRechecksItEvenIfSessionSurvives() = runTest {
+        val f = Fixture(backgroundScope)
+        val other = small.copy(transferId = "other", deviceId = "dev-2")
+        f.start(small, "content://provider/1")
+        f.start(other, "content://provider/2")
+        f.duringStart = { f.registry.release(other.deviceId, other.transferId) }
+        assertFalse(f.controller.promoteForBackgroundHandoff(other.transferId))
+        assertTrue(f.controller.hasStartRequest)
+        assertFalse(f.controller.promoteForBackgroundHandoff(other.transferId))
+        assertEquals(listOf(listOf("content://provider/2")), f.starts)
     }
 
     @Test
@@ -249,15 +249,14 @@ class TransferForegroundControllerTest {
         f.finish(first)
         f.controller.onTransferLifecycleChanged()
         runCurrent()
-        assertEquals(listOf(listOf(firstUri), listOf(firstUri, secondUri)), f.starts)
+        assertEquals(listOf(listOf(firstUri), listOf(secondUri)), f.starts)
         assertEquals(1, f.prompts)
-        assertEquals(0, f.stops)
 
-        // The service may have already stopped itself on idle before we see the next upload.
+        // The next session must reacquire its grants even if the idle callback is late.
         f.registry.release(second.deviceId, second.transferId)
         f.start(second.copy(transferId = "tx-3"), secondUri)
-        assertEquals(1, f.stops)
         assertEquals(3, f.starts.size)
         assertEquals(listOf(secondUri), f.starts.last())
+        assertEquals(listOf(first.transferId, first.transferId, "tx-3"), f.sessionIds)
     }
 }

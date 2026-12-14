@@ -161,17 +161,16 @@ class AppGraph(
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state
 
-    private val transferRegistry = ActiveTransferRegistry()
+    internal val transferRegistry = ActiveTransferRegistry()
     val activeTransfers = transferRegistry.activeTransfers
 
     val transferForegroundController: TransferForegroundController = TransferForegroundController(
         scope = backgroundScope,
         foregroundState = foregroundTracker,
         diagnostics = diagnostics,
-        startForegroundService = { uriStrings ->
-            TransferForegroundService.requestStart(applicationContext, uriStrings.map { it.toUri() })
+        startForegroundService = { sessionId, uriStrings ->
+            TransferForegroundService.requestStart(applicationContext, sessionId, uriStrings.map { it.toUri() })
         },
-        stopForegroundService = { TransferForegroundService.requestStop(applicationContext) },
         currentSession = transferRegistry::foregroundSession,
     )
     val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(
@@ -597,12 +596,6 @@ class AppGraph(
     fun cancelDeviceTransfer(deviceId: String) {
         if (transferCoordinatorDelegate.isInitialized()) {
             transferCoordinator.cancelDeviceTransfer(deviceId)
-        }
-    }
-
-    fun cancelAllTransfers() {
-        if (transferCoordinatorDelegate.isInitialized()) {
-            transferCoordinator.cancelAllTransfers()
         }
     }
 
