@@ -231,4 +231,62 @@ class VerifiedRouteRaceTest {
             assertTrue(bindings.single().isClosed && handoffs.isEmpty())
             assertTrue(routes.plan(endpoint, RELAY)!!.verified)
         }
+
+    @Test
+    fun `repeated physical verifications refresh its lead across the initial ttl while idle expiry still applies`() =
+        withVerifiedRoute(Path.PHYSICAL) { endpoint ->
+            physicalDns = {
+                delay(450)
+                local
+            }
+            delay(29_500)
+            connect(endpoint, 2_000).let { tcp ->
+                tcp.verification.verify {
+                    tcp.value.use { assertSame(bindings.last(), it) }
+                }
+            }
+            delay(150)
+            assertTrue(routes.plan(endpoint, RELAY)!!.verified)
+            connect(endpoint, 2_000).let { tcp ->
+                tcp.verification.verify {
+                    tcp.value.use { assertSame(bindings.last(), it) }
+                }
+            }
+            assertEquals(listOf(Path.PHYSICAL to 29_500L, Path.PHYSICAL to 30_100L), lookups)
+            assertTrue(diagnostics.recentEvents().isEmpty())
+
+            delay(30_000)
+            assertFalse(routes.plan(endpoint, RELAY)!!.verified)
+            connect(endpoint, 2_000).value.use { socket ->
+                assertSame(handoffs.last(), socket)
+                assertTrue(bindings.last().isClosed)
+            }
+            assertEquals(listOf(Path.PHYSICAL to 60_550L, Path.SYSTEM to 60_800L), lookups.takeLast(2))
+        }
+
+    @Test
+    fun `repeated system verifications still yield back to a recovered physical route after cooldown`() =
+        withVerifiedRoute(Path.SYSTEM) { endpoint ->
+            delay(29_500)
+            connect(endpoint, 2_000).let { tcp ->
+                tcp.verification.verify {
+                    tcp.value.use { assertSame(handoffs.single(), it) }
+                }
+            }
+            assertTrue(bindings.isEmpty())
+
+            delay(600)
+            val expired = requireNotNull(routes.plan(endpoint, RELAY))
+            assertFalse(expired.systemFirst)
+            assertFalse(expired.verified)
+
+            connect(endpoint, 2_000).let { tcp ->
+                tcp.verification.verify {
+                    tcp.value.use { assertSame(bindings.single(), it) }
+                }
+            }
+            val recovered = requireNotNull(routes.plan(endpoint, RELAY))
+            assertTrue(recovered.verified && !recovered.systemFirst)
+            assertEquals(listOf(Path.SYSTEM to 29_500L, Path.PHYSICAL to 30_100L), lookups)
+        }
 }

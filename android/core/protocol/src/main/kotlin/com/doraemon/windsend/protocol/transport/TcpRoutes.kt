@@ -77,8 +77,21 @@ class TcpRoutes(
     private val selector: SocketRouteSelector = SocketRouteSelector.System,
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    private data class Preference(val path: Path, val verifiedAt: Long) {
-        fun validAt(now: Long) = now - verifiedAt < PREFERENCE_TTL_NANOS
+    private sealed interface Preference {
+        val path: Path
+        fun validAt(now: Long): Boolean
+
+        // Freshness slides with each verified physical dial so continuous traffic keeps its lead.
+        data class VerifiedPhysical(val lastVerifiedAt: Long) : Preference {
+            override val path get() = Path.PHYSICAL
+            override fun validAt(now: Long) = now - lastVerifiedAt < PHYSICAL_FRESHNESS_NANOS
+        }
+
+        // Fixed retry window so repeated system successes do not suppress a recovered physical path forever.
+        data class SystemFallback(val startedAt: Long) : Preference {
+            override val path get() = Path.SYSTEM
+            override fun validAt(now: Long) = now - startedAt < SYSTEM_FALLBACK_COOLDOWN_NANOS
+        }
     }
 
     private val preferences = object : LinkedHashMap<RouteKey, Preference>() {
@@ -123,16 +136,19 @@ class TcpRoutes(
                 if (previous?.path == path) preferences.remove(plan.key)
                 return
             }
-            // Repeated system successes must not suppress a recovered physical path forever.
             val now = nowNanos()
-            if (previous?.path != path || !previous.validAt(now)) {
-                preferences[plan.key] = Preference(path, now)
+            when (path) {
+                Path.PHYSICAL -> preferences[plan.key] = Preference.VerifiedPhysical(lastVerifiedAt = now)
+                Path.SYSTEM -> if (previous !is Preference.SystemFallback || !previous.validAt(now)) {
+                    preferences[plan.key] = Preference.SystemFallback(startedAt = now)
+                }
             }
         }
     }
 
     private companion object {
         const val MAX_RECENT_ROUTES = 128
-        val PREFERENCE_TTL_NANOS = TimeUnit.SECONDS.toNanos(30)
+        val PHYSICAL_FRESHNESS_NANOS = TimeUnit.SECONDS.toNanos(30)
+        val SYSTEM_FALLBACK_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(30)
     }
 }
