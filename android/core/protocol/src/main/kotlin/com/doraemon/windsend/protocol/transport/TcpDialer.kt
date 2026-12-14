@@ -24,22 +24,38 @@ class TcpDialer(
     private val systemDns: HostResolver = BlockingDns(),
     private val dialDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    internal suspend fun connect(
+    internal data class DialTarget(
+        val endpoint: DeviceEndpoint,
+        val mode: ConnectionMode,
+        val deadline: ConnectionDeadline,
+        val identity: RouteIdentity,
+    )
+
+    // Readiness can change the network. Capture it before I/O so even a failed dial has an owner.
+    internal suspend fun selectTarget(
         endpoint: DeviceEndpoint,
         mode: ConnectionMode,
         deadline: ConnectionDeadline,
-        attempt: RouteAttempt = RouteAttempt(),
-        trackSocket: (Socket) -> Unit,
-    ): Socket {
+    ): DialTarget {
         currentCoroutineContext().ensureActive()
         if (!routes.awaitReady(endpoint.host, mode, deadline)) {
             throw SocketTimeoutException("Route readiness deadline exceeded")
         }
         deadline.requireMillis(TCP_TIMEOUT_MESSAGE)
-        val identity = routes.select(endpoint, mode)
-        attempt.selected(identity)
-        val plan = routes.plan(endpoint, mode, identity, attempt.hint)
-            ?: return dial(endpoint, null, identity.generation, deadline, trackSocket)
+        return DialTarget(endpoint, mode, deadline, routes.select(endpoint, mode))
+    }
+
+    internal suspend fun connect(
+        target: DialTarget,
+        hint: RouteHint? = null,
+        trackSocket: (Socket) -> Unit,
+    ): NetworkResult.Success<Socket> {
+        val (endpoint, mode, deadline, identity) = target
+        val plan = routes.plan(endpoint, mode, identity, hint)
+        if (plan == null) {
+            val socket = dial(endpoint, null, identity.networkGeneration, deadline, trackSocket)
+            return NetworkResult.Success(socket, identity.networkGeneration)
+        }
         val fallbackDelayMs = plan.fallbackDelayMs(deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
         val trace = if (diagnostics != null && currentCoroutineContext()[AggregateRouteDiagnostics] == null) {
             TcpRouteTrace(diagnostics, plan, fallbackDelayMs)
@@ -51,10 +67,9 @@ class TcpDialer(
             throw err
         }
         // A fallback on a newly selected system network says nothing about the original path.
-        attempt.selected(winner.identity)
-        if (winner.identity == identity) attempt.connected(routes, plan, winner.path)
+        val verification = if (winner.identity == identity) RouteVerification(routes, plan, winner.path) else null
         trace?.connected(winner.path, winner.identity)
-        return winner.socket
+        return NetworkResult.Success(winner.socket, winner.identity.networkGeneration, verification)
     }
 
     private data class Connected(val path: Path, val socket: Socket, val identity: RouteIdentity)
@@ -70,7 +85,7 @@ class TcpDialer(
             val selected = routes.select(endpoint, mode)
             val physicalPlan = plan.takeIf { path == Path.PHYSICAL }
             if (physicalPlan != null && selected != identity) return Result.failure(IOException(ROUTE_UNAVAILABLE))
-            val socket = dial(endpoint, physicalPlan, selected.generation, deadline, publish)
+            val socket = dial(endpoint, physicalPlan, selected.networkGeneration, deadline, publish)
             Result.success(Connected(path, socket, selected))
         } catch (err: Exception) {
             // Closing a losing socket can surface as an I/O failure. Only independent

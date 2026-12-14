@@ -415,14 +415,12 @@ class AppGraph(
                 // Prewarming never reads the clipboard. Keep manual actions fast with pull sync disabled.
                 settings.value.pullSyncTarget.resolve(devices) ?: devices.firstOrNull()
             },
-            directPing = { profile, endpoint, timeoutMs, attempt ->
-                client.ping(
-                    attempt = attempt,
+            directPing = { profile, endpoint, timeoutMs ->
+                client.probeDirect(
                     profile = profile,
                     localDeviceName = settings.value.localDeviceName,
-                    endpointOverride = endpoint,
+                    endpoint = endpoint,
                     timeoutMs = timeoutMs,
-                    emitDiagnostics = false,
                 )
             },
             backgroundRediscover = { profile ->

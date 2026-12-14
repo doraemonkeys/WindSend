@@ -159,10 +159,15 @@ class VpnRoutesTest {
         routing.updatePolicy(VpnRouting.LAN_ONLY)
         val direct = routing.select(LAN_IP, DIRECT)
         val before = routing.snapshot()
+        val originalRelay = routing.select(RELAY_HOST, RELAY)
         routing.updatePolicy(VpnRouting.LAN_AND_RELAY)
         assertEquals(before, routing.snapshot())
         assertEquals(direct, routing.select(LAN_IP, DIRECT))
-        assertEquals("wifi", routing.select(RELAY_HOST, RELAY).physical?.name)
+        val relay = routing.select(RELAY_HOST, RELAY)
+        assertEquals("wifi", relay.physical?.name)
+        assertEquals(originalRelay.networkGeneration, relay.networkGeneration)
+        assertNotEquals(originalRelay.routeRevision, relay.routeRevision)
+        assertEquals(direct.networkGeneration, direct.routeRevision)
     }
 
     @Test

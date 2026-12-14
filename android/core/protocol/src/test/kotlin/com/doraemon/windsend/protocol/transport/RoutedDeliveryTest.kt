@@ -46,7 +46,7 @@ class RoutedDeliveryTest {
             // A timer or route readiness suspension would return control before completion.
             val dial = async(start = CoroutineStart.UNDISPATCHED) {
                 val deadline = ConnectionDeadline.after(2_000)
-                dialer.connect(endpoint, ConnectionMode.DIRECT, deadline, trackSocket = sockets::add).use {
+                dialer.dialForTest(endpoint, ConnectionMode.DIRECT, deadline, trackSocket = sockets::add).value.use {
                     assertTrue(it === sockets.single() && it.isConnected)
                 }
             }

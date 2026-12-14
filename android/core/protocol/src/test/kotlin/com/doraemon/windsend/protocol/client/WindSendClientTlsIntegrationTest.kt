@@ -15,7 +15,9 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.RouteHint
+import com.doraemon.windsend.protocol.transport.map
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -236,6 +238,11 @@ class WindSendClientTlsIntegrationTest {
                 assertEquals(DiagnosticErrorKind.AUTH_UNAUTHORIZED, authErr.errorKind)
                 assertTrue(authErr.errorKind.triggersLanRediscovery)
 
+                // A failure after a successful TLS handshake still belongs to the dial's network.
+                val probe = client.probeDirect(wrongKeyProfile, "Pixel", endpoint)
+                assertEquals(0L, probe.networkGeneration)
+                assertThrows(ProtocolException.Unauthorized::class.java) { probe.getOrThrow() }
+
                 // Server HTTP 400 -> RequestRejected
                 val validProfile = wrongKeyProfile.copy(secretKeyHex = server.secretKeyHex)
                 server.rejectNextWithBadRequest.set("clipboard is empty")
@@ -264,15 +271,16 @@ class WindSendClientTlsIntegrationTest {
                         endpoint: DeviceEndpoint,
                         trustPolicy: TlsTrustPolicy,
                         connectTimeoutMs: Int,
-                        attempt: RouteAttempt,
-                    ): TransportConnection {
-                        val delegate = realConnector.connect(endpoint, trustPolicy, connectTimeoutMs, attempt)
-                        return object : TransportConnection by delegate {
-                            override fun close() {
-                                if (Thread.currentThread() === fakeMainThread.get()) {
-                                    throw IllegalStateException("Simulated NetworkOnMainThreadException on close()")
+                        hint: RouteHint?,
+                    ): NetworkResult<TransportConnection> {
+                        return realConnector.connect(endpoint, trustPolicy, connectTimeoutMs, hint).map { delegate ->
+                            object : TransportConnection by delegate {
+                                override fun close() {
+                                    if (Thread.currentThread() === fakeMainThread.get()) {
+                                        throw IllegalStateException("Simulated NetworkOnMainThreadException on close()")
+                                    }
+                                    delegate.close()
                                 }
-                                delegate.close()
                             }
                         }
                     }
@@ -290,7 +298,7 @@ class WindSendClientTlsIntegrationTest {
                         secretKeyHex = match.secretKeyHex,
                         trustedCertificatePem = match.caCertificatePem,
                     )
-                    client.ping(profile, "Pixel-MainGuard", endpointOverride = endpoint)
+                    client.probeDirect(profile, "Pixel-MainGuard", endpoint).getOrThrow()
                     client.ping(profile, "Pixel-MainGuard")
                     val copied = client.copy(profile, "Pixel-MainGuard")
                     assertTrue(copied is CopyPayload.Text)

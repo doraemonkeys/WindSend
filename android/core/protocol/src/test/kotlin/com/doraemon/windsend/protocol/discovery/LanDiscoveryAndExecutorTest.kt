@@ -23,7 +23,8 @@ import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.RouteIdentity
 import com.doraemon.windsend.protocol.transport.SocketRoute
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
@@ -111,8 +112,8 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     totalProbes.incrementAndGet()
                     val nowActive = activeProbes.incrementAndGet()
                     maxObservedConcurrency.accumulateAndGet(nowActive, ::maxOf)
@@ -134,7 +135,7 @@ class LanDiscoveryAndExecutorTest {
                             )
                         }
                         delay(150)
-                        throw ProtocolException.Timeout("probe timeout")
+                        return NetworkResult.Failure(ProtocolException.Timeout("probe timeout"), 0L)
                     } finally {
                         activeProbes.decrementAndGet()
                     }
@@ -177,8 +178,8 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     if (endpoint.host == "192.168.9.11") {
                         return scriptedMatchConnection(
                             certPair = certPair,
@@ -188,7 +189,7 @@ class LanDiscoveryAndExecutorTest {
                             ),
                         )
                     }
-                    throw ProtocolException.NetworkUnreachable("refused")
+                    return NetworkResult.Failure(ProtocolException.NetworkUnreachable("refused"), 0L)
                 }
             }
 
@@ -327,10 +328,10 @@ class LanDiscoveryAndExecutorTest {
                 endpoint: DeviceEndpoint,
                 trustPolicy: TlsTrustPolicy,
                 connectTimeoutMs: Int,
-                attempt: RouteAttempt,
-            ): TransportConnection {
+                hint: RouteHint?,
+            ): NetworkResult<TransportConnection> {
                 if (endpoint.host != "10.0.0.42") {
-                    throw ProtocolException.NetworkUnreachable("refused")
+                    return NetworkResult.Failure(ProtocolException.NetworkUnreachable("refused"), 0L)
                 }
                 val clientToServerOut = PipedOutputStream()
                 val clientToServerIn = PipedInputStream(clientToServerOut)
@@ -356,7 +357,7 @@ class LanDiscoveryAndExecutorTest {
                         }
                     }
                 }.start()
-                return object : TransportConnection {
+                return NetworkResult.Success(object : TransportConnection {
                     override val input: InputStream = serverToClientIn
                     override val output: OutputStream = clientToServerOut
                     override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
@@ -366,7 +367,7 @@ class LanDiscoveryAndExecutorTest {
                         runCatching { clientToServerOut.close() }
                         runCatching { serverToClientIn.close() }
                     }
-                }
+                }, 0L)
             }
         }
 
@@ -411,10 +412,10 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     if (endpoint.host != "10.0.0.42") {
-                        throw ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}")
+                        return NetworkResult.Failure(ProtocolException.NetworkUnreachable("stale IP ${endpoint.host}"), 0L)
                     }
                     val clientToServerOut = PipedOutputStream()
                     val clientToServerIn = PipedInputStream(clientToServerOut)
@@ -457,7 +458,7 @@ class LanDiscoveryAndExecutorTest {
                             }
                         }
                     }.start()
-                    return object : TransportConnection {
+                    return NetworkResult.Success(object : TransportConnection {
                         override val input: InputStream = serverToClientIn
                         override val output: OutputStream = clientToServerOut
                         override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
@@ -467,7 +468,7 @@ class LanDiscoveryAndExecutorTest {
                             runCatching { clientToServerOut.close() }
                             runCatching { serverToClientIn.close() }
                         }
-                    }
+                    }, 0L)
                 }
             }
 
@@ -586,8 +587,8 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     tlsCalls.incrementAndGet()
                     if (endpoint.host == "192.168.8.41") {
                         return scriptedMatchConnection(
@@ -604,7 +605,7 @@ class LanDiscoveryAndExecutorTest {
                             ),
                         )
                     }
-                    throw ProtocolException.TlsHandshake("non-windsend host")
+                    return NetworkResult.Failure(ProtocolException.TlsHandshake("non-windsend host"), 0L)
                 }
             }
 
@@ -658,8 +659,8 @@ class LanDiscoveryAndExecutorTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     delay(80L)
                     return scriptedMatchConnection(
                         certPair = certPair,
@@ -840,17 +841,17 @@ class LanDiscoveryAndExecutorTest {
     private fun scriptedMatchConnection(
         certPair: TestCertificateAuthority.IssuedCertPair,
         responseHead: RouteResponseHead,
-    ): TransportConnection {
+    ): NetworkResult<TransportConnection> {
         val respBytes = ByteArrayOutputStream().also {
             WireFrameCodec.writeResponseFrame(it, responseHead)
         }.toByteArray()
-        return object : TransportConnection {
+        return NetworkResult.Success(object : TransportConnection {
             override val input: InputStream = ByteArrayInputStream(respBytes)
             override val output: OutputStream = ByteArrayOutputStream()
             override val peerCertificates: List<X509Certificate> = listOf(certPair.leafCert)
             override val sniHost: String? = null
             override fun setReadTimeoutMillis(timeoutMs: Int) = Unit
             override fun close() = Unit
-        }
+        }, 0L)
     }
 }

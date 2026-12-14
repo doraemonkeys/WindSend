@@ -15,9 +15,11 @@ import com.doraemon.windsend.protocol.tls.TlsSocketUpgrader
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transport.ConnectionDeadline
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
 import com.doraemon.windsend.protocol.transport.RouteOutcome
+import com.doraemon.windsend.protocol.transport.RouteVerification
 import com.doraemon.windsend.protocol.transport.TcpDialer
+import com.doraemon.windsend.protocol.transport.requireSuccess
 import com.doraemon.windsend.protocol.transport.withSocketDeadline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -50,10 +52,9 @@ interface RelayTransportConnector {
 
     suspend fun openRelayTunnel(
         profile: DeviceProfile,
-        attempt: RouteAttempt = RouteAttempt(),
         timeoutMs: Int,
         purpose: RelayTunnelPurpose = RelayTunnelPurpose.REQUIRED,
-    ): TransportConnection
+    ): NetworkResult<TransportConnection>
 }
 
 /**
@@ -89,29 +90,28 @@ class RelayConnector(
         )
         return try {
             val deadline = ConnectionDeadline.after(timeoutMs.toLong(), nowNanos)
-            val attempt = RouteAttempt()
-            val result = attempt.verifyRelay {
-                deadline.withSocketDeadline(ioDispatcher) { track ->
-                    tcpDialer.connect(relayEndpoint, ConnectionMode.RELAY, deadline, attempt, track).use { socket ->
-                        val handshake = performHandshakeBlocking(socket, relaySecretKey, cachedKdf, deadline)
-                        socket.soTimeout = deadline.requireMillis("Relay ping timed out")
-                        RelayWireCodec.writeHead(
-                            output = socket.outputStream,
-                            head = RelayReqHead(action = RelayAction.PING, dataLen = 0),
-                            cipher = handshake.sessionCipher,
+            val result = exchange(relayEndpoint, deadline) { live ->
+                live.use { socket ->
+                    val handshake = performHandshakeBlocking(socket, relaySecretKey, cachedKdf, deadline)
+                    socket.soTimeout = deadline.requireMillis("Relay ping timed out")
+                    RelayWireCodec.writeHead(
+                        output = socket.outputStream,
+                        head = RelayReqHead(action = RelayAction.PING, dataLen = 0),
+                        cipher = handshake.sessionCipher,
+                    )
+                    val resp = RelayWireCodec.readHead<RelayRespHead>(socket.inputStream, handshake.sessionCipher)
+                    if (resp.code != RelayStatusCode.SUCCESS) {
+                        throw ProtocolException.NetworkUnreachable(
+                            resp.msg.ifBlank { "Relay ping rejected (code=${resp.code})" },
                         )
-                        val resp = RelayWireCodec.readHead<RelayRespHead>(socket.inputStream, handshake.sessionCipher)
-                        if (resp.code != RelayStatusCode.SUCCESS) {
-                            throw ProtocolException.NetworkUnreachable(
-                                resp.msg.ifBlank { "Relay ping rejected (code=${resp.code})" },
-                            )
-                        }
-                        RelayPingResult(kdfCache = handshake.effectiveKdfCache)
                     }
+                    RelayPingResult(kdfCache = handshake.effectiveKdfCache)
                 }
-            }
+            }.requireSuccess()
+            currentCoroutineContext().ensureActive()
+            result.verification?.record(RouteOutcome.VERIFIED)
             trace.complete(event = "relay.ping.complete")
-            result
+            result.value
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
@@ -128,14 +128,13 @@ class RelayConnector(
 
     override suspend fun openRelayTunnel(
         profile: DeviceProfile,
-        attempt: RouteAttempt,
         timeoutMs: Int,
         purpose: RelayTunnelPurpose,
-    ): TransportConnection {
+    ): NetworkResult<TransportConnection> {
         require(timeoutMs > 0) { "timeoutMs must be > 0, got $timeoutMs" }
         val relayEndpoint = profile.relayEndpointOrNull
-            ?: throw ProtocolException.RelayDeviceOffline(
-                "Relay server address is not configured for ${profile.name}",
+            ?: return NetworkResult.Failure(
+                ProtocolException.RelayDeviceOffline("Relay server address is not configured for ${profile.name}"), null,
             )
         val routeId = RelayRouteId.fromSecretKeyHex(profile.secretKeyHex)
         val initialCache = profile.relayKdfCache
@@ -159,9 +158,9 @@ class RelayConnector(
         var retryCount = 0
         var derived: RelayKdfCache? = null
 
-        suspend fun connectOnce(deadline: ConnectionDeadline): TransportConnection = attempt.verifyRelay {
-            val (rawSocket, tlsDeadline) = deadline.withSocketDeadline(ioDispatcher) { track ->
-                val socket = tcpDialer.connect(relayEndpoint, ConnectionMode.RELAY, deadline, attempt, track)
+        var networkGeneration: Long? = null
+        suspend fun connectOnce(deadline: ConnectionDeadline): NetworkResult.Success<TransportConnection> {
+            val result = exchange(relayEndpoint, deadline) { socket ->
                 val handshake = performHandshakeBlocking(socket, profile.relaySecretKey, derived ?: initialCache, deadline)
                 // A verified salt remains useful even when the desktop is busy or offline.
                 handshake.updatedKdfCache?.let { derived = it }
@@ -169,6 +168,9 @@ class RelayConnector(
                 // Start the TLS window at bridge acceptance, before dispatching back to the caller.
                 BridgedSocket(socket, budget.tlsDeadline(deadline))
             }
+            networkGeneration = result.networkGeneration
+            val bridge = result.requireSuccess()
+            val (rawSocket, tlsDeadline) = bridge.value
             try {
                 trace.milestone(
                     event = "relay.tunnel.bridged",
@@ -177,11 +179,12 @@ class RelayConnector(
                         "tlsRemainingMs" to tlsDeadline.remainingMillis().toString(),
                     ),
                 )
-                tlsUpgrader.upgradeToTls(rawSocket, relayEndpoint, profile.tlsPolicy, tlsDeadline)
+                val tls = tlsUpgrader.upgradeToTls(rawSocket, relayEndpoint, profile.tlsPolicy, tlsDeadline)
+                currentCoroutineContext().ensureActive()
+                bridge.verification?.record(RouteOutcome.VERIFIED)
+                return NetworkResult.Success(tls, bridge.networkGeneration)
             } catch (err: Throwable) {
                 withContext(NonCancellable + ioDispatcher) { runCatching { rawSocket.close() } }
-                // Once bridged, a desktop TLS failure cannot disprove the shared path to the relay.
-                if (err is IOException) throw mapRelayError(relayEndpoint, err)
                 throw err
             }
         }
@@ -211,12 +214,12 @@ class RelayConnector(
                         event = "relay.tunnel.complete",
                         fields = mapOf(
                             "attempt" to (retryCount + 1).toString(),
-                            "sni" to (upgraded.sniHost ?: "none"),
+                            "sni" to (upgraded.value.sniHost ?: "none"),
                         ),
                     )
                     return upgraded
                 } catch (err: Throwable) {
-                    withContext(NonCancellable + ioDispatcher) { runCatching { upgraded.close() } }
+                    withContext(NonCancellable + ioDispatcher) { runCatching { upgraded.value.close() } }
                     throw err
                 }
             }
@@ -230,7 +233,7 @@ class RelayConnector(
                 throwable = protocolErr,
                 fields = mapOf("attempts" to (retryCount + 1).toString()),
             )
-            throw protocolErr
+            return NetworkResult.Failure(protocolErr, networkGeneration)
         } finally {
             derived?.let { cache ->
                 // The application owns disk I/O. A cache notification cannot invalidate a tunnel.
@@ -245,17 +248,31 @@ class RelayConnector(
         }
     }
 
-    // Classify transport evidence before mapRelayError folds local and remote errors into
-    // NetworkUnreachable. A valid negative reply must neither promote nor evict a path.
-    private suspend fun <T> RouteAttempt.verifyRelay(block: suspend () -> T): T = verify(
-        onFailure = { err ->
-            when (err) {
-                is IOException, is ProtocolException.Framing -> RouteOutcome.FAILED
-                else -> RouteOutcome.INCONCLUSIVE
+    // Only errors communicating with the relay can invalidate its path. Desktop TLS happens
+    // outside this scope, and an explicit negative reply carries no path evidence.
+    private suspend fun <T : Any> exchange(
+        endpoint: DeviceEndpoint,
+        deadline: ConnectionDeadline,
+        block: (Socket) -> T,
+    ): NetworkResult<T> {
+        var networkGeneration: Long? = null
+        var verification: RouteVerification? = null
+        return try {
+            deadline.withSocketDeadline(ioDispatcher) { track ->
+                val target = tcpDialer.selectTarget(endpoint, ConnectionMode.RELAY, deadline)
+                networkGeneration = target.identity.networkGeneration
+                val tcp = tcpDialer.connect(target, trackSocket = track)
+                networkGeneration = tcp.networkGeneration
+                verification = tcp.verification
+                NetworkResult.Success(block(tcp.value), tcp.networkGeneration, tcp.verification)
             }
-        },
-        block = block,
-    )
+        } catch (err: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (err is CancellationException) throw err
+            if (err is IOException || err is ProtocolException.Framing) verification?.record(RouteOutcome.FAILED)
+            NetworkResult.Failure(err as? ProtocolException ?: mapRelayError(endpoint, err), networkGeneration)
+        }
+    }
 
     private fun requestBridge(socket: Socket, routeId: String, cipher: AesGcmCipher, deadline: ConnectionDeadline) {
         socket.soTimeout = deadline.requireMillis("Relay request timed out")

@@ -5,7 +5,9 @@ import com.doraemon.windsend.protocol.crypto.HexEncoding
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transport.ConnectionDeadline
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.RouteHint
+import com.doraemon.windsend.protocol.transport.RouteOutcome
 import com.doraemon.windsend.protocol.transport.TcpDialer
 import com.doraemon.windsend.protocol.transport.withSocketDeadline
 import kotlinx.coroutines.CancellationException
@@ -55,8 +57,8 @@ interface TlsConnectionFactory {
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
-        attempt: RouteAttempt = RouteAttempt(),
-    ): TransportConnection
+        hint: RouteHint? = null,
+    ): NetworkResult<TransportConnection>
 
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 2_000
@@ -102,8 +104,8 @@ class JvmTlsSocketConnector(
         endpoint: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy,
         connectTimeoutMs: Int,
-        attempt: RouteAttempt,
-    ): TransportConnection {
+        hint: RouteHint?,
+    ): NetworkResult<TransportConnection> {
         require(connectTimeoutMs > 0) { "connectTimeoutMs must be > 0, got $connectTimeoutMs" }
         val activeSocket = AtomicReference<Closeable?>(null)
         val completed = AtomicBoolean(false)
@@ -122,25 +124,42 @@ class JvmTlsSocketConnector(
                     }
                 }
 
+                var networkGeneration: Long? = null
                 try {
-                    val conn = when (trustPolicy) {
-                        is TlsTrustPolicy.PinnedCa -> attempt.verify {
-                            connectTls(endpoint, trustPolicy, connectTimeoutMs, activeSocket, attempt)
-                        }
-                        // Quick Pair authenticates the CA in the match response.
-                        TlsTrustPolicy.BootstrapPairing -> connectTls(
-                            endpoint, trustPolicy, connectTimeoutMs, activeSocket, attempt,
-                        )
+                    val deadline = ConnectionDeadline.after(connectTimeoutMs.toLong(), nowNanos)
+                    val pinned = when (trustPolicy) {
+                        is TlsTrustPolicy.PinnedCa -> getOrCompilePinnedTls(trustPolicy.caCertificatePem)
+                        TlsTrustPolicy.BootstrapPairing -> null
                     }
+                    val target = tcpDialer.selectTarget(endpoint, ConnectionMode.DIRECT, deadline)
+                    networkGeneration = target.identity.networkGeneration
+                    val tcp = tcpDialer.connect(target, hint, activeSocket::set)
+                    networkGeneration = tcp.networkGeneration
+                    val connection = try {
+                        deadline.requireMillis("TLS handshake deadline exceeded after TCP connect")
+                        wrapSocketWithTls(tcp.value, endpoint.port, pinned, endpoint.host, deadline, activeSocket::set)
+                    } catch (err: Throwable) {
+                        runCatching { tcp.value.close() }
+                        currentCoroutineContext().ensureActive()
+                        if (err is IOException) tcp.verification?.record(RouteOutcome.FAILED)
+                        throw err
+                    }
+                    currentCoroutineContext().ensureActive()
                     if (!completed.compareAndSet(false, true)) {
-                        runCatching { conn.close() }
+                        runCatching { connection.close() }
                         throw CancellationException("TLS connection cancelled during completion")
                     }
-                    conn
+                    // Quick Pair must validate the CA in the match response before learning a path.
+                    if (pinned == null) {
+                        NetworkResult.Success(connection, tcp.networkGeneration, tcp.verification)
+                    } else {
+                        tcp.verification?.record(RouteOutcome.VERIFIED)
+                        NetworkResult.Success(connection, tcp.networkGeneration)
+                    }
                 } catch (err: Throwable) {
                     currentCoroutineContext().ensureActive()
-                    if (err is CancellationException || err is ProtocolException) throw err
-                    throw mapTransportError(endpoint, err)
+                    if (err is CancellationException) throw err
+                    NetworkResult.Failure(err as? ProtocolException ?: mapTransportError(endpoint, err), networkGeneration)
                 } finally {
                     cancelWatcher.cancel()
                 }
@@ -169,37 +188,6 @@ class JvmTlsSocketConnector(
             currentCoroutineContext().ensureActive()
             if (err is CancellationException || err is ProtocolException) throw err
             throw mapTransportError(peerLabel, err)
-        }
-    }
-
-    private suspend fun connectTls(
-        endpoint: DeviceEndpoint,
-        trustPolicy: TlsTrustPolicy,
-        connectTimeoutMs: Int,
-        activeSocket: AtomicReference<Closeable?>,
-        attempt: RouteAttempt,
-    ): TransportConnection {
-        val deadline = ConnectionDeadline.after(connectTimeoutMs.toLong(), nowNanos)
-        val compiledPinned = when (trustPolicy) {
-            is TlsTrustPolicy.PinnedCa -> getOrCompilePinnedTls(trustPolicy.caCertificatePem)
-            TlsTrustPolicy.BootstrapPairing -> null
-        }
-
-        val track = activeSocket::set
-        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadline, attempt, track)
-        try {
-            deadline.requireMillis("TLS handshake deadline exceeded after TCP connect")
-            return wrapSocketWithTls(
-                tcpSocket = tcpSocket,
-                endpointPort = endpoint.port,
-                compiledPinned = compiledPinned,
-                fallbackHost = endpoint.host,
-                deadline = deadline,
-                trackSocket = track,
-            )
-        } catch (err: Throwable) {
-            runCatching { tcpSocket.close() }
-            throw err
         }
     }
 

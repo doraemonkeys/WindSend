@@ -69,9 +69,9 @@ class RouteRecoveryTest {
         ServerSocket(0, 4, local).use { server ->
             val endpoint = DeviceEndpoint("slow.example", server.localPort)
             repeat(2) {
-                val attempt = RouteAttempt()
-                attempt.verify {
-                    dialer.connect(endpoint, RELAY, deadline(600), attempt) {}.use { assertTrue(it.isConnected) }
+                val tcp = dialer.dialForTest(endpoint, RELAY, deadline(600)) {}
+                tcp.verification.verify {
+                    tcp.value.use { assertTrue(it.isConnected) }
                 }
             }
             assertEquals(1, physical.binds)
@@ -98,7 +98,7 @@ class RouteRecoveryTest {
             val endpoint = DeviceEndpoint("relay.example", server.localPort)
             candidate.record(candidate.plan(endpoint, RELAY)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
             val tracked = mutableListOf<Socket>()
-            dialer.connect(endpoint, RELAY, deadline(2500), trackSocket = tracked::add).use {
+            dialer.dialForTest(endpoint, RELAY, deadline(2500), trackSocket = tracked::add).value.use {
                 assertTrue(it === tracked.single() && it.isConnected)
                 assertTrue(candidate.plan(endpoint, RELAY)!!.systemFirst)
             }
@@ -118,7 +118,7 @@ class RouteRecoveryTest {
             throw SocketTimeoutException("system lookup failed")
         })
         val failure = assertFailsWith<SocketTimeoutException> {
-            dialer.connect(endpoint, RELAY, deadline(2000)) { error("unexpected handoff") }
+            dialer.dialForTest(endpoint, RELAY, deadline(2000)) { error("unexpected handoff") }
         }
         assertEquals("system lookup failed", failure.message)
         assertEquals(0, physical.binds)
@@ -142,10 +142,10 @@ class RouteRecoveryTest {
         val dialer = TcpDialer(candidate, systemDns = HostResolver { _, _ -> local })
         ServerSocket(0, 2, local).use { server ->
             val endpoint = DeviceEndpoint("relay.example", server.localPort)
-            val attempt = RouteAttempt()
-            attempt.verify { dialer.connect(endpoint, RELAY, deadline(2000), attempt) {}.close() }
+            val tcp = dialer.dialForTest(endpoint, RELAY, deadline(2000)) {}
+            tcp.verification.verify { tcp.value.close() }
             assertTrue(wifi.bound.isClosed && !wifi.bound.isConnected)
-            assertEquals(2L, attempt.generation)
+            assertEquals(2L, tcp.networkGeneration)
             allowed.set(true)
             assertFalse(candidate.plan(endpoint, RELAY)!!.verified)
         }
@@ -159,7 +159,7 @@ class RouteRecoveryTest {
             server.soTimeout = 3000
             val peer = async(Dispatchers.IO) { server.accept().close() }
             assertFailsWith<ProtocolException> {
-                connector.connect(endpoint, TlsTrustPolicy.BootstrapPairing, 2000)
+                connector.connect(endpoint, TlsTrustPolicy.BootstrapPairing, 2000).getOrThrow()
             }
             peer.await()
             assertFalse(routes.plan(endpoint, DIRECT)!!.systemFirst)
@@ -225,11 +225,11 @@ class RouteRecoveryTest {
         ServerSocket(0, 2, local).use { server ->
             val endpoint = DeviceEndpoint("relay.example", server.localPort)
             candidate.record(candidate.plan(endpoint, RELAY)!!, Path.SYSTEM, RouteOutcome.VERIFIED)
-            val attempt = RouteAttempt()
             val tracked = mutableListOf<Socket>()
             withTimeout(2500) {
-                attempt.verify {
-                    dialer.connect(endpoint, RELAY, deadline(5000), attempt, tracked::add).use {
+                val tcp = dialer.dialForTest(endpoint, RELAY, deadline(5000), trackSocket = tracked::add)
+                tcp.verification.verify {
+                    tcp.value.use {
                         assertTrue(it === tracked.single() && it.isConnected)
                         assertTrue(stopped.isCompleted)
                         assertTrue(candidate.plan(endpoint, RELAY)!!.systemFirst)
@@ -246,13 +246,13 @@ class RouteRecoveryTest {
         val dialer = TcpDialer(routes)
         ServerSocket(0, 4, local).use { server ->
             val endpoint = DeviceEndpoint(local.hostAddress, server.localPort)
-            val first = RouteAttempt()
-            first.verify { dialer.connect(endpoint, DIRECT, deadline(1000), first) {}.close() }
+            val first = dialer.dialForTest(endpoint, DIRECT, deadline(1000)) {}
+            first.verification.verify { first.value.close() }
             assertTrue(routes.plan(endpoint, DIRECT)!!.systemFirst)
-            val second = RouteAttempt()
+            val second = dialer.dialForTest(endpoint, DIRECT, deadline(1000)) {}
             assertFailsWith<SocketException> {
-                second.verify {
-                    dialer.connect(endpoint, DIRECT, deadline(1000), second) {}.close()
+                second.verification.verify {
+                    second.value.close()
                     throw SocketException("wrong peer")
                 }
             }
@@ -286,7 +286,7 @@ class RouteRecoveryTest {
         ServerSocket(0, 4, local).use { server ->
             val tracked = mutableListOf<Socket>()
             val endpoint = DeviceEndpoint("slow.example", server.localPort)
-            dialer.connect(endpoint, RELAY, deadline(2000), trackSocket = tracked::add).use {
+            dialer.dialForTest(endpoint, RELAY, deadline(2000), trackSocket = tracked::add).value.use {
                 assertTrue(it === slowPhysical.bound && it === tracked.single())
                 assertTrue(it.isConnected && !it.isClosed)
                 assertTrue(backupStopped.isCompleted)
@@ -309,7 +309,7 @@ class RouteRecoveryTest {
             awaitCancellation()
         })
         val operation = async {
-            dialer.connect(DeviceEndpoint("pending.example"), RELAY, deadline(5000)) { error("unexpected handoff") }
+            dialer.dialForTest(DeviceEndpoint("pending.example"), RELAY, deadline(5000)) { error("unexpected handoff") }
         }
         withTimeout(2000) {
             val socket = primaryStarted.await()
@@ -331,11 +331,11 @@ class RouteRecoveryTest {
             generation++
             throw SocketException("lost network")
         })
-        val attempt = RouteAttempt()
-        assertFailsWith<SocketException> {
-            dialer.connect(DeviceEndpoint("changing.example"), DIRECT, deadline(1000), attempt) {}
-        }
-        assertEquals(1L, attempt.generation)
+        val result = JvmTlsSocketConnector(tcpDialer = dialer).connect(
+            DeviceEndpoint("changing.example"), TlsTrustPolicy.BootstrapPairing, 1000,
+        )
+        assertFailsWith<ProtocolException.NetworkUnreachable> { result.getOrThrow() }
+        assertEquals(1L, result.networkGeneration)
         assertEquals(2L, generation)
     }
 
@@ -350,8 +350,13 @@ class RouteRecoveryTest {
         val delayed = TcpRoutes(selector)
         withTimeout(1000) {
             assertFailsWith<SocketTimeoutException> {
-                TcpDialer(delayed).connect(DeviceEndpoint(local.hostAddress), DIRECT, deadline(50)) { error("late") }
+                TcpDialer(delayed).dialForTest(DeviceEndpoint(local.hostAddress), DIRECT, deadline(50)) { error("late") }
             }
+            val failed = JvmTlsSocketConnector(tcpDialer = TcpDialer(delayed)).connect(
+                DeviceEndpoint(local.hostAddress), TlsTrustPolicy.BootstrapPairing, 50,
+            )
+            assertEquals(null, failed.networkGeneration)
+            assertFailsWith<ProtocolException.Timeout> { failed.getOrThrow() }
             val scan = NioLanTcpProber(routes = delayed)
             val summary = scan.scanReachable(
                 LanProbePlan(listOf(local.hostAddress), emptyList()),

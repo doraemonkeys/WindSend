@@ -32,8 +32,8 @@ internal class TcpRouteTrace(
             // The physical candidate in a system dial's snapshot is not the network it used.
             put("selected", path.name)
             put("selectedNetwork", if (path == Path.SYSTEM) "system" else requireNotNull(selected.physical).name)
-            put("selectedNetworkGeneration", selected.generation.toString())
-            put("selectedRouteRevision", selected.epoch.toString())
+            put("selectedNetworkGeneration", selected.networkGeneration.toString())
+            put("selectedRouteRevision", selected.routeRevision.toString())
         }
     }
 
@@ -65,8 +65,8 @@ internal class TcpRouteTrace(
             fields = buildMap {
                 put("mode", plan.key.mode.wireTag)
                 put("plannedPhysicalNetwork", requireNotNull(planned.physical).name)
-                put("plannedNetworkGeneration", planned.generation.toString())
-                put("plannedRouteRevision", planned.epoch.toString())
+                put("plannedNetworkGeneration", planned.networkGeneration.toString())
+                put("plannedRouteRevision", planned.routeRevision.toString())
                 put("first", plan.first.name)
                 put("firstSource", plan.firstSource.name)
                 put("firstVerified", plan.verified.toString())

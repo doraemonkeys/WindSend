@@ -291,7 +291,7 @@ class RelayProtocolIntegrationTest {
                         relayConnector.openRelayTunnel(
                             profile = uncachedProfile,
                             timeoutMs = 5_000,
-                        )
+                        ).getOrThrow()
                     }
                 }
                 assertNotNull(cachedRef.get(), "KDF cache must persist even after DEVICE_OFFLINE")
@@ -304,7 +304,7 @@ class RelayProtocolIntegrationTest {
                 val conn = relayConnector.openRelayTunnel(
                     profile = uncachedProfile,
                     timeoutMs = 5_000,
-                )
+                ).getOrThrow()
                 conn.close()
                 assertNotNull(cachedRef.get())
                 assertEquals(
@@ -325,7 +325,7 @@ class RelayProtocolIntegrationTest {
                         error("Cache writer unavailable")
                     },
                 )
-                connector.openRelayTunnel(uncachedProfile, timeoutMs = 5_000).close()
+                connector.openRelayTunnel(uncachedProfile, timeoutMs = 5_000).getOrThrow().close()
                 assertEquals(1, cacheWrites.get())
                 assertTrue(diagnostics.recentEvents().any { it.event == "relay.kdf.enqueue_failed" })
             }
@@ -394,7 +394,7 @@ class RelayProtocolIntegrationTest {
             val connector = RelayConnector(tls, diagnostics, tcpDialer = dialer)
             val client = WindSendClient(tls, diagnostics, relayConnector = connector)
 
-            connector.openRelayTunnel(target, timeoutMs = 5_000).close()
+            connector.openRelayTunnel(target, timeoutMs = 5_000).getOrThrow().close()
             assertTrue(routes.plan(endpoint, ConnectionMode.RELAY)!!.verified)
             assertEquals(0, systemLookups.get())
             client.pasteText(target, "once", "Pixel")
@@ -425,7 +425,7 @@ class RelayProtocolIntegrationTest {
                 JvmTlsSocketConnector(), DiagnosticRecorder(), waitForRetry = {}, tcpDialer = TcpDialer(routes),
             )
             fun plan() = requireNotNull(routes.plan(endpoint, ConnectionMode.RELAY))
-            suspend fun open() = connector.openRelayTunnel(profile, timeoutMs = 5_000).close()
+            suspend fun open() = connector.openRelayTunnel(profile, timeoutMs = 5_000).getOrThrow().close()
 
             relay.forceOffline.set(true)
             assertFailsWith<ProtocolException.RelayDeviceOffline> { open() }
@@ -446,6 +446,26 @@ class RelayProtocolIntegrationTest {
             now = TimeUnit.SECONDS.toNanos(31)
             assertTrue(!plan().verified)
         }
+
+    @Test
+    fun `a relay retry reports the network of the final dial even on rejection`() = withOpenRelay { _, relay, profile ->
+        val generation = AtomicLong(1)
+        val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(null, generation.get()) })
+        val connector = RelayConnector(
+            JvmTlsSocketConnector(), DiagnosticRecorder(), tcpDialer = TcpDialer(routes),
+            waitForRetry = { generation.incrementAndGet() },
+        )
+        relay.busyResponsesRemaining.set(1)
+        val success = connector.openRelayTunnel(profile, timeoutMs = 5_000)
+        success.getOrThrow().close()
+        assertEquals(2L, success.networkGeneration)
+
+        relay.onRelayRequest = { if (it == 4) relay.forceOffline.set(true) }
+        relay.busyResponsesRemaining.set(1)
+        val failure = connector.openRelayTunnel(profile, timeoutMs = 5_000)
+        assertFailsWith<ProtocolException.RelayDeviceOffline> { failure.getOrThrow() }
+        assertEquals(3L, failure.networkGeneration)
+    }
 
     @Test
     fun `busy recovery can cross the first deadline and still submit a single write`() = withOpenRelay { peer, relay, profile ->
@@ -484,7 +504,7 @@ class RelayProtocolIntegrationTest {
         RelayConnector(
             upgrader, DiagnosticRecorder(),
             nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
-        ).openRelayTunnel(profile, timeoutMs = 5_000).close()
+        ).openRelayTunnel(profile, timeoutMs = 5_000).getOrThrow().close()
         assertEquals(windowMs, granted.get())
     }
 
@@ -648,7 +668,7 @@ class RelayProtocolIntegrationTest {
             },
         )
         coroutineScope {
-            val tunnel = launch { connector.openRelayTunnel(profile, timeoutMs = 5_000).close() }
+            val tunnel = launch { connector.openRelayTunnel(profile, timeoutMs = 5_000).getOrThrow().close() }
             withTimeout(3_000) {
                 waiting.await()
                 tunnel.cancelAndJoin()
@@ -667,7 +687,7 @@ class RelayProtocolIntegrationTest {
                 nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
             )
             assertFailsWith<ProtocolException.Timeout> {
-                connector.openRelayTunnel(profile, timeoutMs = 5_000)
+                connector.openRelayTunnel(profile, timeoutMs = 5_000).getOrThrow()
             }
             assertEquals(1, relay.relayRequestsReceived.get())
         }
@@ -689,7 +709,7 @@ class RelayProtocolIntegrationTest {
             waitForRetry = { clockMs.addAndGet(it) },
         )
         assertFailsWith<ProtocolException.Timeout> {
-            connector.openRelayTunnel(profile, timeoutMs = 5_000)
+            connector.openRelayTunnel(profile, timeoutMs = 5_000).getOrThrow()
         }
         assertEquals(2, relay.relayRequestsReceived.get())
         assertTrue(peer.receivedActions.isEmpty())

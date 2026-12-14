@@ -41,7 +41,7 @@ class TcpDialerTest {
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }), recorder)
         ServerSocket(0, 1, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
-            dialer.connect(endpoint, ConnectionMode.DIRECT, deadline(), trackSocket = sockets::add).use { live ->
+            dialer.dialForTest(endpoint, ConnectionMode.DIRECT, deadline(), trackSocket = sockets::add).value.use { live ->
                 assertTrue(rejected.isClosed)
                 assertTrue(live === sockets.single() && live.isConnected)
             }
@@ -63,7 +63,7 @@ class TcpDialerTest {
         val dialer = TcpDialer(diagnostics = recorder)
         ServerSocket(0, 1, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
-            dialer.connect(endpoint, ConnectionMode.DIRECT, deadline()) {}.close()
+            dialer.dialForTest(endpoint, ConnectionMode.DIRECT, deadline()) {}.value.close()
         }
         assertTrue(recorder.recentEvents().isEmpty())
     }
@@ -74,7 +74,7 @@ class TcpDialerTest {
         val route = TestRoute { sockets.add(it); throw CancellationException("cancelled") }
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }))
         assertFailsWith<CancellationException> {
-            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
+            dialer.dialForTest(DeviceEndpoint(loopback.hostAddress), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
         }
         assertTrue(sockets.single().isClosed)
     }
@@ -84,7 +84,7 @@ class TcpDialerTest {
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> error("route selection after deadline") }))
         val sockets = mutableListOf<Socket>()
         assertFailsWith<SocketTimeoutException> {
-            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, ConnectionDeadline(0) { 0 }, trackSocket = sockets::add)
+            dialer.dialForTest(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, ConnectionDeadline(0) { 0 }, trackSocket = sockets::add)
         }
         assertTrue(sockets.isEmpty())
     }
@@ -141,7 +141,7 @@ class TcpDialerTest {
         try {
             ServerSocket(0).use { server ->
                 val endpoint = DeviceEndpoint("localhost", server.localPort)
-                dialer.connect(endpoint, ConnectionMode.RELAY, deadline(), trackSocket = sockets::add).use { live ->
+                dialer.dialForTest(endpoint, ConnectionMode.RELAY, deadline(), trackSocket = sockets::add).value.use { live ->
                     assertTrue(live.isConnected)
                     assertEquals(0L, started.count)
                     assertEquals(listOf(live), sockets)
@@ -163,7 +163,7 @@ class TcpDialerTest {
         }) { sockets.add(it) }
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(route) }))
         val job = async {
-            dialer.connect(DeviceEndpoint("localhost"), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
+            dialer.dialForTest(DeviceEndpoint("localhost"), ConnectionMode.RELAY, deadline()) { error("unexpected handoff") }
         }
         withTimeout(1_000) { entered.await() }
         job.cancelAndJoin()
@@ -184,8 +184,8 @@ class TcpDialerTest {
         ServerSocket(0, 16, loopback).use { server ->
             val endpoint = DeviceEndpoint(loopback.hostAddress, server.localPort)
             suspend fun connect(mode: ConnectionMode = ConnectionMode.DIRECT) {
-                val attempt = RouteAttempt()
-                attempt.verify { dialer.connect(endpoint, mode, deadline(), attempt) {}.close() }
+                val tcp = dialer.dialForTest(endpoint, mode, deadline()) {}
+                tcp.verification.verify { tcp.value.close() }
             }
             connect()
             now = TimeUnit.SECONDS.toNanos(25)
@@ -245,7 +245,7 @@ class TcpDialerTest {
             assertEquals(listOf(endpoint.host), hits)
             assertFalse(routes.plan(endpoint, ConnectionMode.DIRECT)!!.systemFirst)
             val recorder = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
-            TcpDialer(routes, recorder).connect(endpoint, ConnectionMode.DIRECT, deadline(), RouteAttempt(hint)) {}.close()
+            TcpDialer(routes, recorder).dialForTest(endpoint, ConnectionMode.DIRECT, deadline(), hint) {}.value.close()
             val event = recorder.recentEvents().single()
             assertEquals(DiagnosticLevel.DEBUG, event.level)
             assertEquals("DISCOVERY_HINT", event.fields["firstSource"])
@@ -268,3 +268,11 @@ class TcpDialerTest {
     private val loopback = InetAddress.getByName("127.0.0.1")
     private fun deadline() = ConnectionDeadline.after(2_000)
 }
+
+internal suspend fun TcpDialer.dialForTest(
+    endpoint: DeviceEndpoint,
+    mode: ConnectionMode,
+    deadline: ConnectionDeadline,
+    hint: RouteHint? = null,
+    trackSocket: (Socket) -> Unit,
+) = connect(selectTarget(endpoint, mode, deadline), hint, trackSocket)

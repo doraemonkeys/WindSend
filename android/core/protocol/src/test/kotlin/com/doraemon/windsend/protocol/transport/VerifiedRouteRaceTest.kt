@@ -78,16 +78,16 @@ class VerifiedRouteRaceTest {
         }
     }
 
-    private suspend fun connect(endpoint: DeviceEndpoint, budgetMs: Long, attempt: RouteAttempt = RouteAttempt()) =
-        dialer.connect(endpoint, RELAY, ConnectionDeadline.after(budgetMs, ::nowNanos), attempt, handoffs::add)
+    private suspend fun connect(endpoint: DeviceEndpoint, budgetMs: Long) =
+        dialer.dialForTest(endpoint, RELAY, ConnectionDeadline.after(budgetMs, ::nowNanos), trackSocket = handoffs::add)
 
     @Test
     fun `a silent verified physical route yields one socket and only verification changes preference`() =
         withVerifiedRoute(Path.PHYSICAL) { endpoint ->
             physicalDns = { awaitCancellation() }
-            val attempt = RouteAttempt()
-            attempt.verify {
-                connect(endpoint, 2_000, attempt).use { socket ->
+            val tcp = connect(endpoint, 2_000)
+            tcp.verification.verify {
+                tcp.value.use { socket ->
                     assertSame(socket, handoffs.single())
                     assertTrue(bindings.single().isClosed)
                     val original = requireNotNull(routes.plan(endpoint, RELAY))
@@ -105,7 +105,7 @@ class VerifiedRouteRaceTest {
                 delay(950)
                 local
             }
-            connect(endpoint, 1_600).use { socket ->
+            connect(endpoint, 1_600).value.use { socket ->
                 // A TCP-only winner would discard the socket for the known peer before verification.
                 assertSame(bindings.single(), socket)
                 assertSame(socket, handoffs.single())
@@ -122,7 +122,7 @@ class VerifiedRouteRaceTest {
                 local
             }
             systemDns = { awaitCancellation() }
-            connect(endpoint, 1_600).use { socket ->
+            connect(endpoint, 1_600).value.use { socket ->
                 assertSame(bindings.single(), socket)
                 assertSame(socket, handoffs.single())
                 assertFalse(socket.isClosed)
@@ -144,7 +144,7 @@ class VerifiedRouteRaceTest {
     fun `an explicit failure starts the alternative immediately and evicts a failed preference`() =
         withVerifiedRoute(Path.SYSTEM) { endpoint ->
             systemDns = { throw SocketException("link lost") }
-            connect(endpoint, 5_000).use { assertSame(it, bindings.single()) }
+            connect(endpoint, 5_000).value.use { assertSame(it, bindings.single()) }
             assertEquals(listOf(Path.SYSTEM to 0L, Path.PHYSICAL to 0L), lookups)
             assertFalse(routes.plan(endpoint, RELAY)!!.verified)
         }
@@ -173,7 +173,7 @@ class VerifiedRouteRaceTest {
             val deadline = ConnectionDeadline.after(600, ::nowNanos)
             assertFailsWith<SocketTimeoutException> {
                 deadline.withSocketDeadline(dispatcher) { track ->
-                    dialer.connect(endpoint, RELAY, deadline, trackSocket = track)
+                    dialer.dialForTest(endpoint, RELAY, deadline, trackSocket = track)
                 }
             }
             val event = diagnostics.recentEvents().single()
@@ -188,7 +188,7 @@ class VerifiedRouteRaceTest {
     fun `revocation during bind prevents a new network DNS request`() =
         withVerifiedRoute(Path.PHYSICAL) { endpoint ->
             onBind = { allowPhysical = false }
-            connect(endpoint, 2_000).use { assertSame(it, handoffs.single()) }
+            connect(endpoint, 2_000).value.use { assertSame(it, handoffs.single()) }
             assertEquals(listOf(Path.SYSTEM to 0L), lookups)
             assertTrue(bindings.single().isClosed)
             val fields = diagnostics.recentEvents().single().fields
@@ -210,7 +210,7 @@ class VerifiedRouteRaceTest {
                 delay(1_600)
                 local
             }
-            connect(endpoint, 2_000).use { assertSame(it, handoffs.single()) }
+            connect(endpoint, 2_000).value.use { assertSame(it, handoffs.single()) }
             assertTrue(bindings.isEmpty())
             assertEquals(listOf(Path.SYSTEM to 0L), lookups)
         }

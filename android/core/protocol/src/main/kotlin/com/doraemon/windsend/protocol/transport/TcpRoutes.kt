@@ -2,11 +2,7 @@ package com.doraemon.windsend.protocol.transport
 
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
@@ -20,8 +16,8 @@ interface SocketRoute {
 /** Read atomically. Relay policy changes can invalidate a path without invalidating LAN reachability. */
 data class RouteIdentity(
     val physical: SocketRoute?,
-    val generation: Long = 0L,
-    val epoch: Long = generation,
+    val networkGeneration: Long = 0L,
+    val routeRevision: Long = networkGeneration,
 )
 
 fun interface SocketRouteSelector {
@@ -77,52 +73,13 @@ internal data class RoutePlan(val key: RouteKey, private val hinted: Path?, priv
 
 internal enum class RouteOutcome { VERIFIED, FAILED, INCONCLUSIVE }
 
-/**
- * Owned by one logical connection, including its handshake. The dial may wait for an initial
- * snapshot, so using the generation read by the caller before suspending can mislabel failures.
- */
-class RouteAttempt(internal val hint: RouteHint? = null) {
-    var generation: Long? = null
-        private set
-    private var report: ((RouteOutcome) -> Unit)? = null
-
-    internal fun selected(identity: RouteIdentity) {
-        generation = identity.generation
-        report = null
-    }
-
-    internal fun connected(routes: TcpRoutes, plan: RoutePlan, path: Path) {
-        report = { outcome -> routes.record(plan, path, outcome) }
-    }
-
-    internal suspend fun <T> verify(
-        onFailure: (Throwable) -> RouteOutcome = { if (it is IOException) RouteOutcome.FAILED else RouteOutcome.INCONCLUSIVE },
-        block: suspend () -> T,
-    ): T {
-        var outcome = RouteOutcome.INCONCLUSIVE
-        try {
-            val result = block()
-            outcome = RouteOutcome.VERIFIED
-            return result
-        } catch (err: Throwable) {
-            currentCoroutineContext().ensureActive()
-            outcome = onFailure(err)
-            throw err
-        } finally {
-            val publish = report
-            report = null
-            // Closing a blocked socket on cancellation can surface as a plain IOException before
-            // the connector translates it. Neither a late success nor that exception is evidence.
-            if (publish != null && currentCoroutineContext().isActive) publish(outcome)
-        }
-    }
-}
-
 class TcpRoutes(
     private val selector: SocketRouteSelector = SocketRouteSelector.System,
     private val nowNanos: () -> Long = System::nanoTime,
 ) {
-    private data class Preference(val path: Path, val verifiedAt: Long)
+    private data class Preference(val path: Path, val verifiedAt: Long) {
+        fun validAt(now: Long) = now - verifiedAt < PREFERENCE_TTL_NANOS
+    }
 
     private val preferences = object : LinkedHashMap<RouteKey, Preference>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RouteKey, Preference>) =
@@ -150,7 +107,7 @@ class TcpRoutes(
         if (identity.physical == null) return null
         val key = RouteKey(endpoint, mode, identity)
         val cached = synchronized(preferences) {
-            preferences[key]?.takeIf { nowNanos() - it.verifiedAt < PREFERENCE_TTL_NANOS }
+            preferences[key]?.takeIf { it.validAt(nowNanos()) }
         }
         return RoutePlan(key, hint?.takeIf { it.key == key }?.path, cached?.path)
     }
@@ -168,7 +125,7 @@ class TcpRoutes(
             }
             // Repeated system successes must not suppress a recovered physical path forever.
             val now = nowNanos()
-            if (previous?.path != path || now - previous.verifiedAt >= PREFERENCE_TTL_NANOS) {
+            if (previous?.path != path || !previous.validAt(now)) {
                 preferences[plan.key] = Preference(path, now)
             }
         }

@@ -17,8 +17,8 @@ import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
-import com.doraemon.windsend.protocol.transport.RouteAttempt
-import com.doraemon.windsend.protocol.transport.RouteIdentity
+import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.RouteHint
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -71,14 +71,15 @@ class TransportRouterTest {
                     endpoint: DeviceEndpoint,
                     trustPolicy: TlsTrustPolicy,
                     connectTimeoutMs: Int,
-                    attempt: RouteAttempt,
-                ): TransportConnection {
+                    hint: RouteHint?,
+                ): NetworkResult<TransportConnection> {
                     if (directCalls.incrementAndGet() == 1) networkRef.set(firstLink)
-                    attempt.selected(RouteIdentity(null, networkRef.get().generation))
-                    if (!directShouldSucceed.get()) {
-                        throw ProtocolException.Timeout("direct timeout")
+                    val generation = networkRef.get().generation
+                    return if (directShouldSucceed.get()) {
+                        NetworkResult.Success(dummyConnection(), generation)
+                    } else {
+                        NetworkResult.Failure(ProtocolException.Timeout("direct timeout"), generation)
                     }
-                    return dummyConnection()
                 }
             }
             val relayConnector = object : RelayTransportConnector {
@@ -91,12 +92,11 @@ class TransportRouterTest {
 
                 override suspend fun openRelayTunnel(
                     profile: DeviceProfile,
-                    attempt: RouteAttempt,
                     timeoutMs: Int,
                     purpose: RelayTunnelPurpose,
-                ): TransportConnection {
+                ): NetworkResult<TransportConnection> {
                     relayCalls.incrementAndGet()
-                    return dummyConnection()
+                    return NetworkResult.Success(dummyConnection(), networkRef.get().generation)
                 }
             }
 

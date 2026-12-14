@@ -11,7 +11,7 @@ import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transport.AggregateRouteDiagnostics
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.RouteHint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -191,11 +191,11 @@ class LanDiscoveryService(
             plan = plan,
             port = port,
             effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
-        ) { ip, attempt ->
+        ) { ip, hint ->
             try {
                 client.match(
                     endpoint = DeviceEndpoint(host = ip, port = port),
-                    attempt = attempt,
+                    hint = hint,
                     localDeviceName = localDeviceName,
                     timeoutMs = probeTimeoutMs,
                     emitDiagnostics = false,
@@ -276,16 +276,15 @@ class LanDiscoveryService(
             plan = plan,
             port = profile.port,
             effectiveTcpTimeoutMs = effectiveTcpTimeoutMs,
-        ) { ip, attempt ->
+        ) { ip, hint ->
             try {
-                client.ping(
+                client.probeDirect(
                     profile = profile,
                     localDeviceName = localDeviceName,
-                    endpointOverride = DeviceEndpoint(host = ip, port = profile.port),
-                    attempt = attempt,
+                    endpoint = DeviceEndpoint(host = ip, port = profile.port),
+                    hint = hint,
                     timeoutMs = probeTimeoutMs,
-                    emitDiagnostics = false,
-                )
+                ).getOrThrow()
                 ip
             } catch (err: CancellationException) {
                 throw err
@@ -313,10 +312,10 @@ class LanDiscoveryService(
         plan: LanProbePlan,
         port: Int,
         effectiveTcpTimeoutMs: Int,
-        verify: suspend (String, RouteAttempt) -> R?,
+        verify: suspend (String, RouteHint?) -> R?,
     ): BoundedScanResult<R> {
         return if (tcpProber === LanTcpProber.Direct) {
-            runDirectBoundedScan(plan = plan) { verify(it, RouteAttempt()) }
+            runDirectBoundedScan(plan = plan) { verify(it, null) }
         } else {
             runScreenedScan(
                 plan = plan,
@@ -331,7 +330,7 @@ class LanDiscoveryService(
         plan: LanProbePlan,
         port: Int,
         effectiveTcpTimeoutMs: Int,
-        verify: suspend (String, RouteAttempt) -> R?,
+        verify: suspend (String, RouteHint?) -> R?,
     ): BoundedScanResult<R> = coroutineScope {
         val hitRef = AtomicReference<ProbeHit<R>?>(null)
         val summaryRef = AtomicReference<TcpScanSummary?>(null)
@@ -369,7 +368,7 @@ class LanDiscoveryService(
                     launch(scanDispatcher) {
                         for (candidate in reachableChannel) {
                             if (hitRef.get() != null) break
-                            val verified = verify(candidate.ip, RouteAttempt(candidate.hint))
+                            val verified = verify(candidate.ip, candidate.hint)
                             if (verified != null &&
                                 hitRef.compareAndSet(null, ProbeHit(wave = candidate.wave, value = verified))
                             ) {

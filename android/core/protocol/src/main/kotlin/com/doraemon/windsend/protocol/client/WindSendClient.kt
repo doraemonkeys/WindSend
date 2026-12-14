@@ -28,8 +28,12 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.ConnectionPreference
 import com.doraemon.windsend.protocol.transfer.OpenedSession
 import com.doraemon.windsend.protocol.transfer.SessionConnector
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
+import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.RouteOutcome
+import com.doraemon.windsend.protocol.transport.map
+import com.doraemon.windsend.protocol.transport.requireSuccess
+import com.doraemon.windsend.protocol.transport.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +79,7 @@ class WindSendClient(
         localDeviceName: String,
         timeoutMs: Int = ClientTimeouts.DEFAULT_MATCH_TIMEOUT_MS,
         emitDiagnostics: Boolean = true,
-        attempt: RouteAttempt = RouteAttempt(),
+        hint: RouteHint? = null,
     ): MatchOutcome {
         val trace = if (emitDiagnostics) {
             diagnostics.startOperation(
@@ -88,21 +92,19 @@ class WindSendClient(
             null
         }
 
-        // Bootstrap TLS alone cannot verify a peer. A valid rejection is still a policy decision.
-        return attempt.verify(onFailure = { err ->
-            when (err) {
-                is ProtocolException.NetworkUnreachable, is ProtocolException.Timeout,
-                is ProtocolException.TlsHandshake, is ProtocolException.Framing -> RouteOutcome.FAILED
-                else -> RouteOutcome.INCONCLUSIVE
-            }
-        }) {
-            try {
-                val connection = connectionFactory.connect(
-                    attempt = attempt,
-                    endpoint = endpoint,
-                    trustPolicy = TlsTrustPolicy.BootstrapPairing,
-                    connectTimeoutMs = timeoutMs,
-                )
+        return try {
+            val connected = connectionFactory.connect(
+                endpoint, TlsTrustPolicy.BootstrapPairing, timeoutMs, hint,
+            ).requireSuccess()
+            val connection = connected.value
+            // Bootstrap TLS alone cannot verify a peer. A valid rejection is a policy decision.
+            connected.verification.verify(onFailure = { err ->
+                when (mapSessionIoError(err)) {
+                    is ProtocolException.NetworkUnreachable, is ProtocolException.Timeout,
+                    is ProtocolException.TlsHandshake, is ProtocolException.Framing -> RouteOutcome.FAILED
+                    else -> RouteOutcome.INCONCLUSIVE
+                }
+            }) {
                 trace?.milestone(
                     event = "rpc.match.tls_connected",
                     fields = mapOf("peerCertCount" to connection.peerCertificates.size.toString()),
@@ -150,18 +152,18 @@ class WindSendClient(
                     fields = mapOf("remoteDevice" to body.deviceName),
                 )
                 body
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                val protocolErr = mapSessionIoError(err)
-                trace?.fail(
-                    errorKind = protocolErr.errorKind,
-                    event = "rpc.match.failed",
-                    throwable = protocolErr,
-                    fields = mapOf("endpoint" to endpoint.authority),
-                )
-                throw protocolErr
             }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            val protocolErr = mapSessionIoError(err)
+            trace?.fail(
+                errorKind = protocolErr.errorKind,
+                event = "rpc.match.failed",
+                throwable = protocolErr,
+                fields = mapOf("endpoint" to endpoint.authority),
+            )
+            throw protocolErr
         }
     }
 
@@ -178,7 +180,7 @@ class WindSendClient(
             tlsPolicy = tlsPolicy,
             localDeviceName = localDeviceName,
             connectTimeoutMs = connectTimeoutMs,
-        )
+        ).getOrThrow()
     }
 
     /**
@@ -213,34 +215,29 @@ class WindSendClient(
         )
     }
 
+    /** Discovery and prewarm must never contact a relay or mark the device unreachable. */
+    suspend fun probeDirect(
+        profile: DeviceProfile,
+        localDeviceName: String,
+        endpoint: DeviceEndpoint,
+        timeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
+        hint: RouteHint? = null,
+    ): NetworkResult<Unit> = router.openDirectSession(
+        endpoint, profile.secretKeyHex, profile.tlsPolicy, localDeviceName, timeoutMs, hint,
+    ).map { session ->
+        try {
+            session.ping(readTimeoutMs = timeoutMs)
+        } finally {
+            withContext(NonCancellable + ioDispatcher) { runCatching { session.close() } }
+        }
+    }
+
     suspend fun ping(
         profile: DeviceProfile,
         localDeviceName: String,
-        endpointOverride: DeviceEndpoint? = null,
         timeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
         emitDiagnostics: Boolean = true,
-        attempt: RouteAttempt = RouteAttempt(),
     ) {
-        if (endpointOverride != null) {
-            // Direct LAN probe used by LanDiscoveryService.findServer: never routes via relay.
-            val session = router.openDirectSession(
-                endpoint = endpointOverride,
-                attempt = attempt,
-                secretKeyHex = profile.secretKeyHex,
-                tlsPolicy = profile.tlsPolicy,
-                localDeviceName = localDeviceName,
-                connectTimeoutMs = timeoutMs,
-            )
-            try {
-                session.ping(readTimeoutMs = timeoutMs)
-            } finally {
-                withContext(NonCancellable + ioDispatcher) {
-                    runCatching { session.close() }
-                }
-            }
-            return
-        }
-
         val timeouts = ClientTimeouts(
             connectMs = timeoutMs,
             relayConnectMs = maxOf(timeoutMs, ClientTimeouts.DEFAULT_RELAY_CONNECT_TIMEOUT_MS),

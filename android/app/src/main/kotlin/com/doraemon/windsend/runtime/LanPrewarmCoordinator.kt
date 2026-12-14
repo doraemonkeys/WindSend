@@ -4,12 +4,11 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
-import com.doraemon.windsend.protocol.transport.RouteAttempt
+import com.doraemon.windsend.protocol.transport.NetworkResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,7 +38,7 @@ class LanPrewarmCoordinator(
     private val runtimeRegistry: DeviceRuntimeRegistry,
     private val isAppForeground: () -> Boolean,
     private val resolvePrimaryDevice: () -> DeviceProfile?,
-    private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int, RouteAttempt) -> Unit,
+    private val directPing: suspend (DeviceProfile, DeviceEndpoint, Int) -> NetworkResult<Unit>,
     private val backgroundRediscover: suspend (DeviceProfile) -> String?,
     private val isTransferActive: () -> Boolean = { false },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
@@ -98,11 +97,26 @@ class LanPrewarmCoordinator(
     ) {
         val opId = diagnostics.nextOperationId()
         val startNanos = System.nanoTime()
-        val attempt = RouteAttempt()
-        try {
-            directPing(profile, directEndpoint, pingTimeoutMs, attempt)
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
-            runtimeRegistry.stateFor(profile.id).recordDirectSuccess(clockEpochMs(), attempt.generation ?: networkGeneration)
+        val result = try {
+            directPing(profile, directEndpoint, pingTimeoutMs)
+        } catch (err: CancellationException) {
+            throw err
+        } catch (_: Exception) {
+            // A failed local setup must not poison routing state or trigger a subnet scan.
+            return
+        }
+        val observed = result.networkGeneration
+        if (observed != null && observed != networkGeneration) {
+            // Android may publish its first LAN while the dial waits for route readiness.
+            synchronized(lock) {
+                if (lastAttemptKey == AttemptKey(profile.id, networkGeneration)) {
+                    lastAttemptKey = AttemptKey(profile.id, observed)
+                }
+            }
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
+        if (result is NetworkResult.Success) {
+            runtimeRegistry.stateFor(profile.id).recordDirectSuccess(clockEpochMs(), result.networkGeneration)
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,
                 stage = DiagnosticStage.DISCOVERY,
@@ -112,14 +126,13 @@ class LanPrewarmCoordinator(
                 durationMs = elapsedMs,
                 fields = mapOf(
                     "reason" to reason,
+                    "networkGeneration" to result.networkGeneration.toString(),
                     "endpoint" to directEndpoint.authority,
                 ),
             )
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: ProtocolException) {
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
-            if (!err.errorKind.triggersLanRediscovery) {
+        } else if (result is NetworkResult.Failure) {
+            val err = result.error
+            if (observed == null || !err.errorKind.triggersLanRediscovery) {
                 diagnostics.record(
                     level = DiagnosticLevel.DEBUG,
                     stage = DiagnosticStage.DISCOVERY,
@@ -128,20 +141,24 @@ class LanPrewarmCoordinator(
                     deviceId = profile.id,
                     durationMs = elapsedMs,
                     errorKind = err.errorKind,
-                    fields = mapOf("reason" to reason),
+                    fields = mapOf("reason" to reason, "networkGeneration" to (observed?.toString() ?: "unselected")),
                 )
                 return
             }
             val currentNet = networkEnvironment.snapshot()
-            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != (attempt.generation ?: networkGeneration)) {
+            if (!isAppForeground() || isTransferActive() || !currentNet.hasLanTransport || currentNet.generation != observed) {
                 return
             }
 
-            val discoveredIp = runCatching {
+            val discoveredIp = try {
                 withContext(DiagnosticOperationContext(opId)) {
                     backgroundRediscover(profile)
                 }
-            }.getOrNull()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                null
+            }
             val totalMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - startNanos).coerceAtLeast(0L))
             diagnostics.record(
                 level = if (discoveredIp != null) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
@@ -152,20 +169,11 @@ class LanPrewarmCoordinator(
                 durationMs = totalMs,
                 fields = mapOf(
                     "reason" to reason,
+                    "networkGeneration" to observed.toString(),
                     "triggerError" to err.errorKind.name,
                     "healed" to (discoveredIp != null).toString(),
                 ),
             )
-        } catch (_: Throwable) {
-            // Non-protocol error during silent prewarm: never disrupt UI or poison routing state.
-        } finally {
-            attempt.generation?.let { generation ->
-                synchronized(lock) {
-                    if (lastAttemptKey == AttemptKey(profile.id, networkGeneration)) {
-                        lastAttemptKey = AttemptKey(profile.id, generation)
-                    }
-                }
-            }
         }
     }
 
