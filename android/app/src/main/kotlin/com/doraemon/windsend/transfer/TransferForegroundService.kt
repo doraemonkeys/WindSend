@@ -3,15 +3,14 @@ package com.doraemon.windsend.transfer
 import android.app.NotificationManager
 import android.app.Service
 import android.content.ClipData
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.ServiceCompat
+import androidx.core.net.toUri
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
@@ -131,45 +130,19 @@ class TransferForegroundService : Service() {
 
     companion object {
         private const val EXTRA_SESSION_ID = "com.doraemon.windsend.extra.TRANSFER_SESSION_ID"
+        private const val GRANT_CLIP_LABEL = "windsend-share"
 
-        fun requestStart(context: Context, sessionId: String, contentUris: List<Uri>): Boolean {
-            val intent = if (contentUris.isEmpty()) {
-                Intent(context, TransferForegroundService::class.java)
-            } else {
-                buildGrantIntent(context, contentUris)
-            }
-            intent.putExtra(EXTRA_SESSION_ID, sessionId)
-            return context.startForegroundService(intent) != null
-        }
-
-        internal fun filterGrantableContentUris(uris: List<Uri>): List<Uri> {
-            return uris.asSequence()
-                .filter { isGrantableContentScheme(it.scheme) }
-                .distinct()
-                .toList()
-        }
-
-        internal fun filterGrantableContentUriStrings(uriStrings: List<String>): List<String> {
-            return uriStrings.asSequence()
-                .filter { isGrantableContentScheme(it.substringBefore(':', missingDelimiterValue = "")) }
-                .distinct()
-                .toList()
-        }
-
-        internal fun isGrantableContentScheme(scheme: String?): Boolean {
-            return scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)
-        }
-
-        private fun buildGrantIntent(context: Context, contentUris: List<Uri>): Intent {
-            val clip = ClipData.newRawUri("windsend-share", contentUris.first()).apply {
-                for (index in 1 until contentUris.size) {
-                    addItem(ClipData.Item(contentUris[index]))
+        fun requestStart(context: Context, sessionId: String, candidates: ReadGrantCandidates): Boolean {
+            val intent = Intent(context, TransferForegroundService::class.java)
+                .putExtra(EXTRA_SESSION_ID, sessionId)
+            val uris = candidates.uris.iterator()
+            if (uris.hasNext()) {
+                intent.clipData = ClipData.newRawUri(GRANT_CLIP_LABEL, uris.next().toUri()).apply {
+                    for (uri in uris) addItem(ClipData.Item(uri.toUri()))
                 }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            return Intent(context, TransferForegroundService::class.java).apply {
-                clipData = clip
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            return context.startForegroundService(intent) != null
         }
     }
 }

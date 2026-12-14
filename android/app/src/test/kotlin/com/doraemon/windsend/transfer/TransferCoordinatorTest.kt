@@ -13,21 +13,14 @@ import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
 import com.doraemon.windsend.platform.ProcessForegroundState
-import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.protocol.RouteDataType
 import com.doraemon.windsend.protocol.RouteResponseHead
-import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.client.WindSendSession
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
-import com.doraemon.windsend.protocol.device.DeviceActionExecutor
-import com.doraemon.windsend.protocol.device.DeviceEndpoint
-import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
-import com.doraemon.windsend.protocol.discovery.DeviceDiscoveryService
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.io.FileChannelByteSink
 import com.doraemon.windsend.protocol.io.SequentialStreamByteSource
@@ -36,10 +29,7 @@ import com.doraemon.windsend.protocol.tls.TransportConnection
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
 import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
-import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
-import com.doraemon.windsend.protocol.transfer.FileDownloader
-import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
 import com.doraemon.windsend.protocol.transfer.OpenedSession
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
@@ -65,6 +55,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -355,7 +346,7 @@ class TransferCoordinatorTest {
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
                 connector = inMemoryConnector(serverPool, downloadableFiles = mapOf(remoteImagePath to imagePayload)),
-                destinationFactory = tempDestinationFactory(outputRoot),
+                destinationFactoryProvider = { tempDestinationFactory(outputRoot) },
                 downloadClipboard = DownloadClipboard { saved, _ ->
                     assertEquals("shot.png", saved.displayName)
                     assertEquals(DownloadTargetBucket.IMAGES, saved.bucket)
@@ -710,7 +701,7 @@ class TransferCoordinatorTest {
                 scope = scope,
                 profiles = mapOf(dev.id to dev),
                 connector = inMemoryConnector(serverPool, downloadableFiles = mapOf(remotePath to fileBytes)),
-                destinationFactory = tempDestinationFactory(outputRoot),
+                destinationFactoryProvider = { tempDestinationFactory(outputRoot) },
                 historyRecorder = fakeHistory,
                 downloadClipboard = DownloadClipboard { item, _ ->
                     assertEquals("report.txt", item.displayName)
@@ -758,7 +749,7 @@ class TransferCoordinatorTest {
         val serverPool = Executors.newCachedThreadPool()
         val dev = sampleProfile("dev-uri", "Desktop-Uri")
         val releaseResolve = CompletableDeferred<Unit>()
-        val observedDuringObserver = mutableListOf<List<String>>()
+        val observedGrants = mutableListOf<Set<String>>()
         val registry = ActiveTransferRegistry()
 
         try {
@@ -768,33 +759,26 @@ class TransferCoordinatorTest {
                 profiles = mapOf(dev.id to dev),
                 connector = inMemoryConnector(serverPool),
                 onTransferLifecycleChanged = {
-                    observedDuringObserver.add(registry.foregroundSession()?.retainedUris.orEmpty())
+                    observedGrants.add(registry.foregroundSession()?.pendingReadGrants()?.uris.orEmpty())
                 },
             )
 
             val handle = coordinator.startUpload(
                 deviceId = dev.id,
-                retainedUriStrings = listOf("content://media/1", "content://media/2"),
+                sourceUriStrings = listOf("content://media/1", "file:///pic.jpg", "content://media/2"),
                 resolveBatch = {
                     releaseResolve.await()
                     ResolvedUploadBatch(singleFilePlan("pic.jpg", ByteArray(256)))
                 },
             )
-            assertEquals(
-                listOf("content://media/1", "content://media/2"),
-                registry.foregroundSession()?.retainedUris.orEmpty(),
-            )
+            val expected = setOf("content://media/1", "content://media/2")
+            assertEquals(expected, registry.foregroundSession()?.readGrantsFor(handle.transferId)?.uris)
+            assertEquals(expected, observedGrants.first())
             releaseResolve.complete(Unit)
             val outcome = handle.awaitOutcome()
             assertTrue("Expected upload success, got $outcome", outcome is TransferOutcome.Success)
-            assertTrue(
-                "First observer notification on start must already see retained content URIs for FGS auto-promotion",
-                observedDuringObserver.first() == listOf("content://media/1", "content://media/2"),
-            )
-            assertTrue(
-                "Retained URIs must clear on transfer finalization",
-                registry.foregroundSession()?.retainedUris.orEmpty().isEmpty(),
-            )
+            assertNull(registry.foregroundSession())
+            assertEquals(emptySet<String>(), observedGrants.last())
         } finally {
             scope.cancel()
             serverPool.shutdownNow()
@@ -818,7 +802,7 @@ class TransferCoordinatorTest {
         val grants = listOf("content://test/restored")
         val handle = coordinator.startUpload(
             deviceId = target.id,
-            retainedUriStrings = grants,
+            sourceUriStrings = grants,
             operation = DiagnosticOperationContext("picker-id"),
             resolveBatch = {
                 resolutions++
@@ -830,7 +814,7 @@ class TransferCoordinatorTest {
         assertEquals(0, resolutions)
         assertEquals(TransferPhase.PREPARING, coordinator.activeTransfers.value[target.id]?.phase)
         assertEquals(null, coordinator.activeTransfers.value[target.id]?.deviceName)
-        assertEquals(grants, registry.foregroundSession()?.retainedUris.orEmpty())
+        assertEquals(grants.toSet(), registry.foregroundSession()?.readGrantsFor(handle.transferId)?.uris)
         val duplicate = coordinator.startUpload(target.id, { error("duplicate") }).awaitOutcome()
         assertEquals(TransferFailureKind.DEVICE_BUSY_LOCAL, (duplicate as TransferOutcome.Failed).failureKind)
         devices.value = DeviceStoreState.Ready(listOf(sampleProfile("other", "Desk"), target))
@@ -839,7 +823,7 @@ class TransferCoordinatorTest {
         assertEquals("picker-id", result.diagnosticOpId)
         assertEquals(1, resolutions)
         assertEquals(1, diagnostics.recentEvents(query = "transfer.awaiting_devices").size)
-        assertTrue(registry.foregroundSession()?.retainedUris.orEmpty().isEmpty())
+        assertNull(registry.foregroundSession())
     }
 
     @Test
@@ -863,54 +847,6 @@ class TransferCoordinatorTest {
         devices.value = DeviceStoreState.Ready(listOf(sampleProfile("other", "Desk")))
         assertEquals(TransferFailureKind.DEVICE_NOT_FOUND, (missing.awaitOutcome() as TransferOutcome.Failed).failureKind)
         assertTrue(coordinator.activeTransfers.value.isEmpty())
-    }
-
-    private fun createCoordinator(
-        scope: CoroutineScope,
-        profiles: Map<String, DeviceProfile> = emptyMap(),
-        devices: MutableStateFlow<DeviceStoreState> = MutableStateFlow(DeviceStoreState.Ready(profiles.values.toList())),
-        connector: SessionConnector,
-        destinationFactory: DownloadDestinationFactory = tempDestinationFactory(tempFolder.newFolder()),
-        downloadClipboard: DownloadClipboard = DownloadClipboard { _, _ -> DownloadClipboardResult.FAILED },
-        awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
-        onTransferLifecycleChanged: () -> Unit = {},
-        diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
-        onCompletionEvent: (TransferCompletionEvent) -> Unit = {},
-        historyRecorder: TransferHistoryRecorder = TransferHistoryRecorder.NoOp,
-        registry: ActiveTransferRegistry = ActiveTransferRegistry(),
-    ): TransferCoordinator {
-        val discovery = object : DeviceDiscoveryService {
-            override suspend fun discover(localDeviceName: String, port: Int, probeTimeoutMs: Int) =
-                error("unused")
-
-            override suspend fun pairAt(endpoint: DeviceEndpoint, localDeviceName: String, timeoutMs: Int) =
-                error("unused")
-
-            override suspend fun findServer(
-                profile: DeviceProfile,
-                localDeviceName: String,
-                probeTimeoutMs: Int,
-            ): String? = null
-        }
-        val executor = DeviceActionExecutor(discovery, DeviceRuntimeRegistry(), diagnostics)
-        return TransferCoordinator(
-            scope = scope,
-            actionExecutor = executor,
-            uploader = FileUploader(diagnostics = diagnostics),
-            downloader = FileDownloader(diagnostics = diagnostics),
-            destinationFactoryProvider = { destinationFactory },
-            devices = devices,
-            onIpDiscovered = { profile, newIp -> profile.withUpdatedIp(newIp) },
-            localDeviceNameProvider = { "Pixel-Unit" },
-            connectorFactory = { _, _, _ -> connector },
-            downloadClipboard = downloadClipboard,
-            awaitEnvironmentReady = awaitEnvironmentReady,
-            onTransferLifecycleChanged = onTransferLifecycleChanged,
-            diagnostics = diagnostics,
-            onCompletionEvent = onCompletionEvent,
-            historyRecorder = historyRecorder,
-            registry = registry,
-        )
     }
 
     private fun tempDestinationFactory(root: File): DownloadDestinationFactory {
@@ -939,9 +875,6 @@ class TransferCoordinatorTest {
         }
     }
 
-    private fun singleDownloadPlan(remotePath: String, size: Long): DownloadPlan =
-        DownloadPlan.fromServerItems(listOf(RouteTransferInfo(remotePath, size, PathType.FILE)))
-
     private fun singleFilePlan(name: String, payload: ByteArray): UploadPlan {
         return UploadPlan(
             files = listOf(
@@ -956,23 +889,12 @@ class TransferCoordinatorTest {
         )
     }
 
-    private fun sampleProfile(id: String, name: String): DeviceProfile {
-        return DeviceProfile(
-            id = id,
-            name = name,
-            ip = "127.0.0.1",
-            secretKeyHex = TEST_SECRET_HEX,
-            trustedCertificatePem = "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----",
-            autoSelect = false,
-        )
-    }
-
     private fun inMemoryConnector(
         serverPool: java.util.concurrent.ExecutorService,
         mode: ConnectionMode = ConnectionMode.DIRECT,
         downloadableFiles: Map<String, ByteArray> = emptyMap(),
     ) = SessionConnector {
-        val cipher = AesGcmCipher.fromHex(TEST_SECRET_HEX)
+        val cipher = AesGcmCipher.fromHex(TRANSFER_TEST_SECRET_HEX)
         val session = WindSendSession(
             connection = createInMemoryAutoAckTransport(serverPool, downloadableFiles),
             localDeviceName = "Pixel-Unit",
@@ -1049,7 +971,5 @@ class TransferCoordinatorTest {
 
     companion object {
         private const val TEST_TIMEOUT_MS = 5_000L
-        private const val TEST_SECRET_HEX =
-            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
     }
 }

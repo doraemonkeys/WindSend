@@ -5,7 +5,6 @@ import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.runtime.DiagnosticExportManager
 import com.doraemon.windsend.share.ShareIntentParser
-import com.doraemon.windsend.transfer.TransferForegroundService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -173,26 +172,6 @@ class StorageAndClipboardHelpersTest {
         assertEquals(
             "already.txt" to "already.txt",
             ContentUriUploadResolver.resolveVirtualExportName("already.txt", "already.txt", "pdf"),
-        )
-    }
-
-    @Test
-    fun filtersOnlyGrantableContentUrisForForegroundServiceRetention() {
-        val filtered = TransferForegroundService.filterGrantableContentUriStrings(
-            listOf(
-                "file:///sdcard/Download/photo.jpg",
-                "content://media/external/images/media/1",
-                "CONTENT://com.example.provider/doc/2",
-                "content://media/external/images/media/1",
-                "https://example.com/a",
-            ),
-        )
-        assertEquals(
-            listOf(
-                "content://media/external/images/media/1",
-                "CONTENT://com.example.provider/doc/2",
-            ),
-            filtered,
         )
     }
 

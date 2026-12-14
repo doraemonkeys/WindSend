@@ -3,7 +3,6 @@ package com.doraemon.windsend.runtime
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
-import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
@@ -168,8 +167,8 @@ class AppGraph(
         scope = backgroundScope,
         foregroundState = foregroundTracker,
         diagnostics = diagnostics,
-        startForegroundService = { sessionId, uriStrings ->
-            TransferForegroundService.requestStart(applicationContext, sessionId, uriStrings.map { it.toUri() })
+        startForegroundService = { sessionId, candidates ->
+            TransferForegroundService.requestStart(applicationContext, sessionId, candidates)
         },
         currentSession = transferRegistry::foregroundSession,
     )
@@ -534,15 +533,13 @@ class AppGraph(
         operation: DiagnosticOperationContext? = null,
         uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
-        val contentUriStrings = TransferForegroundService.filterGrantableContentUris(uris)
-            .map(Uri::toString)
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             operation = operation,
-            retainedUriStrings = contentUriStrings,
+            sourceUriStrings = uris.map(Uri::toString),
         )
     }
 
@@ -552,15 +549,13 @@ class AppGraph(
         emitGlobalCompletionEvent: Boolean = true,
         operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
-        val contentUriStrings = TransferForegroundService.filterGrantableContentUris(listOf(treeUri))
-            .map(Uri::toString)
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
             startKind = TransferStartKind.FOLDER_UPLOAD,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             operation = operation,
-            retainedUriStrings = contentUriStrings,
+            sourceUriStrings = listOf(treeUri.toString()),
         )
     }
 

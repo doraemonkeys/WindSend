@@ -347,7 +347,7 @@ class DeviceOperations(
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
                     emitGlobalCompletionEvent = true,
                     operation = coroutineContext[DiagnosticOperationContext],
-                    retainedUriStrings = listOf(content.uri.toString()),
+                    sourceUriStrings = listOf(content.uri.toString()),
                 )
                 PushActionResult.TransferStarted(isImage = true, itemCount = 1)
             }
@@ -359,7 +359,7 @@ class DeviceOperations(
                     startKind = TransferStartKind.FILE_UPLOAD,
                     emitGlobalCompletionEvent = true,
                     operation = coroutineContext[DiagnosticOperationContext],
-                    retainedUriStrings = content.uris.map { it.toString() },
+                    sourceUriStrings = content.uris.map { it.toString() },
                 )
                 PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
             }

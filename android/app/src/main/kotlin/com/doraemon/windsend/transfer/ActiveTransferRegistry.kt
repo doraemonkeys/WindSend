@@ -19,7 +19,7 @@ class ActiveTransferRegistry {
 
     internal fun claim(
         initial: ActiveTransferState,
-        retainedUris: List<String>,
+        readGrants: ReadGrantCandidates,
         createLazyJob: () -> Job,
     ): Job? = synchronized(lock) {
         if (initial.deviceId in jobs) return null
@@ -27,7 +27,7 @@ class ActiveTransferRegistry {
         // submitted grants cover a new session, even if the idle callback has yet to arrive.
         val sessionId = jobs.values.firstOrNull()?.sessionId ?: initial.transferId
         val job = createLazyJob()
-        jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, retainedUris)
+        jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, readGrants)
         states.update { it + (initial.deviceId to initial) }
         job
     }
@@ -61,7 +61,7 @@ class ActiveTransferRegistry {
         ForegroundTransferSession(
             sessionId = first.sessionId,
             transfers = states.value.values,
-            urisByTransfer = jobs.values.associate { it.transferId to it.retainedUris },
+            grantsByTransfer = jobs.values.associate { it.transferId to it.readGrants },
         )
     }
 
@@ -90,16 +90,18 @@ class ActiveTransferRegistry {
         val transferId: String,
         val sessionId: String,
         val job: Job,
-        val retainedUris: List<String>,
+        val readGrants: ReadGrantCandidates,
     )
 }
 
 class ForegroundTransferSession(
     val sessionId: String,
     val transfers: Collection<ActiveTransferState>,
-    private val urisByTransfer: Map<String, List<String>>,
+    private val grantsByTransfer: Map<String, ReadGrantCandidates>,
 ) {
-    val retainedUris: List<String> get() = urisByTransfer.values.flatten().distinct()
+    fun pendingReadGrants(submitted: Set<String> = emptySet()): ReadGrantCandidates =
+        ReadGrantCandidates.pending(grantsByTransfer.values, submitted)
 
-    fun urisFor(transferId: String): List<String>? = urisByTransfer[transferId]
+    // An empty set can be handed off with a bare start. A missing transfer cannot.
+    fun readGrantsFor(transferId: String): ReadGrantCandidates? = grantsByTransfer[transferId]
 }

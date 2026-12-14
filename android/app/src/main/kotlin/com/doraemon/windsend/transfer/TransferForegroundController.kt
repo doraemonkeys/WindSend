@@ -32,7 +32,7 @@ class TransferForegroundController(
     private val scope: CoroutineScope,
     private val foregroundState: ProcessForegroundState,
     private val diagnostics: DiagnosticRecorder,
-    private val startForegroundService: (sessionId: String, uriStrings: List<String>) -> Boolean,
+    private val startForegroundService: (sessionId: String, candidates: ReadGrantCandidates) -> Boolean,
     private val currentSession: () -> ForegroundTransferSession?,
     private val shortTransferGraceMs: Long = SHORT_TRANSFER_GRACE_MS,
     private val immediateFgsBytes: Long = IMMEDIATE_FGS_BYTES,
@@ -74,15 +74,19 @@ class TransferForegroundController(
         reason: String = "share_background_handoff",
     ): Boolean = synchronized(serviceLock) {
         val session = reconcileSession() ?: return false
-        val uris = session.urisFor(transferId) ?: return false
-        val accepted = request(session, uris) && recordStart(session, uris) &&
-            currentSession()?.urisFor(transferId) != null
+        val candidates = session.readGrantsFor(transferId) ?: return false
+        val accepted = request(session, candidates) && recordStart(session, candidates) &&
+            currentSession()?.readGrantsFor(transferId) != null
         diagnostics.record(
             level = if (accepted) DiagnosticLevel.DEBUG else DiagnosticLevel.WARN,
             stage = DiagnosticStage.TRANSFER,
             event = if (accepted) "transfer_fgs.handoff_accepted" else "transfer_fgs.handoff_failed",
             sessionId = session.sessionId,
-            fields = mapOf("reason" to reason, "transferId" to transferId, "uriCount" to uris.size.toString()),
+            fields = mapOf(
+                "reason" to reason,
+                "transferId" to transferId,
+                "uriCount" to candidates.uris.size.toString(),
+            ),
         )
         accepted
     }
@@ -126,17 +130,17 @@ class TransferForegroundController(
         requested: ServiceState.Requested,
         reason: String,
     ) {
-        val missing = session.retainedUris.filterNot { it in requested.submittedUris }
-        if (missing.isNotEmpty()) promote(session, reason, missing)
+        val missing = session.pendingReadGrants(requested.submittedUris)
+        if (missing.uris.isNotEmpty()) promote(session, reason, missing)
     }
 
-    private fun request(session: ForegroundTransferSession, uris: List<String>): Boolean =
-        runCatching { startForegroundService(session.sessionId, uris) }.getOrDefault(false)
+    private fun request(session: ForegroundTransferSession, candidates: ReadGrantCandidates): Boolean =
+        runCatching { startForegroundService(session.sessionId, candidates) }.getOrDefault(false)
 
     private fun promote(
         session: ForegroundTransferSession,
         reason: String,
-        uris: List<String> = session.retainedUris,
+        candidates: ReadGrantCandidates = session.pendingReadGrants(),
     ) {
         val refreshing = service is ServiceState.Requested
         val operation = if (refreshing) "uri_grant_refresh" else "promote"
@@ -152,9 +156,9 @@ class TransferForegroundController(
         }
         // A bare start protects the process but cannot stand in for a rejected read grant.
         val submitted = when {
-            request(session, uris) -> uris
-            !refreshing && uris.isNotEmpty() && currentSession()?.sessionId == session.sessionId &&
-                request(session, emptyList()) -> emptyList()
+            request(session, candidates) -> candidates
+            !refreshing && candidates.uris.isNotEmpty() && currentSession()?.sessionId == session.sessionId &&
+                request(session, ReadGrantCandidates.None) -> ReadGrantCandidates.None
             else -> null
         }
         if (submitted == null) {
@@ -168,7 +172,7 @@ class TransferForegroundController(
             return
         }
         if (!recordStart(session, submitted)) return
-        val fallback = submitted.size != uris.size
+        val fallback = submitted.uris.isEmpty() && candidates.uris.isNotEmpty()
         diagnostics.record(
             level = if (fallback) DiagnosticLevel.WARN else DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
@@ -178,12 +182,12 @@ class TransferForegroundController(
                 else -> "transfer_fgs.promoted"
             },
             sessionId = session.sessionId,
-            fields = mapOf("reason" to reason, "submittedUriCount" to submitted.size.toString()),
+            fields = mapOf("reason" to reason, "submittedUriCount" to submitted.uris.size.toString()),
         )
         if (!refreshing && foregroundState.isMainActivityResumed) _notificationPromptEvents.tryEmit(Unit)
     }
 
-    private fun recordStart(session: ForegroundTransferSession, submittedUris: List<String>): Boolean {
+    private fun recordStart(session: ForegroundTransferSession, submitted: ReadGrantCandidates): Boolean {
         (service as? ServiceState.Waiting)?.timer?.cancel()
         // Transfers can finish while Binder is in flight. Never carry grants or prompt eligibility
         // across an idle gap, even if another upload has already replaced the previous one.
@@ -191,8 +195,9 @@ class TransferForegroundController(
             service = ServiceState.Idle
             return false
         }
-        val previousGrants = (service as? ServiceState.Requested)?.submittedUris.orEmpty()
-        service = ServiceState.Requested(session.sessionId, previousGrants + submittedUris)
+        val previous = (service as? ServiceState.Requested)?.submittedUris.orEmpty()
+        val submittedUris = if (previous.isEmpty()) submitted.uris else previous + submitted.uris
+        service = ServiceState.Requested(session.sessionId, submittedUris)
         return true
     }
 

@@ -34,7 +34,8 @@ class TransferForegroundControllerTest {
             currentSession = registry::foregroundSession,
             foregroundState = this,
             diagnostics = DiagnosticRecorder(),
-            startForegroundService = { sessionId, uris ->
+            startForegroundService = { sessionId, candidates ->
+                val uris = candidates.uris.toList()
                 sessionIds.add(sessionId)
                 starts.add(uris)
                 duringStart()
@@ -49,7 +50,7 @@ class TransferForegroundControllerTest {
         }
 
         fun start(transfer: ActiveTransferState, vararg uris: String) {
-            checkNotNull(registry.claim(transfer, uris.toList()) { Job() })
+            checkNotNull(registry.claim(transfer, ReadGrantCandidates.fromSources(uris.toList())) { Job() })
             controller.onTransferLifecycleChanged()
         }
 

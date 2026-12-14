@@ -47,7 +47,7 @@ class TransferServiceLifecycleTest {
         )
 
         fun claim(transfer: ActiveTransferState): Job =
-            checkNotNull(registry.claim(transfer, emptyList()) { Job() })
+            checkNotNull(registry.claim(transfer, ReadGrantCandidates.None) { Job() })
 
         fun finish(transfer: ActiveTransferState) = registry.release(transfer.deviceId, transfer.transferId)
 

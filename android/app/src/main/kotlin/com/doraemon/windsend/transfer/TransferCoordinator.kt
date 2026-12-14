@@ -75,7 +75,7 @@ class TransferCoordinator(
         startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
         emitGlobalCompletionEvent: Boolean = true,
         operation: DiagnosticOperationContext? = null,
-        retainedUriStrings: List<String> = emptyList(),
+        sourceUriStrings: List<String> = emptyList(),
     ): TransferHandle {
         return launchDeviceTransfer(
             deviceId = deviceId,
@@ -85,7 +85,7 @@ class TransferCoordinator(
             initialTotalFiles = 0,
             emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             operation = operation,
-            retainedUriStrings = retainedUriStrings,
+            readGrants = ReadGrantCandidates.fromSources(sourceUriStrings),
         ) { transferId, diagnosticOpId, profile ->
             executeUpload(
                 transferId = transferId,
@@ -139,7 +139,7 @@ class TransferCoordinator(
         initialTotalFiles: Int,
         emitGlobalCompletionEvent: Boolean,
         operation: DiagnosticOperationContext?,
-        retainedUriStrings: List<String> = emptyList(),
+        readGrants: ReadGrantCandidates = ReadGrantCandidates.None,
         runTransfer: suspend (transferId: String, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
     ): TransferHandle {
         val initialDevices = devices.value
@@ -223,13 +223,13 @@ class TransferCoordinator(
             deliver(outcome)
         }
 
-        val job = registry.claim(initialState, retainedUriStrings) {
+        // Publish grant candidates with the claim so an immediate handoff sees them even
+        // while the upload is still waiting for the device store or file metadata.
+        val job = registry.claim(initialState, readGrants) {
             scope.launch(
                 context = context,
                 start = CoroutineStart.LAZY,
             ) {
-                // Claim the device and retain URI grants before suspending. Cancellation and
-                // duplicate starts then behave exactly as during any other preparation work.
                 if (initialProfile != null) {
                     finalizeTransfer(runTransfer(transferId, diagnosticOpId, initialProfile))
                     return@launch
