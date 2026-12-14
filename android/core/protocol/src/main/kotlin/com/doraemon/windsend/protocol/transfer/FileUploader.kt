@@ -91,6 +91,7 @@ class FileUploader(
             maxDirectConnections = effectiveConcurrency,
             maxRelayConnections = maxRelayConnections,
             relayEndTimeoutMs = timeouts.probeMs,
+            trace = trace,
         )
         val bufferPool = BoundedBufferPool(
             maxBuffers = effectiveConcurrency,

@@ -1,5 +1,7 @@
 package com.doraemon.windsend.protocol.transfer
 
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.OperationTrace
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.WindSendSession
@@ -9,6 +11,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,12 +34,14 @@ data class OpenedSession(
     val mode: ConnectionMode,
 )
 
-/**
- * Abstraction for opening an authenticated [WindSendSession] over either direct LAN TLS or a
- * future relay tunnel without coupling uploaders/downloaders to transport selection.
- */
+/** A relay-only preference can still be the first, indispensable connection. */
+sealed interface SessionRequest {
+    data class Required(val preference: ConnectionPreference) : SessionRequest
+    data object ExpandRelay : SessionRequest
+}
+
 fun interface SessionConnector {
-    suspend fun open(preference: ConnectionPreference): OpenedSession
+    suspend fun open(request: SessionRequest): OpenedSession
 }
 
 data class SessionPoolStats(
@@ -64,6 +70,7 @@ class SessionPool(
     private val maxRelayConnections: Int = DEFAULT_MAX_RELAY_CONNECTIONS,
     private val relayEndTimeoutMs: Int = ClientTimeouts.DEFAULT_PROBE_TIMEOUT_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val trace: OperationTrace? = null,
 ) {
     init {
         require(maxDirectConnections > 0) {
@@ -82,9 +89,10 @@ class SessionPool(
     private var resolvedMode: ConnectionMode? = null
     private var effectiveMaxRelayConnections: Int = maxRelayConnections
     private var probeDeferred: CompletableDeferred<ConnectionMode?>? = null
-    private var relayCreateDeferred: CompletableDeferred<Unit>? = null
 
-    private var liveConnections: Int = 0
+    // In-flight dials reserve capacity but cannot serve a range or justify recovery.
+    private var opening = 0
+    private val connected = mutableSetOf<WindSendSession>()
     private var peakConnections: Int = 0
     private var totalCreated: Int = 0
     private var reusedCount: Int = 0
@@ -93,7 +101,8 @@ class SessionPool(
         preference: ConnectionPreference = ConnectionPreference.AUTO,
     ): OpenedSession {
         while (true) {
-            val action = selectAcquireAction(preference)
+            currentCoroutineContext().ensureActive()
+            val action = selectAcquireAction()
             when (action) {
                 is AcquireAction.Reuse -> return action.session
 
@@ -109,12 +118,8 @@ class SessionPool(
                     return executeDirectOpen()
                 }
 
-                is AcquireAction.WaitRelayCreate -> {
-                    action.deferred.await()
-                }
-
                 is AcquireAction.LeadRelayCreate -> {
-                    val opened = executeRelayOpen(action.deferred)
+                    val opened = executeRelayOpen(action.request)
                     if (opened != null) return opened
                 }
 
@@ -123,7 +128,9 @@ class SessionPool(
                         action.waiter.await()
                     } catch (err: CancellationException) {
                         withContext(NonCancellable) {
-                            mutex.withLock { waiters.remove(action.waiter) }
+                            mutex.withLock {
+                                if (!waiters.remove(action.waiter)) wakeOneWaiterLocked()
+                            }
                         }
                         throw err
                     }
@@ -136,7 +143,7 @@ class SessionPool(
         val shouldClose = withContext(NonCancellable) {
             mutex.withLock {
                 if (closed || opened.session.isClosed) {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    connected.remove(opened.session)
                     wakeOneWaiterLocked()
                     true
                 } else {
@@ -154,7 +161,7 @@ class SessionPool(
     suspend fun discard(opened: OpenedSession) {
         withContext(NonCancellable) {
             mutex.withLock {
-                liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                connected.remove(opened.session)
                 wakeOneWaiterLocked()
             }
             // Broken/desynchronized sessions must close immediately without writing endConnection
@@ -169,7 +176,7 @@ class SessionPool(
             peakConnections = peakConnections,
             totalCreated = totalCreated,
             reusedCount = reusedCount,
-            activeConnections = liveConnections - idle.size,
+            activeConnections = connected.size - idle.size,
         )
     }
 
@@ -183,7 +190,7 @@ class SessionPool(
                     closed = true
                     toClose = idle.toList()
                     idle.clear()
-                    liveConnections = (liveConnections - toClose.size).coerceAtLeast(0)
+                    toClose.forEach { connected.remove(it.session) }
                     while (waiters.isNotEmpty()) {
                         waiters.removeFirst().cancel(CancellationException("SessionPool closed"))
                     }
@@ -203,7 +210,7 @@ class SessionPool(
         }
     }
 
-    private suspend fun selectAcquireAction(preference: ConnectionPreference): AcquireAction {
+    private suspend fun selectAcquireAction(): AcquireAction {
         return mutex.withLock {
             if (closed) {
                 throw CancellationException("SessionPool is closed")
@@ -214,7 +221,7 @@ class SessionPool(
                     reusedCount++
                     return@withLock AcquireAction.Reuse(candidate)
                 }
-                liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                connected.remove(candidate.session)
             }
 
             when (resolvedMode) {
@@ -225,42 +232,49 @@ class SessionPool(
                     } else {
                         val created = CompletableDeferred<ConnectionMode?>()
                         probeDeferred = created
-                        liveConnections++
-                        peakConnections = maxOf(peakConnections, liveConnections)
+                        opening++
                         AcquireAction.LeadProbe(created)
                     }
                 }
 
                 ConnectionMode.DIRECT -> {
-                    if (liveConnections < maxDirectConnections) {
-                        liveConnections++
-                        peakConnections = maxOf(peakConnections, liveConnections)
+                    if (connected.size + opening < maxDirectConnections) {
+                        opening++
                         AcquireAction.OpenDirect
                     } else {
-                        val waiter = CompletableDeferred<Unit>()
-                        waiters.addLast(waiter)
-                        AcquireAction.WaitCapacity(waiter)
+                        waitForCapacityLocked()
                     }
                 }
 
                 ConnectionMode.RELAY -> {
-                    val existingRelayCreate = relayCreateDeferred
-                    if (existingRelayCreate != null) {
-                        AcquireAction.WaitRelayCreate(existingRelayCreate)
-                    } else if (liveConnections < effectiveMaxRelayConnections) {
-                        val created = CompletableDeferred<Unit>()
-                        relayCreateDeferred = created
-                        liveConnections++
-                        peakConnections = maxOf(peakConnections, liveConnections)
-                        AcquireAction.LeadRelayCreate(created)
+                    // A returned session can serve a waiter before the pending dial finishes.
+                    if (opening > 0 || connected.size >= effectiveMaxRelayConnections) {
+                        waitForCapacityLocked()
                     } else {
-                        val waiter = CompletableDeferred<Unit>()
-                        waiters.addLast(waiter)
-                        AcquireAction.WaitCapacity(waiter)
+                        val request = if (connected.all { it.isClosed }) {
+                            SessionRequest.Required(ConnectionPreference.ONLY_RELAY)
+                        } else {
+                            SessionRequest.ExpandRelay
+                        }
+                        opening++
+                        AcquireAction.LeadRelayCreate(request)
                     }
                 }
             }
         }
+    }
+
+    private fun waitForCapacityLocked(): AcquireAction.WaitCapacity {
+        val waiter = CompletableDeferred<Unit>()
+        waiters.addLast(waiter)
+        return AcquireAction.WaitCapacity(waiter)
+    }
+
+    private fun registerLocked(opened: OpenedSession) {
+        opening--
+        connected.add(opened.session)
+        peakConnections = maxOf(peakConnections, connected.size)
+        totalCreated++
     }
 
     private suspend fun executeLeadProbe(
@@ -268,11 +282,11 @@ class SessionPool(
         deferred: CompletableDeferred<ConnectionMode?>,
     ): OpenedSession {
         val opened = try {
-            connector.open(preference)
+            connector.open(SessionRequest.Required(preference))
         } catch (err: Throwable) {
             withContext(NonCancellable) {
                 mutex.withLock {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    opening--
                     if (probeDeferred === deferred) {
                         probeDeferred = null
                     }
@@ -296,13 +310,13 @@ class SessionPool(
                     probeDeferred = null
                 }
                 if (closed) {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    opening--
                     deferred.cancel(CancellationException("SessionPool closed during probe"))
                     wakeOneWaiterLocked()
                     false
                 } else {
                     resolvedMode = opened.mode
-                    totalCreated++
+                    registerLocked(opened)
                     deferred.complete(opened.mode)
                     true
                 }
@@ -317,11 +331,11 @@ class SessionPool(
 
     private suspend fun executeDirectOpen(): OpenedSession {
         val opened = try {
-            connector.open(ConnectionPreference.ONLY_DIRECT)
+            connector.open(SessionRequest.Required(ConnectionPreference.ONLY_DIRECT))
         } catch (err: Throwable) {
             withContext(NonCancellable) {
                 mutex.withLock {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    opening--
                     wakeOneWaiterLocked()
                 }
             }
@@ -330,11 +344,11 @@ class SessionPool(
         val accepted = withContext(NonCancellable) {
             mutex.withLock {
                 if (closed) {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
+                    opening--
                     wakeOneWaiterLocked()
                     false
                 } else {
-                    totalCreated++
+                    registerLocked(opened)
                     true
                 }
             }
@@ -346,54 +360,53 @@ class SessionPool(
         return opened
     }
 
-    private suspend fun executeRelayOpen(deferred: CompletableDeferred<Unit>): OpenedSession? {
+    private suspend fun executeRelayOpen(request: SessionRequest): OpenedSession? {
         val opened = try {
-            connector.open(ConnectionPreference.ONLY_RELAY)
+            connector.open(request)
         } catch (err: Throwable) {
-            var degradedToExisting = false
-            withContext(NonCancellable) {
+            val failure = when (err) {
+                is ProtocolException.RelayDeviceBusy -> err.errorKind
+                is ProtocolException.Timeout -> err.errorKind
+                else -> null
+            }
+            val reducedLimit = withContext(NonCancellable) {
                 mutex.withLock {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
-                    if (relayCreateDeferred === deferred) {
-                        relayCreateDeferred = null
-                    }
-                    if (!closed && err is ProtocolException.RelayDeviceBusy && liveConnections > 0) {
-                        // Scaling out an extra relay channel hit DEVICE_BUSY while at least one
-                        // live relay session is healthy: cap scale-out to the live count and let
-                        // this worker and all waiting workers reuse the active session(s).
-                        effectiveMaxRelayConnections = minOf(effectiveMaxRelayConnections, liveConnections)
-                        degradedToExisting = true
-                        if (!deferred.isCompleted) {
-                            deferred.complete(Unit)
+                    opening--
+                    val healthy = connected.count { !it.isClosed }
+                    when {
+                        !closed && request == SessionRequest.ExpandRelay && failure != null && healthy > 0 -> {
+                            // Only an unassigned range can wait for reuse. Never replay a failed transfer.
+                            effectiveMaxRelayConnections = healthy
+                            wakeOneWaiterLocked()
+                            healthy
                         }
-                    } else if (!deferred.isCompleted) {
-                        if (err is CancellationException) {
-                            deferred.complete(Unit)
-                        } else {
-                            deferred.completeExceptionally(err)
+                        err is CancellationException -> {
+                            wakeOneWaiterLocked()
+                            null
+                        }
+                        else -> {
+                            while (waiters.isNotEmpty()) waiters.removeFirst().completeExceptionally(err)
+                            null
                         }
                     }
-                    wakeOneWaiterLocked()
                 }
             }
-            if (degradedToExisting) {
-                return null
-            }
-            throw err
+            if (reducedLimit == null || failure == null) throw err
+            trace?.milestone(
+                event = "transfer.relay.reuse_existing",
+                level = DiagnosticLevel.INFO,
+                fields = mapOf("reason" to failure.name, "limit" to reducedLimit.toString()),
+            )
+            return null
         }
         val accepted = withContext(NonCancellable) {
             mutex.withLock {
-                if (relayCreateDeferred === deferred) {
-                    relayCreateDeferred = null
-                }
                 if (closed) {
-                    liveConnections = (liveConnections - 1).coerceAtLeast(0)
-                    deferred.cancel(CancellationException("SessionPool closed during relay connect"))
-                    wakeOneWaiterLocked()
+                    opening--
                     false
                 } else {
-                    totalCreated++
-                    deferred.complete(Unit)
+                    registerLocked(opened)
+                    if (connected.size < effectiveMaxRelayConnections) wakeOneWaiterLocked()
                     true
                 }
             }
@@ -430,8 +443,7 @@ class SessionPool(
         data class WaitProbe(val deferred: CompletableDeferred<ConnectionMode?>) : AcquireAction
         data class LeadProbe(val deferred: CompletableDeferred<ConnectionMode?>) : AcquireAction
         data object OpenDirect : AcquireAction
-        data class WaitRelayCreate(val deferred: CompletableDeferred<Unit>) : AcquireAction
-        data class LeadRelayCreate(val deferred: CompletableDeferred<Unit>) : AcquireAction
+        data class LeadRelayCreate(val request: SessionRequest) : AcquireAction
         data class WaitCapacity(val waiter: CompletableDeferred<Unit>) : AcquireAction
     }
 

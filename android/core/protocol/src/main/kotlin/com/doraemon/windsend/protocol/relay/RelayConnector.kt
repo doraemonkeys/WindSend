@@ -1,6 +1,5 @@
 package com.doraemon.windsend.protocol.relay
 
-import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
@@ -58,6 +57,7 @@ interface RelayTransportConnector {
         profile: DeviceProfile,
         attempt: RouteAttempt = RouteAttempt(),
         timeoutMs: Int,
+        purpose: RelayTunnelPurpose = RelayTunnelPurpose.REQUIRED,
         onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit = {},
     ): TransportConnection
 }
@@ -143,6 +143,7 @@ class RelayConnector(
         profile: DeviceProfile,
         attempt: RouteAttempt,
         timeoutMs: Int,
+        purpose: RelayTunnelPurpose,
         onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit,
     ): TransportConnection {
         require(timeoutMs > 0) { "timeoutMs must be > 0, got $timeoutMs" }
@@ -151,7 +152,7 @@ class RelayConnector(
                 "Relay server address is not configured for ${profile.name}",
             )
         val routeId = RelayRouteId.fromSecretKeyHex(profile.secretKeyHex)
-        var currentCache = profile.relayKdfCache
+        val initialCache = profile.relayKdfCache
 
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.CONNECTION,
@@ -161,94 +162,99 @@ class RelayConnector(
             fields = mapOf(
                 "relayEndpoint" to relayEndpoint.authority,
                 "hasPassword" to (profile.relaySecretKey != null).toString(),
-                "hasCachedSalt" to (currentCache != null).toString(),
+                "hasCachedSalt" to (initialCache != null).toString(),
+                "purpose" to purpose.name,
             ),
         )
 
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
+        val started = System.nanoTime()
+        val budget = RelayTunnelBudget(timeoutMs, started)
+        var deadlineNanos = budget.deadlineNanos(started)
         var retryCount = 0
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val derivedCacheRef = AtomicReference<RelayKdfCache?>(null)
-            suspend fun persistDerivedCacheIfPresent() {
-                val updated = derivedCacheRef.getAndSet(null) ?: return
-                currentCache = updated
-                withContext(NonCancellable) {
-                    runCatching { onKdfCacheUpdated(updated) }
-                }
-            }
+        // Reuse new salt immediately. Disk persistence must not consume the window for TLS or recovery.
+        val derived = AtomicReference<RelayKdfCache?>(null)
+        suspend fun persistCache() {
+            val cache = derived.getAndSet(null) ?: return
+            withContext(NonCancellable) { runCatching { onKdfCacheUpdated(cache) } }
+        }
+
+        suspend fun connectOnce(number: Int, deadlineNanos: Long): TransportConnection = attempt.verify {
+            val rawSocket = openBridgedSocketOnce(
+                attempt = attempt,
+                relayEndpoint = relayEndpoint,
+                routeId = routeId,
+                relaySecretKey = profile.relaySecretKey,
+                initialCache = derived.get() ?: initialCache,
+                deadlineNanos = deadlineNanos,
+                onHandshakeKdfUpdated = derived::set,
+            )
             try {
-                val upgraded = attempt.verify {
-                    val rawSocket = openBridgedSocketOnce(
-                        attempt = attempt,
-                        relayEndpoint = relayEndpoint,
-                        routeId = routeId,
-                        relaySecretKey = profile.relaySecretKey,
-                        initialCache = currentCache,
-                        deadlineNanos = deadlineNanos,
-                        onHandshakeKdfUpdated = { updated -> derivedCacheRef.set(updated) },
-                    )
-                    try {
-                        persistDerivedCacheIfPresent()
-                        trace.milestone(
-                            event = "relay.tunnel.bridged",
-                            level = DiagnosticLevel.DEBUG,
-                            fields = mapOf("attempt" to (retryCount + 1).toString()),
-                        )
-                        tlsUpgrader.upgradeToTls(
-                            socket = rawSocket,
-                            peerLabel = relayEndpoint,
-                            trustPolicy = profile.tlsPolicy,
-                            handshakeTimeoutMs = requireRemainingMillis(deadlineNanos, "Relay TLS deadline exceeded"),
-                        )
-                    } catch (err: Throwable) {
-                        withContext(NonCancellable + ioDispatcher) {
-                            runCatching { rawSocket.close() }
-                        }
-                        throw err
-                    }
-                }
-                trace.complete(
-                    event = "relay.tunnel.complete",
-                    fields = mapOf(
-                        "attempt" to (retryCount + 1).toString(),
-                        "sni" to (upgraded.sniHost ?: "none"),
-                    ),
+                trace.milestone(
+                    event = "relay.tunnel.bridged",
+                    fields = mapOf("attempt" to number.toString()),
                 )
-                return upgraded
-            } catch (err: CancellationException) {
-                persistDerivedCacheIfPresent()
+                tlsUpgrader.upgradeToTls(
+                    socket = rawSocket,
+                    peerLabel = relayEndpoint,
+                    trustPolicy = profile.tlsPolicy,
+                    handshakeTimeoutMs = budget.tlsTimeoutMs(deadlineNanos, System.nanoTime()),
+                )
+            } catch (err: Throwable) {
+                withContext(NonCancellable + ioDispatcher) { runCatching { rawSocket.close() } }
                 throw err
-            } catch (err: ProtocolException.RelayDeviceBusy) {
-                persistDerivedCacheIfPresent()
-                if (retryCount < maxBusyRetries && remainingMillis(deadlineNanos) > busyRetryDelayMs) {
+            }
+        }
+
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val upgraded = try {
+                    connectOnce(retryCount + 1, deadlineNanos)
+                } catch (busy: ProtocolException.RelayDeviceBusy) {
+                    if (purpose == RelayTunnelPurpose.EXPANSION || retryCount >= maxBusyRetries ||
+                        !budget.canRetryAfter(busyRetryDelayMs, System.nanoTime())
+                    ) throw busy
                     retryCount++
                     trace.milestone(
                         event = "relay.tunnel.busy_retry",
-                        level = DiagnosticLevel.DEBUG,
-                        fields = mapOf("nextAttempt" to (retryCount + 1).toString()),
+                        fields = mapOf(
+                            "nextAttempt" to (retryCount + 1).toString(),
+                            "delayMs" to busyRetryDelayMs.toString(),
+                        ),
                     )
                     delay(busyRetryDelayMs)
+                    deadlineNanos = budget.deadlineNanos(System.nanoTime())
                     continue
                 }
-                trace.fail(
-                    errorKind = err.errorKind,
-                    event = "relay.tunnel.failed",
-                    throwable = err,
-                    fields = mapOf("attempts" to (retryCount + 1).toString()),
-                )
-                throw err
-            } catch (err: Throwable) {
-                persistDerivedCacheIfPresent()
-                val protocolErr = err as? ProtocolException ?: mapRelayError(relayEndpoint, err)
-                trace.fail(
-                    errorKind = protocolErr.errorKind,
-                    event = "relay.tunnel.failed",
-                    throwable = protocolErr,
-                    fields = mapOf("attempts" to (retryCount + 1).toString()),
-                )
-                throw protocolErr
+                try {
+                    persistCache()
+                    currentCoroutineContext().ensureActive()
+                    trace.complete(
+                        event = "relay.tunnel.complete",
+                        fields = mapOf(
+                            "attempt" to (retryCount + 1).toString(),
+                            "sni" to (upgraded.sniHost ?: "none"),
+                        ),
+                    )
+                    return upgraded
+                } catch (err: Throwable) {
+                    withContext(NonCancellable + ioDispatcher) { runCatching { upgraded.close() } }
+                    throw err
+                }
             }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            val protocolErr = err as? ProtocolException ?: mapRelayError(relayEndpoint, err)
+            trace.fail(
+                errorKind = protocolErr.errorKind,
+                event = "relay.tunnel.failed",
+                throwable = protocolErr,
+                fields = mapOf("attempts" to (retryCount + 1).toString()),
+            )
+            throw protocolErr
+        } finally {
+            persistCache()
         }
     }
 

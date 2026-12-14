@@ -9,6 +9,7 @@ import com.doraemon.windsend.protocol.crypto.AuthHeaderGenerator
 import com.doraemon.windsend.protocol.tls.TransportConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,8 +40,8 @@ class SessionPoolTest {
         val openPreferences = CopyOnWriteArrayList<ConnectionPreference>()
 
         val pool = SessionPool(
-            connector = SessionConnector { pref ->
-                openPreferences.add(pref)
+            connector = SessionConnector { request ->
+                openPreferences.add((request as SessionRequest.Required).preference)
                 val concurrent = activeOpens.incrementAndGet()
                 peakConcurrentOpens.accumulateAndGet(concurrent, ::maxOf)
                 delay(40)
@@ -238,6 +239,7 @@ class SessionPoolTest {
         val stats = pool.stats()
         assertEquals(ConnectionMode.RELAY, stats.mode)
         assertEquals(1, stats.totalCreated, "Only the initial healthy relay session should be created")
+        assertEquals(1, stats.peakConnections, "A failed attempt never becomes an established channel")
         assertEquals(3, stats.reusedCount, "All contending workers must reuse session #1 after busy scale-out")
         assertEquals(2, dialAttempts.get(), "Pool must cap relay scale-out after DEVICE_BUSY instead of busy-looping")
         pool.close()
@@ -246,7 +248,73 @@ class SessionPoolTest {
     }
 
     @Test
-    fun `closing pool during in-flight direct and relay connect decrements liveConnections once`() = runBlocking {
+    fun `a released relay serves waiters while expansion is still pending, then a timeout caps concurrency`() = runBlocking {
+        val attempts = AtomicInteger()
+        val releaseDial = CompletableDeferred<Unit>()
+        val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+        val pool = SessionPool(
+            connector = SessionConnector {
+                when (attempts.incrementAndGet()) {
+                    1 -> first
+                    2 -> {
+                        releaseDial.await()
+                        throw ProtocolException.Timeout("second channel timed out")
+                    }
+                    else -> error("Unexpected repeated expansion")
+                }
+            },
+            maxDirectConnections = 4,
+        )
+        val held = pool.acquire()
+        val expansion = async(start = CoroutineStart.UNDISPATCHED) { pool.acquire() }
+        val follower = async(start = CoroutineStart.UNDISPATCHED) { pool.acquire() }
+        try {
+            pool.release(held)
+            assertEquals(first, withTimeout(2_000) { follower.await() })
+            releaseDial.complete(Unit)
+            pool.release(first)
+            assertEquals(first, expansion.await())
+            assertEquals(2, attempts.get())
+            pool.release(first)
+        } finally {
+            releaseDial.complete(Unit)
+            pool.close()
+        }
+    }
+
+    @Test
+    fun `a failed expansion cannot hide authentication, cancellation or loss of the last channel`() = runBlocking {
+        for (error in listOf(
+            ProtocolException.RelayAuthFailed("rejected"),
+            CancellationException("cancelled"),
+            ProtocolException.Timeout("no remaining session"),
+            ProtocolException.RelayDeviceBusy("no remaining session"),
+        )) {
+            val first = OpenedSession(buildSession(FakeTransportConnection()), ConnectionMode.RELAY)
+            val finish = CompletableDeferred<Unit>()
+            val attempts = AtomicInteger()
+            val pool = SessionPool(
+                connector = SessionConnector {
+                    if (attempts.incrementAndGet() == 1) first else {
+                        finish.await()
+                        throw error
+                    }
+                },
+                maxDirectConnections = 2,
+            )
+            val held = pool.acquire()
+            val expansion = async(start = CoroutineStart.UNDISPATCHED) { runCatching { pool.acquire() } }
+            if (error is ProtocolException.RelayDeviceBusy) pool.discard(held)
+            if (error is ProtocolException.Timeout) held.session.close()
+            finish.complete(Unit)
+            assertEquals(error, withTimeout(2_000) { expansion.await() }.exceptionOrNull())
+            if (error !is ProtocolException.RelayDeviceBusy) pool.release(held)
+            pool.close()
+        }
+    }
+
+    @Test
+    fun `closing a pool during direct or relay connect leaves only the held session active`() = runBlocking {
         // 1. Direct connect race: one session active while second direct dial is in flight during close().
         val directDialStarted = CompletableDeferred<Unit>()
         val directDialRelease = CompletableDeferred<Unit>()

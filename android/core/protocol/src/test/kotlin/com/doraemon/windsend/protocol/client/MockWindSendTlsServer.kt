@@ -62,6 +62,7 @@ internal class MockWindSendTlsServer(
     val lastSetRelayServerRequest = AtomicReference<SetRelayServerRequest?>(null)
     val filePartDelayMs = AtomicLong(0L)
     val pingDelayMs = AtomicLong(0L)
+    val beforeNextFilePart = AtomicReference<(() -> Unit)?>(null)
     val beforeNextClipboardReply = AtomicReference<(() -> Unit)?>(null)
     val dropConnectionOnFilePart = AtomicBoolean(false)
     val dropConnectionOnDownload = AtomicBoolean(false)
@@ -442,6 +443,7 @@ internal class MockWindSendTlsServer(
         if (dropConnectionOnFilePart.get()) {
             return false
         }
+        beforeNextFilePart.getAndSet(null)?.invoke()
         val delay = filePartDelayMs.get()
         if (delay > 0L) {
             Thread.sleep(delay)
@@ -496,6 +498,7 @@ internal class MockWindSendTlsServer(
             )
             return true
         }
+        beforeNextFilePart.getAndSet(null)?.invoke()
         val delay = filePartDelayMs.get()
         if (delay > 0L) {
             Thread.sleep(delay)

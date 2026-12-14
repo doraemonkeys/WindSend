@@ -12,6 +12,7 @@ import com.doraemon.windsend.protocol.device.NetworkSnapshot
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.relay.RelayTransportConnector
+import com.doraemon.windsend.protocol.relay.RelayTunnelPurpose
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
 import com.doraemon.windsend.protocol.tls.TlsTrustPolicy
 import com.doraemon.windsend.protocol.tls.TransportConnection
@@ -93,6 +94,7 @@ class TransportRouterTest {
                     profile: DeviceProfile,
                     attempt: RouteAttempt,
                     timeoutMs: Int,
+                    purpose: RelayTunnelPurpose,
                     onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit,
                 ): TransportConnection {
                     relayCalls.incrementAndGet()

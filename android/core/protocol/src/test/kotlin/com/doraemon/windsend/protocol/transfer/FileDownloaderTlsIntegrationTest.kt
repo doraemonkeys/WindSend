@@ -393,7 +393,8 @@ class FileDownloaderTlsIntegrationTest {
                         return tempDirDestinationFactory(tempDir.resolve("fail-case"), seekable = true).openFileSink(entry)
                     }
                 }
-                val failingConnector = SessionConnector {
+                val failingConnector = SessionConnector { request ->
+                    assertEquals(SessionRequest.Required(ConnectionPreference.AUTO), request)
                     throw ProtocolException.NetworkUnreachable("stale ip")
                 }
                 val connectErr = runCatching {

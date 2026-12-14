@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.client.ClientTimeouts
 import com.doraemon.windsend.protocol.client.CopyPayload
 import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
 import com.doraemon.windsend.protocol.client.WindSendClient
@@ -13,11 +14,20 @@ import com.doraemon.windsend.protocol.crypto.KeyDerivation
 import com.doraemon.windsend.protocol.crypto.X25519
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.io.ByteArrayByteSink
 import com.doraemon.windsend.protocol.io.ByteArrayByteSource
 import com.doraemon.windsend.protocol.tls.JvmTlsSocketConnector
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
+import com.doraemon.windsend.protocol.tls.TlsSocketUpgrader
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadDestinationFactory
+import com.doraemon.windsend.protocol.transfer.DownloadFileEntry
+import com.doraemon.windsend.protocol.transfer.DownloadPlan
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
+import com.doraemon.windsend.protocol.transfer.OpenedDownloadTarget
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.UploadPlan
 import com.doraemon.windsend.protocol.transfer.UploadReadMode
 import com.doraemon.windsend.protocol.transfer.UploadSourceEntry
@@ -39,7 +49,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -330,6 +342,134 @@ class RelayProtocolIntegrationTest {
         }
     }
 
+    @Test
+    fun `busy recovery can cross the first deadline and still submit a single write`() = withOpenRelay { peer, relay, profile ->
+        // The retry delay alone spans the initial deadline. No race with server response timing.
+        val attemptMs = 1_000
+        relay.busyResponsesRemaining.set(1)
+        val diagnostics = DiagnosticRecorder()
+        val tls = JvmTlsSocketConnector()
+        val client = WindSendClient(
+            tls, diagnostics,
+            relayConnector = RelayConnector(tls, diagnostics, busyRetryDelayMs = attemptMs.toLong()),
+        )
+        client.pasteText(profile, "once", "Pixel", ClientTimeouts(relayConnectMs = attemptMs))
+        assertEquals(2, relay.relayRequestsReceived.get())
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
+    }
+
+    @Test
+    fun `a successful bridge leaves time for the desktop TLS handshake`() = withOpenRelay { _, _, profile ->
+        val tls = JvmTlsSocketConnector()
+        val windowMs = 2_000
+        val granted = AtomicInteger()
+        val upgrader = TlsSocketUpgrader { socket, label, policy, timeoutMs ->
+            granted.set(timeoutMs)
+            tls.upgradeToTls(socket, label, policy, timeoutMs)
+        }
+        RelayConnector(upgrader, DiagnosticRecorder()).openRelayTunnel(profile, timeoutMs = windowMs).close()
+        assertEquals(windowMs, granted.get())
+    }
+
+    @Test
+    fun `a busy extra tunnel does not retry or interrupt a multipart upload`() = withOpenRelay { peer, relay, profile ->
+        val diagnostics = DiagnosticRecorder()
+        val tls = JvmTlsSocketConnector()
+        val client = WindSendClient(
+            tls, diagnostics,
+            relayConnector = RelayConnector(tls, diagnostics, busyRetryDelayMs = 0),
+        )
+        val expansionStarted = CountDownLatch(1)
+        relay.onRelayRequest = { number ->
+            if (number > 1) {
+                relay.busyResponsesRemaining.set(1)
+                expansionStarted.countDown()
+            }
+        }
+        peer.beforeNextFilePart.set { check(expansionStarted.await(3, TimeUnit.SECONDS)) }
+        val partBytes = 64 * 1024
+        val payload = ByteArray(4 * partBytes) { it.toByte() }
+        val entry = UploadSourceEntry(
+            relativePath = "busy.bin", displayName = "busy.bin", sizeBytes = payload.size.toLong(),
+            readMode = UploadReadMode.MEMORY, openSource = { ByteArrayByteSource(payload) },
+        )
+        FileUploader(diagnostics, minPartBytes = partBytes.toLong()).upload(
+            plan = UploadPlan(files = listOf(entry)),
+            deviceId = profile.id,
+            connector = client.sessionConnector(profile, "Pixel"),
+            maxConcurrency = 4,
+        )
+        assertEquals(2, relay.relayRequestsReceived.get())
+        val file = peer.receivedUploads.values.single()
+        assertArrayEquals(payload, file.bytes)
+        assertEquals(4, file.ranges.size)
+    }
+
+    @Test
+    fun `a silent extra tunnel leaves all download ranges on the first session`() = withOpenRelay { peer, relay, profile ->
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+        val tls = JvmTlsSocketConnector()
+        val client = WindSendClient(tls, diagnostics, relayConnector = RelayConnector(tls, diagnostics))
+        val expansionStarted = CountDownLatch(1)
+        val releaseRelay = CountDownLatch(1)
+        relay.onRelayRequest = { number ->
+            if (number > 1) {
+                expansionStarted.countDown()
+                releaseRelay.await()
+            }
+        }
+        peer.beforeNextFilePart.set { check(expansionStarted.await(3, TimeUnit.SECONDS)) }
+        val partBytes = 64 * 1024
+        val payload = ByteArray(4 * partBytes) { it.toByte() }
+        val entry = DownloadFileEntry("remote.bin", "remote.bin", "", payload.size.toLong(), DownloadTargetBucket.FILES)
+        peer.downloadableFiles[entry.remotePath] = payload
+        val sink = ByteArrayByteSink(payload.size)
+        val destination = object : DownloadDestinationFactory {
+            override suspend fun createDirectory(relativePath: String) = error("Unexpected directory")
+            override suspend fun openFileSink(entry: DownloadFileEntry) = OpenedDownloadTarget(
+                sink = sink,
+                descriptor = SavedDownloadItem(
+                    entry.fileName, entry.relativePath, entry.sizeBytes, entry.bucket,
+                    "memory://remote.bin", "application/octet-stream",
+                ),
+            )
+        }
+        try {
+            FileDownloader(diagnostics, minPartBytes = partBytes.toLong()).download(
+                plan = DownloadPlan(listOf(entry)),
+                deviceId = profile.id,
+                connector = client.sessionConnector(profile, "Pixel", timeouts = ClientTimeouts(relayConnectMs = 1_000)),
+                destinationFactory = destination,
+                maxConcurrency = 4,
+            )
+        } finally {
+            releaseRelay.countDown()
+        }
+        assertTrue(sink.isCommitted)
+        assertArrayEquals(payload, sink.toByteArray())
+        assertEquals(2, relay.relayRequestsReceived.get())
+        val expected = List(4) { Triple(entry.remotePath, it * partBytes.toLong(), (it + 1) * partBytes.toLong()) }
+        assertEquals(expected, peer.downloadRequests.sortedBy { it.second })
+        val event = diagnostics.recentEvents().single { it.event == "transfer.relay.reuse_existing" }
+        assertEquals(DiagnosticErrorKind.TIMEOUT.name, event.fields["reason"])
+    }
+
+    private fun withOpenRelay(
+        action: suspend (MockWindSendTlsServer, MockRelayServer, DeviceProfile) -> Unit,
+    ) = runBlocking {
+        val certs = TestCertificateAuthority.generateWindSendPair(fakeDomain = "relay-test.internal")
+        MockWindSendTlsServer(certs).use { peer ->
+            MockRelayServer(null, null, peer, RelayRouteId.fromSecretKeyHex(peer.secretKeyHex)).use { relay ->
+                val profile = DeviceProfile(
+                    id = "desktop", name = "Desktop", ip = "", secretKeyHex = peer.secretKeyHex,
+                    trustedCertificatePem = certs.caPem, enableRelay = true, onlyUseRelay = true,
+                    relayServerAddress = DeviceEndpoint("127.0.0.1", relay.port).authority,
+                )
+                action(peer, relay, profile)
+            }
+        }
+    }
+
     /**
      * In-process mock of WindSend's Go relay server implementing exact wire framing, X25519 ECDH,
      * PBKDF2 KDF salt negotiation, PING, and RELAY socket bridging into [MockWindSendTlsServer].
@@ -346,6 +486,7 @@ class RelayProtocolIntegrationTest {
 
         val port: Int get() = serverSocket.localPort
         val saltMismatchResponses = AtomicInteger(0)
+        @Volatile var onRelayRequest: (Int) -> Unit = {}
         val relayRequestsReceived = AtomicInteger(0)
         val busyResponsesRemaining = AtomicInteger(0)
         val forceOffline = AtomicBoolean(false)
@@ -394,7 +535,7 @@ class RelayProtocolIntegrationTest {
                     }
 
                     RelayAction.RELAY -> {
-                        relayRequestsReceived.incrementAndGet()
+                        onRelayRequest(relayRequestsReceived.incrementAndGet())
                         val encBody = RelayWireCodec.readExact(input, reqHead.dataLen)
                         val bodyJson = String(sessionCipher.decrypt(encBody), StandardCharsets.UTF_8)
                         val targetReq = com.doraemon.windsend.protocol.WireFrameCodec.wireJson
