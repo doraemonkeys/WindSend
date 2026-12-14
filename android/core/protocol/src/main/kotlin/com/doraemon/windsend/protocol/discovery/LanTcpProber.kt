@@ -160,17 +160,9 @@ class NioLanTcpProber(
         scanDeadlineNanos: Long,
         listener: TcpScanListener,
     ): TcpScanSummary {
-        val priorityQueue = ArrayDeque(plan.priorityIps)
-        val remainingQueue = ArrayDeque(plan.remainingIps)
         val inFlight = HashMap<SelectionKey, PendingProbe>(maxConcurrentSockets)
-
-        val scanStartNanos = System.nanoTime()
+        val schedule = LanProbeSchedule(plan, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(priorityHeadStartMs))
         val tcpTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(tcpConnectTimeoutMs.toLong())
-        val priorityReleaseNanos = scanStartNanos + TimeUnit.MILLISECONDS.toNanos(priorityHeadStartMs)
-        var remainingReleased = priorityQueue.isEmpty() || priorityHeadStartMs == 0L
-
-        val retries = ArrayDeque<PendingProbe>()
-        val delayedRetries = ArrayDeque<PendingProbe>()
         var probesStarted = 0
         var routeRetries = 0
         var tcpHits = 0
@@ -180,13 +172,9 @@ class NioLanTcpProber(
             if (connected) {
                 val hint = probe.plan?.let { RouteHint(it.key, probe.path) }
                 tcpHits++
-                listener.onReachable(TcpReachableHost(probe.ip, probe.wave, hint))
-            } else if (probe.plan != null && !probe.retry) {
-                // Each network needs its own ARP / Wi-Fi wakeup window. The scan still shares
-                // one absolute deadline and one descriptor limit across both paths.
-                // Empty addresses on a silent subnet should not starve the next subnet's first pass.
-                val queue = if (timedOut && probe.wave == LanTcpProber.WAVE_REMAINING) delayedRetries else retries
-                queue.addLast(probe.copy(retry = true))
+                listener.onReachable(TcpReachableHost(probe.candidate.ip, probe.candidate.wave, hint))
+            } else {
+                schedule.failed(probe.candidate, probe.plan, timedOut)
             }
         }
 
@@ -194,63 +182,29 @@ class NioLanTcpProber(
             while (ctx.isActive) {
                 val now = System.nanoTime()
                 if (now >= scanDeadlineNanos) {
-                    reachedDeadline = inFlight.isNotEmpty() || retries.isNotEmpty() || delayedRetries.isNotEmpty() ||
-                        priorityQueue.isNotEmpty() || remainingQueue.isNotEmpty()
+                    reachedDeadline = inFlight.isNotEmpty() || schedule.hasPending
                     break
-                }
-                if (!remainingReleased && (now >= priorityReleaseNanos ||
-                        (priorityQueue.isEmpty() && retries.isEmpty() && inFlight.isEmpty()))
-                ) {
-                    remainingReleased = true
                 }
 
                 while (ctx.isActive && inFlight.size < maxConcurrentSockets) {
                     val start = System.nanoTime()
                     if (start >= scanDeadlineNanos) break
+                    val candidate = schedule.next(start, inFlight.isNotEmpty()) ?: break
                     val end = minOf(start + tcpTimeoutNanos, scanDeadlineNanos)
-                    val queued = retries.removeFirstOrNull() ?: if (priorityQueue.isEmpty() && remainingQueue.isEmpty()) {
-                        delayedRetries.removeFirstOrNull()
-                    } else null
-                    val probe = if (queued != null) {
-                        val previous = queued.plan
-                        if (previous != null && !routes.current(previous)) {
-                            if (queued.retry && queued.path == Path.PHYSICAL) continue
-                            // A descriptor shortage may have delayed the first dial. A system
-                            // fallback remains safe but must not advertise the stale path.
-                            val fresh = if (queued.retry) null else routes.plan(previous.key.endpoint, ConnectionMode.DIRECT)
-                            queued.copy(plan = fresh, deadlineNanos = end)
-                        } else {
-                            queued.copy(deadlineNanos = end)
-                        }
-                    } else {
-                        val ip: String
-                        val wave: String
-                        if (priorityQueue.isNotEmpty()) {
-                            ip = priorityQueue.removeFirst()
-                            wave = LanTcpProber.WAVE_PRIORITY
-                        } else if (remainingReleased && remainingQueue.isNotEmpty()) {
-                            ip = remainingQueue.removeFirst()
-                            wave = LanTcpProber.WAVE_REMAINING
-                        } else {
-                            break
-                        }
-                        val address = resolveNumericSocketAddress(ip, port) ?: continue
-                        val selection = routes.plan(DeviceEndpoint(ip, port), ConnectionMode.DIRECT)
-                        PendingProbe(ip, wave, address, selection, end)
-                    }
+                    val probe = prepareProbe(candidate, port, end) ?: continue
                     val outcome = openAndStartProbe(selector, probe, inFlight)
                     if (outcome == ProbeLaunchOutcome.RETRY_AFTER_DRAIN) {
-                        retries.addFirst(probe)
+                        schedule.retryAfterDrain(candidate)
                         break
                     }
-                    if (probe.retry) routeRetries++ else probesStarted++
+                    if (candidate.retryOf != null) routeRetries++ else probesStarted++
                     if (outcome != ProbeLaunchOutcome.IN_FLIGHT) {
                         complete(probe, outcome == ProbeLaunchOutcome.CONNECTED_IMMEDIATELY)
                     }
                 }
                 if (!ctx.isActive) break
                 if (inFlight.isEmpty()) {
-                    if (priorityQueue.isEmpty() && remainingQueue.isEmpty() && retries.isEmpty() && delayedRetries.isEmpty()) break
+                    if (!schedule.hasPending) break
                     continue
                 }
 
@@ -258,7 +212,7 @@ class NioLanTcpProber(
                     nowNanos = System.nanoTime(),
                     inFlight = inFlight,
                     scanDeadlineNanos = scanDeadlineNanos,
-                    priorityReleaseNanos = if (!remainingReleased && remainingQueue.isNotEmpty()) priorityReleaseNanos else null,
+                    priorityReleaseNanos = if (inFlight.size < maxConcurrentSockets) schedule.nextReleaseNanos else null,
                 )
                 selector.select(waitMs)
                 if (!ctx.isActive) break
@@ -300,6 +254,21 @@ class NioLanTcpProber(
 
         ctx.ensureActive()
         return TcpScanSummary(probesStarted, tcpHits, reachedDeadline, routeRetries)
+    }
+
+    private fun prepareProbe(candidate: ProbeCandidate, port: Int, deadlineNanos: Long): PendingProbe? {
+        val address = resolveNumericSocketAddress(candidate.ip, port) ?: return null
+        val previous = candidate.retryOf
+        val plan = when {
+            previous == null -> routes.plan(DeviceEndpoint(candidate.ip, port), ConnectionMode.DIRECT)
+            routes.current(previous) -> previous
+            // Revoked physical paths cannot be retried. A system fallback is still safe, but
+            // must not advertise a hint from the old network to the verification stage.
+            previous.fallback == Path.PHYSICAL -> return null
+            else -> null
+        }
+        val path = if (previous == null) plan?.first ?: Path.SYSTEM else previous.fallback
+        return PendingProbe(candidate, address, plan, path, deadlineNanos)
     }
 
     private fun openAndStartProbe(
@@ -364,15 +333,13 @@ class NioLanTcpProber(
         RETRY_AFTER_DRAIN,
     }
 
-    private data class PendingProbe(
-        val ip: String,
-        val wave: String,
+    private class PendingProbe(
+        val candidate: ProbeCandidate,
         val address: InetSocketAddress,
         val plan: RoutePlan?,
+        val path: Path,
         val deadlineNanos: Long,
-        val retry: Boolean = false,
     ) {
-        val path get() = plan?.let { if (retry) it.fallback else it.first } ?: Path.SYSTEM
         val route get() = plan?.route(path)
     }
 
