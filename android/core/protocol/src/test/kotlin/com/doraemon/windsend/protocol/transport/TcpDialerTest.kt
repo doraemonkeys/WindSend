@@ -63,7 +63,7 @@ class TcpDialerTest {
         val dialer = TcpDialer(TcpRoutes(SocketRouteSelector { _, _ -> error("route selection after deadline") }))
         val sockets = mutableListOf<Socket>()
         assertFailsWith<SocketTimeoutException> {
-            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, System.nanoTime(), trackSocket = sockets::add)
+            dialer.connect(DeviceEndpoint(loopback.hostAddress), ConnectionMode.DIRECT, ConnectionDeadline(0) { 0 }, trackSocket = sockets::add)
         }
         assertTrue(sockets.isEmpty())
     }
@@ -238,5 +238,5 @@ class TcpDialerTest {
     }
 
     private val loopback = InetAddress.getByName("127.0.0.1")
-    private fun deadline() = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+    private fun deadline() = ConnectionDeadline.after(2_000)
 }

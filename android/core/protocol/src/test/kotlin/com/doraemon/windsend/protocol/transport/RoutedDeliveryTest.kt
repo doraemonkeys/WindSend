@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -46,7 +45,7 @@ class RoutedDeliveryTest {
             val sockets = mutableListOf<Socket>()
             // A timer or route readiness suspension would return control before completion.
             val dial = async(start = CoroutineStart.UNDISPATCHED) {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                val deadline = ConnectionDeadline.after(2_000)
                 dialer.connect(endpoint, ConnectionMode.DIRECT, deadline, trackSocket = sockets::add).use {
                     assertTrue(it === sockets.single() && it.isConnected)
                 }

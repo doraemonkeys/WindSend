@@ -27,7 +27,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -45,7 +44,7 @@ class RouteRecoveryTest {
         override suspend fun resolve(host: String) = error("unavailable")
     }
     private val routes = TcpRoutes(SocketRouteSelector { _, _ -> RouteIdentity(physical) })
-    private fun deadline(ms: Long) = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms)
+    private fun deadline(ms: Long) = ConnectionDeadline.after(ms)
 
     @Test
     fun `the verified system route retains the whole budget on a repeated slow lookup`() = runBlocking {

@@ -57,7 +57,6 @@ class WindSendClient(
     private val networkEnvironment: NetworkEnvironmentProvider = NetworkEnvironmentProvider.DefaultLan,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = Clock.systemUTC(),
-    private val onRelayKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit = { _, _ -> },
     private val onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
 ) {
     val router: TransportRouter = TransportRouter(
@@ -187,7 +186,6 @@ class WindSendClient(
         localDeviceName = localDeviceName,
         preferDirectFirst = preferDirectFirst,
         timeouts = timeouts,
-        onKdfCacheUpdated = onRelayKdfCacheUpdated,
         onDirectFallbackToRelay = onDirectFallbackToRelay,
     )
 
@@ -196,7 +194,6 @@ class WindSendClient(
         relaySecretKey: String?,
         cachedKdf: RelayKdfCache? = null,
         timeoutMs: Int = ClientTimeouts.DEFAULT_RELAY_CONNECT_TIMEOUT_MS,
-        onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit = {},
     ): RelayPingResult {
         val connector = relayConnector
             ?: throw ProtocolException.RelayDeviceOffline("Relay transport is not configured")
@@ -205,7 +202,6 @@ class WindSendClient(
             relaySecretKey = relaySecretKey,
             cachedKdf = cachedKdf,
             timeoutMs = timeoutMs,
-            onKdfCacheUpdated = onKdfCacheUpdated,
         )
     }
 
@@ -413,7 +409,6 @@ class WindSendClient(
                     localDeviceName = localDeviceName,
                     preference = preference,
                     timeouts = timeouts,
-                    onKdfCacheUpdated = onRelayKdfCacheUpdated,
                     onDirectFallbackToRelay = onDirectFallbackToRelay,
                 )
                 opened = session
@@ -488,7 +483,6 @@ class WindSendClient(
                     localDeviceName = localDeviceName,
                     preference = preference,
                     timeouts = timeouts,
-                    onKdfCacheUpdated = onRelayKdfCacheUpdated,
                     onDirectFallbackToRelay = onDirectFallbackToRelay,
                 )
                 trace?.milestone(

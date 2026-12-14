@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -90,10 +91,21 @@ class DeviceRepository(
             val index = base.indexOfFirst { it.id == deviceId }
             if (index < 0) return@withLock null
             val nextProfile = transform(base[index])
+            if (nextProfile === base[index]) return@withLock nextProfile
             val updated = base.toMutableList().apply { set(index, nextProfile) }
             _state.value = DeviceStoreState.Ready(updated)
             persistToDisk(updated)
             nextProfile
+        }
+    }
+
+    suspend fun saveRelayKdfCache(source: DeviceProfile, cache: RelayKdfCache) {
+        updateById(source.id) { current ->
+            // The relay settings or salt may have changed while this connection was in flight.
+            val unchanged = current.relayServerAddress == source.relayServerAddress &&
+                current.relaySecretKey != null && current.relaySecretKey == source.relaySecretKey &&
+                current.relayKdfCache == source.relayKdfCache
+            if (unchanged) current.withRelayKdfCache(cache) else current
         }
     }
 

@@ -18,7 +18,6 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /** Only TCP dials can overlap. The connector gets exactly one socket before starting its handshake. */
@@ -31,19 +30,19 @@ class TcpDialer(
     internal suspend fun connect(
         endpoint: DeviceEndpoint,
         mode: ConnectionMode,
-        deadlineNanos: Long,
+        deadline: ConnectionDeadline,
         attempt: RouteAttempt = RouteAttempt(),
         trackSocket: (Socket) -> Unit,
     ): Socket {
         currentCoroutineContext().ensureActive()
-        if (!routes.awaitReady(endpoint.host, mode, deadlineNanos)) {
+        if (!routes.awaitReady(endpoint.host, mode, deadline)) {
             throw SocketTimeoutException("Route readiness deadline exceeded")
         }
-        remainingMillis(deadlineNanos)
+        deadline.requireMillis(TCP_TIMEOUT_MESSAGE)
         val identity = routes.select(endpoint, mode)
         attempt.selected(identity)
         val plan = routes.plan(endpoint, mode, identity, attempt.hint)
-            ?: return dial(endpoint, null, identity.generation, deadlineNanos, trackSocket)
+            ?: return dial(endpoint, null, identity.generation, deadline, trackSocket)
         val opId = currentDiagnosticOpId() ?: diagnostics?.nextOperationId()
         val fields = mapOf(
             "mode" to mode.wireTag,
@@ -64,7 +63,7 @@ class TcpDialer(
         suspend fun open(path: Path, publish: (Socket) -> Unit): Connected {
             val selected = routes.select(endpoint, mode)
             if (path == Path.PHYSICAL && selected != identity) throw IOException("Route no longer available")
-            val socket = dial(endpoint, plan.route(path), selected.generation, deadlineNanos, publish)
+            val socket = dial(endpoint, plan.route(path), selected.generation, deadline, publish)
             return Connected(path, socket, selected)
         }
 
@@ -75,13 +74,13 @@ class TcpDialer(
             } catch (err: Exception) {
                 requireRetryable(err)
                 routes.record(plan, plan.first, RouteOutcome.FAILED)
-                remainingMillis(deadlineNanos)
+                deadline.requireMillis(TCP_TIMEOUT_MESSAGE)
                 if (plan.systemFirst && !routes.current(plan)) throw err
                 logFallback(err)
                 open(plan.fallback, trackSocket)
             }
         } else {
-            val graceMs = minOf(MAX_HEAD_START_MS, remainingMillis(deadlineNanos) / 2)
+            val graceMs = minOf(MAX_HEAD_START_MS, deadline.requireMillis(TCP_TIMEOUT_MESSAGE) / 2L)
             race(plan, graceMs, trackSocket, ::logFallback, ::open)
         }
         // A fallback on a newly selected system network says nothing about the original path.
@@ -165,20 +164,14 @@ class TcpDialer(
         }
     }
 
-    private fun remainingMillis(deadline: Long): Long {
-        val remaining = deadline - System.nanoTime()
-        if (remaining <= 0L) throw SocketTimeoutException("TCP connect deadline exceeded")
-        return TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1)
-    }
-
     private suspend fun dial(
         endpoint: DeviceEndpoint,
         route: SocketRoute?,
         generation: Long,
-        deadlineNanos: Long,
+        deadline: ConnectionDeadline,
         trackSocket: (Socket) -> Unit,
     ): Socket {
-        remainingMillis(deadlineNanos)
+        deadline.requireMillis(TCP_TIMEOUT_MESSAGE)
         val socket = Socket()
         try {
             // Publish before checking cancellation so a late dial cannot escape its owner.
@@ -188,11 +181,11 @@ class TcpDialer(
             route?.bind(socket)
             val host = endpoint.host
             // Numeric LAN addresses never need a resolver thread or a timeout coroutine.
-            val address = numericAddress(host) ?: withTimeoutOrNull(remainingMillis(deadlineNanos)) {
+            val address = numericAddress(host) ?: withTimeoutOrNull(deadline.requireMillis("DNS lookup deadline exceeded").toLong()) {
                 route?.resolve(host) ?: systemDns.resolve(host, generation)
             } ?: throw SocketTimeoutException("DNS lookup deadline exceeded")
             currentCoroutineContext().ensureActive()
-            socket.connect(InetSocketAddress(address, endpoint.port), remainingMillis(deadlineNanos).toInt())
+            socket.connect(InetSocketAddress(address, endpoint.port), deadline.requireMillis(TCP_TIMEOUT_MESSAGE))
             currentCoroutineContext().ensureActive()
             return socket
         } catch (err: Throwable) {
@@ -202,6 +195,7 @@ class TcpDialer(
     }
 
     private companion object {
+        const val TCP_TIMEOUT_MESSAGE = "TCP connect deadline exceeded"
         const val MAX_HEAD_START_MS = 250L
     }
 }

@@ -14,7 +14,6 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.device.LanAddressClassifier
 import com.doraemon.windsend.protocol.device.NetworkEnvironmentProvider
-import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayTransportConnector
 import com.doraemon.windsend.protocol.relay.RelayTunnelPurpose
 import com.doraemon.windsend.protocol.tls.TlsConnectionFactory
@@ -87,7 +86,6 @@ class TransportRouter(
         preference: ConnectionPreference = ConnectionPreference.AUTO,
         preferDirectFirst: Boolean = false,
         timeouts: ClientTimeouts = ClientTimeouts(),
-        onKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit = { _, _ -> },
         onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
     ): OpenedSession {
         return when (preference) {
@@ -96,7 +94,7 @@ class TransportRouter(
             }
 
             ConnectionPreference.ONLY_RELAY -> {
-                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs, onKdfCacheUpdated)
+                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
             }
 
             ConnectionPreference.AUTO -> {
@@ -105,7 +103,6 @@ class TransportRouter(
                     localDeviceName = localDeviceName,
                     preferDirectFirst = preferDirectFirst,
                     timeouts = timeouts,
-                    onKdfCacheUpdated = onKdfCacheUpdated,
                     onDirectFallbackToRelay = onDirectFallbackToRelay,
                 )
             }
@@ -117,7 +114,6 @@ class TransportRouter(
         localDeviceName: String,
         preferDirectFirst: Boolean = false,
         timeouts: ClientTimeouts = ClientTimeouts(),
-        onKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit = { _, _ -> },
         onDirectFallbackToRelay: (DeviceProfile) -> Unit = {},
     ): SessionConnector = SessionConnector { request ->
         when (request) {
@@ -127,11 +123,10 @@ class TransportRouter(
                 preference = request.preference,
                 preferDirectFirst = preferDirectFirst,
                 timeouts = timeouts,
-                onKdfCacheUpdated = onKdfCacheUpdated,
                 onDirectFallbackToRelay = onDirectFallbackToRelay,
             )
             SessionRequest.ExpandRelay -> openRelayWithTracking(
-                profile, localDeviceName, timeouts.relayConnectMs, onKdfCacheUpdated, RelayTunnelPurpose.EXPANSION,
+                profile, localDeviceName, timeouts.relayConnectMs, RelayTunnelPurpose.EXPANSION,
             )
         }
     }
@@ -141,7 +136,6 @@ class TransportRouter(
         localDeviceName: String,
         preferDirectFirst: Boolean,
         timeouts: ClientTimeouts,
-        onKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit,
         onDirectFallbackToRelay: (DeviceProfile) -> Unit,
     ): OpenedSession {
         // Fast path: Relay disabled or unconfigured -> pure direct TLS with zero extra branching.
@@ -151,7 +145,7 @@ class TransportRouter(
 
         // Relay-only device (explicit flag or blank direct IP).
         if (profile.isRelayOnly) {
-            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs, onKdfCacheUpdated)
+            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
         }
 
         val network = networkEnvironment.snapshot()
@@ -169,7 +163,7 @@ class TransportRouter(
                 deviceId = profile.id,
                 fields = mapOf("targetHost" to profile.ip),
             )
-            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs, onKdfCacheUpdated)
+            return openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
         }
 
         val nowMs = diagnosticClock.epochMillis()
@@ -181,7 +175,7 @@ class TransportRouter(
 
         if (useRelayFirst) {
             return try {
-                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs, onKdfCacheUpdated)
+                openRelayWithTracking(profile, localDeviceName, timeouts.relayConnectMs)
             } catch (err: CancellationException) {
                 throw err
             } catch (relayErr: ProtocolException) {
@@ -212,7 +206,6 @@ class TransportRouter(
                 profile = profile,
                 localDeviceName = localDeviceName,
                 timeoutMs = timeouts.relayConnectMs,
-                onKdfCacheUpdated = onKdfCacheUpdated,
             )
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
@@ -276,7 +269,6 @@ class TransportRouter(
         profile: DeviceProfile,
         localDeviceName: String,
         timeoutMs: Int,
-        onKdfCacheUpdated: suspend (DeviceProfile, RelayKdfCache) -> Unit,
         purpose: RelayTunnelPurpose = RelayTunnelPurpose.REQUIRED,
     ): OpenedSession {
         val connector = relayConnector
@@ -299,7 +291,6 @@ class TransportRouter(
                 attempt = attempt,
                 timeoutMs = timeoutMs,
                 purpose = purpose,
-                onKdfCacheUpdated = { updatedCache -> onKdfCacheUpdated(profile, updatedCache) },
             )
             val session = WindSendSession(
                 connection = connection,

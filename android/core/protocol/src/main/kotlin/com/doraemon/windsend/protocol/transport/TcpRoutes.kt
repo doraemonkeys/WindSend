@@ -90,11 +90,11 @@ class TcpRoutes(
             size > MAX_RECENT_ROUTES
     }
 
-    internal suspend fun awaitReady(host: String, mode: ConnectionMode, deadlineNanos: Long): Boolean {
-        val remaining = deadlineNanos - System.nanoTime()
-        if (remaining <= 0L) return false
+    internal suspend fun awaitReady(host: String, mode: ConnectionMode, deadline: ConnectionDeadline): Boolean {
+        val remaining = deadline.remainingMillis()
+        if (remaining == 0) return false
         val wait = selector.readiness(host, mode) ?: return true
-        return withTimeoutOrNull(TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L)) {
+        return withTimeoutOrNull(remaining.toLong()) {
             wait()
             true
         } == true

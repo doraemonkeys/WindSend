@@ -2,6 +2,7 @@ package com.doraemon.windsend.data
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +100,38 @@ class DeviceRepositoryTest {
         assertTrue(home.isRelayOnly)
         assertEquals("c2FsdA==", home.relayKdfSaltB64)
         assertEquals("a2Rma2V5", home.relayKdfSecretB64)
+    }
+
+    @Test
+    fun pendingRelayCacheWritesRespectCurrentSettingsAndNewerSalt() = runBlocking {
+        val storage = File(tempFolder.root, "relay-cache.json")
+        val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        val profile = DeviceProfile(
+            id = "relay", name = "PC", ip = "", secretKeyHex = "22".repeat(32),
+            trustedCertificatePem = "test", relayServerAddress = "relay.example:9999", relaySecretKey = "one",
+        )
+        val fresh = RelayKdfCache("c2FsdA==", "a2V5")
+        val stale = RelayKdfCache("b2xk", "b2xk")
+        repo.upsert(profile)
+        repo.updateById(profile.id) { it.copy(name = "Renamed") }
+        repo.saveRelayKdfCache(profile, fresh)
+        repo.saveRelayKdfCache(profile, stale)
+        val restored = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        restored.hydrate()
+        assertEquals(profile.copy(name = "Renamed").withRelayKdfCache(fresh), restored.findById(profile.id))
+
+        for (changed in listOf(
+            profile.withRelayServer("other.example:9999", "one"),
+            profile.withRelayServer(profile.relayServerAddress, "two"),
+            profile.withRelayServer(profile.relayServerAddress, null),
+        )) {
+            repo.upsert(changed)
+            repo.saveRelayKdfCache(profile, stale)
+            assertEquals(changed, repo.findById(profile.id))
+        }
+        repo.delete(profile.id)
+        repo.saveRelayKdfCache(profile, fresh)
+        assertTrue(repo.currentDevices().isEmpty())
     }
 
     @Test

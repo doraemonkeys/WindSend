@@ -87,7 +87,6 @@ class TransportRouterTest {
                     relaySecretKey: String?,
                     cachedKdf: RelayKdfCache?,
                     timeoutMs: Int,
-                    onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit,
                 ) = RelayPingResult(cachedKdf)
 
                 override suspend fun openRelayTunnel(
@@ -95,7 +94,6 @@ class TransportRouterTest {
                     attempt: RouteAttempt,
                     timeoutMs: Int,
                     purpose: RelayTunnelPurpose,
-                    onKdfCacheUpdated: suspend (RelayKdfCache) -> Unit,
                 ): TransportConnection {
                     relayCalls.incrementAndGet()
                     return dummyConnection()

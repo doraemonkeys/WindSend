@@ -179,10 +179,6 @@ class DeviceOperations(
         }
     }
 
-    suspend fun persistRelayKdfCache(deviceId: String, cache: RelayKdfCache) {
-        deviceRepository.updateById(deviceId) { it.withRelayKdfCache(cache) }
-    }
-
     fun scheduleBackgroundLanRediscovery(profile: DeviceProfile) {
         backgroundScope.launch {
             actionExecutor.tryBackgroundRediscovery(

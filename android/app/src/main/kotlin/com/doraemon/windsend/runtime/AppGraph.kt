@@ -211,6 +211,9 @@ class AppGraph(
     val relayConnector: RelayConnector by lazy {
         RelayConnector(
             tlsUpgrader = tlsConnector,
+            onKdfCacheUpdated = { profile, cache ->
+                backgroundScope.launch { deviceRepository.saveRelayKdfCache(profile, cache) }
+            },
             tcpDialer = tcpDialer,
             diagnostics = diagnostics,
         )
@@ -222,9 +225,6 @@ class AppGraph(
             relayConnector = relayConnector,
             runtimeRegistry = runtimeRegistry,
             networkEnvironment = routing,
-            onRelayKdfCacheUpdated = { profile, cache ->
-                deviceRepository.updateById(profile.id) { it.withRelayKdfCache(cache) }
-            },
             onDirectFallbackToRelay = { profile ->
                 deviceOperations.scheduleBackgroundLanRediscovery(profile)
             },

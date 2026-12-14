@@ -2,6 +2,7 @@ package com.doraemon.windsend.protocol.discovery
 
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.ConnectionDeadline
 import com.doraemon.windsend.protocol.transport.Path
 import com.doraemon.windsend.protocol.transport.RouteHint
 import com.doraemon.windsend.protocol.transport.RoutePlan
@@ -131,7 +132,7 @@ class NioLanTcpProber(
             return TcpScanSummary(probesStarted = 0, tcpHits = 0, reachedDeadline = false)
         }
 
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(scanDeadlineMs)
+        val deadline = ConnectionDeadline.after(scanDeadlineMs)
         return withContext(ioDispatcher) {
             val first = plan.priorityIps.firstOrNull() ?: plan.remainingIps.first()
             if (!routes.awaitReady(first, ConnectionMode.DIRECT, deadline)) {
@@ -142,7 +143,9 @@ class NioLanTcpProber(
                 suspendCancellableCoroutine { continuation ->
                     // A completion handler on the scan job runs too late to wake its own select.
                     continuation.invokeOnCancellation { selector.wakeup() }
-                    continuation.resume(runSelectorLoop(ctx, selector, plan, port, tcpConnectTimeoutMs, deadline, listener))
+                    continuation.resume(
+                        runSelectorLoop(ctx, selector, plan, port, tcpConnectTimeoutMs, deadline.expiresAtNanos, listener),
+                    )
                 }
             }
         }

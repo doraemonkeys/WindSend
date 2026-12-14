@@ -39,7 +39,13 @@ import com.doraemon.windsend.protocol.transport.SocketRoute
 import com.doraemon.windsend.protocol.transport.SocketRouteSelector
 import com.doraemon.windsend.protocol.transport.TcpDialer
 import com.doraemon.windsend.protocol.transport.TcpRoutes
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -57,7 +63,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.test.assertFailsWith
 
 class RelayProtocolIntegrationTest {
     @Test
@@ -79,14 +87,12 @@ class RelayProtocolIntegrationTest {
                     val relayConnector = RelayConnector(
                         tlsUpgrader = tlsConnector,
                         diagnostics = diagnostics,
-                        busyRetryDelayMs = 20L,
+                        waitForRetry = {},
                     )
-                    val cachedRef = AtomicReference<RelayKdfCache?>(null)
                     val client = WindSendClient(
                         connectionFactory = tlsConnector,
                         diagnostics = diagnostics,
                         relayConnector = relayConnector,
-                        onRelayKdfCacheUpdated = { _, cache -> cachedRef.set(cache) },
                     )
                     val relayEndpoint = DeviceEndpoint("127.0.0.1", relayServer.port)
 
@@ -256,12 +262,13 @@ class RelayProtocolIntegrationTest {
             ).use { relayServer ->
                 val diagnostics = DiagnosticRecorder()
                 val tlsConnector = JvmTlsSocketConnector()
+                val cachedRef = AtomicReference<RelayKdfCache?>(null)
                 val relayConnector = RelayConnector(
                     tlsUpgrader = tlsConnector,
                     diagnostics = diagnostics,
-                    busyRetryDelayMs = 15L,
+                    waitForRetry = {},
+                    onKdfCacheUpdated = { _, cache -> cachedRef.set(cache) },
                 )
-                val cachedRef = AtomicReference<RelayKdfCache?>(null)
                 val relayEndpoint = DeviceEndpoint("127.0.0.1", relayServer.port)
                 val uncachedProfile = DeviceProfile(
                     id = "dev-cache-test",
@@ -282,7 +289,6 @@ class RelayProtocolIntegrationTest {
                         relayConnector.openRelayTunnel(
                             profile = uncachedProfile,
                             timeoutMs = 5_000,
-                            onKdfCacheUpdated = { cachedRef.set(it) },
                         )
                     }
                 }
@@ -292,19 +298,34 @@ class RelayProtocolIntegrationTest {
                 // 2. DEVICE_BUSY retries starting from uncached profile must reuse the salt from attempt #1.
                 relayServer.forceOffline.set(false)
                 relayServer.busyResponsesRemaining.set(2)
-                val busyCachedRef = AtomicReference<RelayKdfCache?>(null)
+                cachedRef.set(null)
                 val conn = relayConnector.openRelayTunnel(
                     profile = uncachedProfile,
                     timeoutMs = 5_000,
-                    onKdfCacheUpdated = { busyCachedRef.set(it) },
                 )
                 conn.close()
-                assertNotNull(busyCachedRef.get())
+                assertNotNull(cachedRef.get())
                 assertEquals(
                     2,
                     relayServer.saltMismatchResponses.get(),
                     "Busy retries must reuse the salt derived during attempt #1 without extra salt mismatches",
                 )
+
+                val clockMs = AtomicLong()
+                relayServer.onRelayRequest = { clockMs.set(4_150) }
+                val cacheWrites = AtomicInteger()
+                val connector = RelayConnector(
+                    tlsConnector, diagnostics,
+                    nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+                    onKdfCacheUpdated = { _, _ ->
+                        cacheWrites.incrementAndGet()
+                        clockMs.addAndGet(3_000)
+                        error("Cache writer unavailable")
+                    },
+                )
+                connector.openRelayTunnel(uncachedProfile, timeoutMs = 5_000).close()
+                assertEquals(1, cacheWrites.get())
+                assertTrue(diagnostics.recentEvents().any { it.event == "relay.kdf.enqueue_failed" })
             }
         }
     }
@@ -347,30 +368,42 @@ class RelayProtocolIntegrationTest {
 
     @Test
     fun `busy recovery can cross the first deadline and still submit a single write`() = withOpenRelay { peer, relay, profile ->
-        // The retry delay alone spans the initial deadline. No race with server response timing.
-        val attemptMs = 1_000
+        val attemptMs = 5_000
+        val clockMs = AtomicLong()
+        relay.onRelayRequest = { if (it == 1) clockMs.set(4_650) }
         relay.busyResponsesRemaining.set(1)
         val diagnostics = DiagnosticRecorder()
         val tls = JvmTlsSocketConnector()
         val client = WindSendClient(
             tls, diagnostics,
-            relayConnector = RelayConnector(tls, diagnostics, busyRetryDelayMs = attemptMs.toLong()),
+            relayConnector = RelayConnector(
+                tls, diagnostics,
+                nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+                waitForRetry = { clockMs.addAndGet(it) },
+            ),
         )
         client.pasteText(profile, "once", "Pixel", ClientTimeouts(relayConnectMs = attemptMs))
+        assertEquals(5_150L, clockMs.get())
         assertEquals(2, relay.relayRequestsReceived.get())
         assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
     }
 
     @Test
-    fun `a successful bridge leaves time for the desktop TLS handshake`() = withOpenRelay { _, _, profile ->
+    fun `a successful bridge leaves time for the desktop TLS handshake`() = withOpenRelay { _, relay, profile ->
+        val clockMs = AtomicLong()
+        relay.onRelayRequest = { clockMs.set(4_400) }
         val tls = JvmTlsSocketConnector()
         val windowMs = 2_000
         val granted = AtomicInteger()
-        val upgrader = TlsSocketUpgrader { socket, label, policy, timeoutMs ->
-            granted.set(timeoutMs)
-            tls.upgradeToTls(socket, label, policy, timeoutMs)
+        val upgrader = TlsSocketUpgrader { socket, label, policy, deadline ->
+            granted.set(deadline.remainingMillis())
+            clockMs.addAndGet(950)
+            tls.upgradeToTls(socket, label, policy, deadline)
         }
-        RelayConnector(upgrader, DiagnosticRecorder()).openRelayTunnel(profile, timeoutMs = windowMs).close()
+        RelayConnector(
+            upgrader, DiagnosticRecorder(),
+            nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+        ).openRelayTunnel(profile, timeoutMs = 5_000).close()
         assertEquals(windowMs, granted.get())
     }
 
@@ -413,7 +446,7 @@ class RelayProtocolIntegrationTest {
         val tls = JvmTlsSocketConnector()
         val client = WindSendClient(
             tls, diagnostics,
-            relayConnector = RelayConnector(tls, diagnostics, busyRetryDelayMs = 0),
+            relayConnector = RelayConnector(tls, diagnostics, waitForRetry = { error("Unexpected expansion retry") }),
         )
         val expansionStarted = CountDownLatch(1)
         relay.onRelayRequest = { number ->
@@ -498,6 +531,84 @@ class RelayProtocolIntegrationTest {
         val event = diagnostics.recentEvents().single { it.event == "transfer.relay.reuse_existing" }
         assertEquals(DiagnosticErrorKind.TIMEOUT.name, event.fields["reason"])
         assertTrue(registry.stateFor(profile.id).relayReachability is EndpointReachability.Reachable)
+    }
+
+    @Test
+    fun `a desktop still busy at the two quick retries gets one final recovery attempt`() =
+        withOpenRelay { peer, relay, profile ->
+            relay.busyResponsesRemaining.set(3)
+            val tls = JvmTlsSocketConnector()
+            val diagnostics = DiagnosticRecorder()
+            val clockMs = AtomicLong()
+            val connector = RelayConnector(
+                tls, diagnostics,
+                nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+                waitForRetry = { clockMs.addAndGet(it) },
+            )
+            val client = WindSendClient(tls, diagnostics, relayConnector = connector)
+            client.pasteText(profile, "recovered", "Pixel")
+            assertEquals(3_000L, clockMs.get())
+            assertEquals(4, relay.relayRequestsReceived.get())
+            assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
+        }
+
+    @Test
+    fun `cancelling a busy retry stops before another dial`() = withOpenRelay { _, relay, profile ->
+        relay.busyResponsesRemaining.set(1)
+        val waiting = CompletableDeferred<Unit>()
+        val connector = RelayConnector(
+            JvmTlsSocketConnector(), DiagnosticRecorder(),
+            waitForRetry = {
+                waiting.complete(Unit)
+                awaitCancellation()
+            },
+        )
+        coroutineScope {
+            val tunnel = launch { connector.openRelayTunnel(profile, timeoutMs = 5_000).close() }
+            withTimeout(3_000) {
+                waiting.await()
+                tunnel.cancelAndJoin()
+            }
+        }
+        assertEquals(1, relay.relayRequestsReceived.get())
+    }
+
+    @Test
+    fun `a late bridge cannot rescue an expired attempt or trigger a second dial`() =
+        withOpenRelay { _, relay, profile ->
+            val clockMs = AtomicLong()
+            relay.onRelayRequest = { clockMs.set(5_001) }
+            val connector = RelayConnector(
+                TlsSocketUpgrader { _, _, _, _ -> error("Late TLS upgrade") }, DiagnosticRecorder(),
+                nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+            )
+            assertFailsWith<ProtocolException.Timeout> {
+                connector.openRelayTunnel(profile, timeoutMs = 5_000)
+            }
+            assertEquals(1, relay.relayRequestsReceived.get())
+        }
+
+    @Test
+    fun `a busy retry cannot finish TLS beyond the recovery cap`() = withOpenRelay { peer, relay, profile ->
+        val clockMs = AtomicLong()
+        relay.busyResponsesRemaining.set(1)
+        relay.onRelayRequest = { clockMs.set(if (it == 1) 4_600 else 7_700) }
+        val tls = JvmTlsSocketConnector()
+        val connector = RelayConnector(
+            TlsSocketUpgrader { socket, label, policy, deadline ->
+                assertEquals(300, deadline.remainingMillis())
+                clockMs.set(8_001)
+                tls.upgradeToTls(socket, label, policy, deadline)
+            },
+            DiagnosticRecorder(),
+            nowNanos = { TimeUnit.MILLISECONDS.toNanos(clockMs.get()) },
+            waitForRetry = { clockMs.addAndGet(it) },
+        )
+        assertFailsWith<ProtocolException.Timeout> {
+            connector.openRelayTunnel(profile, timeoutMs = 5_000)
+        }
+        assertEquals(2, relay.relayRequestsReceived.get())
+        assertTrue(peer.receivedActions.isEmpty())
     }
 
     private fun withOpenRelay(

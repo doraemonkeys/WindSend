@@ -4,8 +4,10 @@ import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.crypto.HexEncoding
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transport.ConnectionDeadline
 import com.doraemon.windsend.protocol.transport.RouteAttempt
 import com.doraemon.windsend.protocol.transport.TcpDialer
+import com.doraemon.windsend.protocol.transport.withSocketDeadline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -30,7 +32,6 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
@@ -71,7 +72,7 @@ fun interface TlsSocketUpgrader {
         socket: Socket,
         peerLabel: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy.PinnedCa,
-        handshakeTimeoutMs: Int,
+        deadline: ConnectionDeadline,
     ): TransportConnection
 }
 
@@ -86,6 +87,7 @@ class JvmTlsSocketConnector(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxCachedContexts: Int = DEFAULT_MAX_CACHED_CONTEXTS,
     private val tcpDialer: TcpDialer = TcpDialer(),
+    private val nowNanos: () -> Long = System::nanoTime,
 ) : TlsConnectionFactory, TlsSocketUpgrader {
     private val cacheLock = Any()
     private val pinnedCache = object : LinkedHashMap<String, CompiledPinnedTls>(16, 0.75f, true) {
@@ -150,48 +152,23 @@ class JvmTlsSocketConnector(
         socket: Socket,
         peerLabel: DeviceEndpoint,
         trustPolicy: TlsTrustPolicy.PinnedCa,
-        handshakeTimeoutMs: Int,
+        deadline: ConnectionDeadline,
     ): TransportConnection {
-        require(handshakeTimeoutMs > 0) { "handshakeTimeoutMs must be > 0, got $handshakeTimeoutMs" }
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(handshakeTimeoutMs.toLong())
-        val activeSocket = AtomicReference<Closeable?>(socket)
-        val completed = AtomicBoolean(false)
-
-        return withContext(ioDispatcher) {
-            coroutineScope {
-                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        if (completed.compareAndSet(false, true)) {
-                            runCatching { activeSocket.getAndSet(null)?.close() }
-                        }
-                    }
-                }
-
-                try {
-                    val compiled = getOrCompilePinnedTls(trustPolicy.caCertificatePem)
-                    val conn = wrapSocketWithTls(
-                        tcpSocket = socket,
-                        endpointPort = peerLabel.port,
-                        compiledPinned = compiled,
-                        fallbackHost = peerLabel.host,
-                        deadlineNanos = deadlineNanos,
-                        activeSocket = activeSocket,
-                    )
-                    if (!completed.compareAndSet(false, true)) {
-                        runCatching { conn.close() }
-                        throw CancellationException("TLS upgrade cancelled during completion")
-                    }
-                    conn
-                } catch (err: Throwable) {
-                    currentCoroutineContext().ensureActive()
-                    if (err is CancellationException || err is ProtocolException) throw err
-                    throw mapTransportError(peerLabel, err)
-                } finally {
-                    cancelWatcher.cancel()
-                }
+        return try {
+            deadline.withSocketDeadline(ioDispatcher, socket) { track ->
+                wrapSocketWithTls(
+                    tcpSocket = socket,
+                    endpointPort = peerLabel.port,
+                    compiledPinned = getOrCompilePinnedTls(trustPolicy.caCertificatePem),
+                    fallbackHost = peerLabel.host,
+                    deadline = deadline,
+                    trackSocket = track,
+                )
             }
+        } catch (err: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (err is CancellationException || err is ProtocolException) throw err
+            throw mapTransportError(peerLabel, err)
         }
     }
 
@@ -202,26 +179,23 @@ class JvmTlsSocketConnector(
         activeSocket: AtomicReference<Closeable?>,
         attempt: RouteAttempt,
     ): TransportConnection {
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(connectTimeoutMs.toLong())
+        val deadline = ConnectionDeadline.after(connectTimeoutMs.toLong(), nowNanos)
         val compiledPinned = when (trustPolicy) {
             is TlsTrustPolicy.PinnedCa -> getOrCompilePinnedTls(trustPolicy.caCertificatePem)
             TlsTrustPolicy.BootstrapPairing -> null
         }
 
-        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadlineNanos, attempt, activeSocket::set)
+        val track = activeSocket::set
+        val tcpSocket = tcpDialer.connect(endpoint, ConnectionMode.DIRECT, deadline, attempt, track)
         try {
-            val remainingMs = remainingMillis(deadlineNanos)
-            if (remainingMs <= 0) {
-                throw SocketTimeoutException("TLS handshake deadline exceeded after TCP connect")
-            }
-
+            deadline.requireMillis("TLS handshake deadline exceeded after TCP connect")
             return wrapSocketWithTls(
                 tcpSocket = tcpSocket,
                 endpointPort = endpoint.port,
                 compiledPinned = compiledPinned,
                 fallbackHost = endpoint.host,
-                deadlineNanos = deadlineNanos,
-                activeSocket = activeSocket,
+                deadline = deadline,
+                trackSocket = track,
             )
         } catch (err: Throwable) {
             runCatching { tcpSocket.close() }
@@ -234,8 +208,8 @@ class JvmTlsSocketConnector(
         endpointPort: Int,
         compiledPinned: CompiledPinnedTls?,
         fallbackHost: String,
-        deadlineNanos: Long,
-        activeSocket: AtomicReference<Closeable?>,
+        deadline: ConnectionDeadline,
+        trackSocket: (Socket) -> Unit,
     ): TransportConnection {
         var sslSocket: SSLSocket? = null
         try {
@@ -260,7 +234,7 @@ class JvmTlsSocketConnector(
                 true,
             ) as SSLSocket
             sslSocket = wrapped
-            activeSocket.set(wrapped)
+            trackSocket(wrapped)
 
             val params = wrapped.sslParameters
             if (compiledPinned != null) {
@@ -274,11 +248,9 @@ class JvmTlsSocketConnector(
                 }
             }
             wrapped.sslParameters = params
-            val remaining = remainingMillis(deadlineNanos)
-            if (remaining == 0) throw SocketTimeoutException("TLS handshake deadline exceeded")
-            wrapped.soTimeout = remaining
+            wrapped.soTimeout = deadline.requireMillis("TLS handshake deadline exceeded")
             wrapped.startHandshake()
-            if (remainingMillis(deadlineNanos) == 0) throw SocketTimeoutException("TLS handshake deadline exceeded")
+            deadline.requireMillis("TLS handshake deadline exceeded")
 
             val peerCerts = runCatching {
                 wrapped.session.peerCertificates.filterIsInstance<X509Certificate>()
@@ -351,12 +323,6 @@ class JvmTlsSocketConnector(
         return SSLContext.getInstance(TLS_PROTOCOL).apply {
             init(null, arrayOf(trustAll), SecureRandom())
         }
-    }
-
-    private fun remainingMillis(deadlineNanos: Long): Int {
-        val remainingNanos = deadlineNanos - System.nanoTime()
-        if (remainingNanos <= 0L) return 0
-        return TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L).toInt()
     }
 
     private fun sha256Hex(value: String): String {
