@@ -83,9 +83,9 @@ unicode-normalization = "0.1"
 # tokio-rustls = { path = "./tokio-rustls" }
 
 
-# windows dependencies
 [target.'cfg(target_os = "linux")'.dependencies]
 urlencoding = "2.1.3"
+x11rb = { version = "0.13.2", features = ["xfixes"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 openssl = { version = "0.10.81", features = ["vendored"] }
@@ -99,6 +99,7 @@ rfd = "0.17"
 
 # windows dependencies
 [target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = "5.4.1"
 winreg = "0.56"
 win-toast-notify = "0.1.6"
 
@@ -107,12 +108,9 @@ win-toast-notify = "0.1.6"
 notify-rust = "4.18.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard"] }
 winit = "0.30.13"
 objc = "0.2.7"
 
 [build-dependencies]
 windres = "*"
-
-
-[dev-dependencies]
-tao = "0.37.0"

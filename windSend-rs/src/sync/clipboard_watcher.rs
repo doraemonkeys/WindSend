@@ -5,11 +5,9 @@ use std::{
 };
 
 use clipboard_rs::{ClipboardHandler, ClipboardWatcher, ClipboardWatcherContext, WatcherShutdown};
-use tracing::{trace, warn};
+use tracing::warn;
 
-use crate::sync::{
-    clipboard_domain::ClipboardObservationSource, clipboard_event_hub::ClipboardEventHubHandle,
-};
+use crate::sync::clipboard_event_hub::ClipboardEventHubHandle;
 
 pub const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -107,19 +105,7 @@ fn start_polling_clipboard_watcher(hub: ClipboardEventHubHandle) -> ClipboardWat
             loop {
                 match stop_rx.recv_timeout(WATCHER_POLL_INTERVAL) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => {
-                        let snapshot = crate::config::CLIPBOARD
-                            .read_supported_snapshot(ClipboardObservationSource::ClipboardWatcher);
-                        match snapshot {
-                            Ok(snapshot) => hub.observe_snapshot(snapshot),
-                            Err(error) => {
-                                trace!(
-                                    ?error,
-                                    "clipboard polling skipped unsupported clipboard state"
-                                )
-                            }
-                        }
-                    }
+                    Err(RecvTimeoutError::Timeout) => hub.clipboard_changed(),
                 }
             }
         })
@@ -137,17 +123,6 @@ struct HubClipboardHandler {
 
 impl ClipboardHandler for HubClipboardHandler {
     fn on_clipboard_change(&mut self) {
-        let snapshot = crate::config::CLIPBOARD
-            .read_supported_snapshot(ClipboardObservationSource::ClipboardWatcher);
-
-        match snapshot {
-            Ok(snapshot) => self.hub.observe_snapshot(snapshot),
-            Err(error) => {
-                trace!(
-                    ?error,
-                    "clipboard watcher skipped unsupported clipboard state"
-                )
-            }
-        }
+        self.hub.clipboard_changed();
     }
 }

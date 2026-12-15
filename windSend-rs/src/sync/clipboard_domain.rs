@@ -204,18 +204,6 @@ impl ClipboardFingerprint {
             _ => false,
         }
     }
-
-    pub fn suppression_keys(&self) -> ClipboardSuppressionKeys {
-        match self {
-            Self::Text(fingerprint) => ClipboardSuppressionKeys::Text {
-                plain_text_key: fingerprint.plain_text_key.clone(),
-                html_key: fingerprint.html_key.clone(),
-            },
-            Self::Image(fingerprint) => ClipboardSuppressionKeys::Image {
-                image_key: fingerprint.image_key.clone(),
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,45 +227,6 @@ impl TextFingerprint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageFingerprint {
     pub image_key: FingerprintKey,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClipboardSuppressionKeys {
-    Text {
-        plain_text_key: FingerprintKey,
-        html_key: Option<FingerprintKey>,
-    },
-    Image {
-        image_key: FingerprintKey,
-    },
-}
-
-impl ClipboardSuppressionKeys {
-    pub fn matches(&self, observed: &Self) -> bool {
-        match (self, observed) {
-            (
-                Self::Text {
-                    plain_text_key: left_plain_text_key,
-                    html_key: left_html_key,
-                },
-                Self::Text {
-                    plain_text_key: right_plain_text_key,
-                    html_key: right_html_key,
-                },
-            ) => {
-                if left_plain_text_key != right_plain_text_key {
-                    return false;
-                }
-
-                match (left_html_key, right_html_key) {
-                    (Some(left), Some(right)) => left == right,
-                    _ => true,
-                }
-            }
-            (Self::Image { image_key: left }, Self::Image { image_key: right }) => left == right,
-            _ => false,
-        }
-    }
 }
 
 pub fn normalize_plain_text(value: &str) -> String {
@@ -366,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn suppression_keys_fall_back_to_plain_text_when_html_key_is_missing() {
+    fn fingerprints_match_when_html_is_dropped() {
         let with_html =
             ClipboardPayload::Text(TextBundle::new("hello", Some("<b>hello</b>".to_string())));
         let plain_only = ClipboardPayload::Text(TextBundle::from_plain_text("hello"));
@@ -374,8 +323,7 @@ mod tests {
         assert!(
             with_html
                 .fingerprint()
-                .suppression_keys()
-                .matches(&plain_only.fingerprint().suppression_keys())
+                .semantically_matches(&plain_only.fingerprint())
         );
     }
 

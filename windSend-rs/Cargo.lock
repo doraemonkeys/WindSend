@@ -5755,6 +5755,7 @@ dependencies = [
  "chrono",
  "cipher",
  "clipboard-rs",
+ "clipboard-win",
  "crossbeam-channel",
  "dirs",
  "encoding",
@@ -5766,6 +5767,7 @@ dependencies = [
  "log",
  "notify-rust",
  "objc",
+ "objc2-app-kit 0.3.2",
  "openssl",
  "pbkdf2",
  "pem",
@@ -5797,6 +5799,7 @@ dependencies = [
  "windres",
  "winit",
  "winreg 0.56.0",
+ "x11rb",
  "x25519-dalek",
 ]
 

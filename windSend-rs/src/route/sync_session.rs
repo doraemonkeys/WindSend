@@ -409,8 +409,7 @@ fn handle_inbound_frame(
                 frame.body.len(),
             ) {
                 Ok(InboundEventDisposition::Accepted { .. }) => {
-                    clipboard_hub.record_remote_apply(payload.fingerprint().suppression_keys());
-                    let apply_result = crate::config::CLIPBOARD.apply_payload(&payload);
+                    let apply_result = clipboard_hub.apply_remote(&payload);
                     if !apply_result.is_success() {
                         warn!(
                             session_id = %attach.session_id,

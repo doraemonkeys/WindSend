@@ -1,7 +1,6 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
 };
 
 use tokio::sync::mpsc;
@@ -9,33 +8,93 @@ use tracing::trace;
 
 use crate::sync::{
     clipboard_domain::{
-        ClipboardFingerprint, ClipboardObservationSource, ClipboardSnapshot,
-        ClipboardSuppressionKeys,
+        ClipboardApplyResult, ClipboardFingerprint, ClipboardObservationSource, ClipboardPayload,
+        ClipboardSnapshot,
     },
+    clipboard_revision::ClipboardRevisions,
     clipboard_watcher::{ClipboardWatcherHandle, start_clipboard_watcher},
 };
-
-const REMOTE_APPLY_SUPPRESSION_TTL: Duration = Duration::from_millis(500);
 
 pub static GLOBAL_CLIPBOARD_EVENT_HUB: LazyLock<ClipboardEventHubHandle> =
     LazyLock::new(ClipboardEventHubHandle::new);
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ClipboardEventHubHandle {
     inner: Arc<Mutex<ClipboardEventHub>>,
-    // Unit tests run without a desktop session, so they keep watcher startup detached from
-    // the host clipboard unless a test explicitly opts in.
-    #[cfg(test)]
-    start_system_watcher: bool,
+    // A watcher must not see a successful write before its baseline is committed.
+    // Session registration does not need to wait on clipboard I/O.
+    clipboard: Arc<Mutex<ClipboardState>>,
+}
+
+#[derive(Default)]
+struct ClipboardEventHub {
+    session_sinks: HashMap<String, mpsc::UnboundedSender<ClipboardSnapshot>>,
+    watcher: Option<ClipboardWatcherHandle>,
+}
+
+#[derive(Default)]
+struct ClipboardState {
+    revisions: Option<ClipboardRevisions>,
+    baseline: Option<ObservedClipboard>,
+}
+
+struct ObservedClipboard {
+    revision: Option<u64>,
+    fingerprint: ClipboardFingerprint,
+}
+
+impl ObservedClipboard {
+    fn new(payload: &ClipboardPayload, revision: Option<u64>) -> Self {
+        Self {
+            revision,
+            fingerprint: payload.fingerprint(),
+        }
+    }
+
+    fn capture(
+        baseline: &mut Option<Self>,
+        mut revision: impl FnMut() -> Option<u64>,
+        read: impl FnOnce() -> Option<ClipboardSnapshot>,
+    ) -> Option<ClipboardSnapshot> {
+        let before = revision();
+        if before.is_some()
+            && baseline
+                .as_ref()
+                .is_some_and(|last| last.revision == before)
+        {
+            trace!(revision = ?before, "skipped known clipboard revision");
+            return None;
+        }
+
+        let snapshot = read()?;
+        let after = revision();
+        if matches!((before, after), (Some(a), Some(b)) if a != b) {
+            // The newer notification owns the next read. Never label stale
+            // content with a newer revision and swallow its callback.
+            trace!(?before, ?after, "clipboard changed during capture");
+            return None;
+        }
+
+        let current = Self::new(&snapshot.payload, after);
+        // Keep only the current state. On backends without a revision, A -> B -> A
+        // must still deliver both external changes, however close they are.
+        let duplicate = baseline.as_ref().is_some_and(|last| {
+            (last.revision.is_none() || after.is_none())
+                && last.fingerprint.semantically_matches(&current.fingerprint)
+        });
+        *baseline = Some(current);
+        if duplicate {
+            trace!("skipped unchanged clipboard content without a native revision");
+            return None;
+        }
+        trace!(revision = ?after, "forwarding external clipboard change");
+        Some(snapshot)
+    }
 }
 
 impl ClipboardEventHubHandle {
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(ClipboardEventHub::default())),
-            #[cfg(test)]
-            start_system_watcher: false,
-        }
+        Self::default()
     }
 
     pub fn attach_session(&self, session_id: String) -> mpsc::UnboundedReceiver<ClipboardSnapshot> {
@@ -47,10 +106,9 @@ impl ClipboardEventHubHandle {
             was_empty
         };
 
-        if should_start_watcher {
+        if should_start_watcher && !cfg!(test) {
             self.start_watcher();
         }
-
         receiver
     }
 
@@ -58,198 +116,96 @@ impl ClipboardEventHubHandle {
         let watcher_to_stop = {
             let mut hub = self.inner.lock().unwrap();
             hub.session_sinks.remove(session_id);
-            if hub.session_sinks.is_empty() {
-                hub.watcher.take()
-            } else {
-                None
+            if !hub.session_sinks.is_empty() {
+                return;
             }
+            hub.watcher.take()
         };
 
         if let Some(watcher) = watcher_to_stop {
             watcher.stop();
         }
+        *self.clipboard.lock().unwrap() = ClipboardState::default();
     }
 
-    pub fn record_remote_apply(&self, suppression_keys: ClipboardSuppressionKeys) {
-        let mut hub = self.inner.lock().unwrap();
-        let now = Instant::now();
-        hub.cleanup(now);
-        hub.remote_apply_suppressions.push_back(SuppressionEntry {
-            suppression_keys,
-            expires_at: now + REMOTE_APPLY_SUPPRESSION_TTL,
-        });
+    pub fn apply_remote(&self, payload: &ClipboardPayload) -> ClipboardApplyResult {
+        self.apply_with(payload, || crate::config::CLIPBOARD.apply_payload(payload))
     }
 
-    pub fn prime_from_current_clipboard(&self) {
-        let snapshot = crate::config::CLIPBOARD
-            .read_supported_snapshot(ClipboardObservationSource::OnDemandRead);
-
-        if let Ok(snapshot) = snapshot {
-            self.observe_internal(snapshot, false);
+    fn apply_with(
+        &self,
+        payload: &ClipboardPayload,
+        apply: impl FnOnce() -> ClipboardApplyResult,
+    ) -> ClipboardApplyResult {
+        let mut clipboard = self.clipboard.lock().unwrap();
+        let result = apply();
+        if result.is_success() {
+            let revision = clipboard
+                .revisions
+                .as_mut()
+                .and_then(ClipboardRevisions::current);
+            clipboard.baseline = Some(ObservedClipboard::new(payload, revision));
+            trace!(?revision, "committed remote clipboard baseline");
         }
-    }
-
-    pub fn observe_snapshot(&self, snapshot: ClipboardSnapshot) {
-        self.observe_internal(snapshot, true);
+        result
     }
 
     fn start_watcher(&self) {
-        #[cfg(test)]
-        if !self.start_system_watcher {
-            return;
+        {
+            let mut clipboard = self.clipboard.lock().unwrap();
+            let mut revisions = ClipboardRevisions::start();
+            let before = revisions.current();
+            clipboard.baseline = crate::config::CLIPBOARD
+                .read_supported_snapshot(ClipboardObservationSource::OnDemandRead)
+                .ok()
+                .map(|snapshot| ObservedClipboard::new(&snapshot.payload, before));
+            clipboard.revisions = Some(revisions);
         }
-
-        self.prime_from_current_clipboard();
         let watcher = start_clipboard_watcher(self.clone());
-
-        let watcher_to_stop = {
-            let mut hub = self.inner.lock().unwrap();
-            if hub.watcher.is_none() && !hub.session_sinks.is_empty() {
-                hub.watcher = Some(watcher);
-                None
-            } else {
-                Some(watcher)
-            }
-        };
-
-        if let Some(watcher) = watcher_to_stop {
+        let mut hub = self.inner.lock().unwrap();
+        if hub.watcher.is_none() && !hub.session_sinks.is_empty() {
+            hub.watcher = Some(watcher);
+        } else {
+            drop(hub);
             watcher.stop();
         }
     }
 
-    fn observe_internal(&self, snapshot: ClipboardSnapshot, should_emit: bool) {
-        let fingerprint = snapshot.fingerprint();
-        let suppression_keys = fingerprint.suppression_keys();
-        let now = Instant::now();
+    pub(super) fn clipboard_changed(&self) {
+        self.observe_with(|| {
+            crate::config::CLIPBOARD
+                .read_supported_snapshot(ClipboardObservationSource::ClipboardWatcher)
+                .map_err(|error| trace!(?error, "skipped unsupported clipboard state"))
+                .ok()
+        });
+    }
 
-        let (senders, dead_sessions, suppressed_remote, unchanged_state) = {
-            let mut hub = self.inner.lock().unwrap();
-            hub.cleanup(now);
+    #[cfg(test)]
+    pub fn observe_snapshot(&self, snapshot: ClipboardSnapshot) {
+        self.observe_with(|| Some(snapshot));
+    }
 
-            let suppressed_remote = hub
-                .remote_apply_suppressions
-                .iter()
-                .any(|entry| entry.suppression_keys.matches(&suppression_keys));
-            let unchanged_state = hub
-                .last_observed
-                .as_ref()
-                .is_some_and(|observed| observed.fingerprint.semantically_matches(&fingerprint));
-
-            hub.last_observed = Some(ObservedClipboardState {
-                fingerprint: fingerprint.clone(),
-                observed_at: now,
-            });
-
-            if !should_emit || suppressed_remote || unchanged_state {
-                (Vec::new(), Vec::new(), suppressed_remote, unchanged_state)
-            } else {
-                let senders = hub
-                    .session_sinks
-                    .iter()
-                    .map(|(session_id, sender)| (session_id.clone(), sender.clone()))
-                    .collect::<Vec<_>>();
-                (senders, Vec::new(), suppressed_remote, unchanged_state)
-            }
+    fn observe_with(&self, read: impl FnOnce() -> Option<ClipboardSnapshot>) {
+        let captured = {
+            let mut clipboard = self.clipboard.lock().unwrap();
+            let ClipboardState {
+                revisions,
+                baseline,
+            } = &mut *clipboard;
+            ObservedClipboard::capture(baseline, || revisions.as_mut()?.current(), read)
         };
+        let Some(snapshot) = captured else { return };
 
-        if suppressed_remote {
-            trace!("clipboard watcher suppressed a remote-originated apply");
-            return;
-        }
-
-        if unchanged_state || !should_emit {
-            return;
-        }
-
-        let mut dead_sessions = dead_sessions;
-        for (session_id, sender) in senders {
-            if sender.send(snapshot.clone()).is_err() {
-                dead_sessions.push(session_id);
-            }
-        }
-
-        if !dead_sessions.is_empty() {
+        let senders = {
             let mut hub = self.inner.lock().unwrap();
-            for session_id in dead_sessions {
-                hub.session_sinks.remove(&session_id);
-            }
+            hub.session_sinks.retain(|_, sender| !sender.is_closed());
+            hub.session_sinks.values().cloned().collect::<Vec<_>>()
+        };
+        for sender in senders {
+            let _ = sender.send(snapshot.clone());
         }
     }
-}
-
-#[derive(Default)]
-struct ClipboardEventHub {
-    session_sinks: HashMap<String, mpsc::UnboundedSender<ClipboardSnapshot>>,
-    watcher: Option<ClipboardWatcherHandle>,
-    last_observed: Option<ObservedClipboardState>,
-    remote_apply_suppressions: VecDeque<SuppressionEntry>,
-}
-
-impl ClipboardEventHub {
-    fn cleanup(&mut self, now: Instant) {
-        self.remote_apply_suppressions
-            .retain(|entry| entry.expires_at > now);
-        if let Some(last_observed) = &self.last_observed {
-            let is_stale = now.duration_since(last_observed.observed_at) > Duration::from_secs(60);
-            if is_stale && self.session_sinks.is_empty() {
-                self.last_observed = None;
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ObservedClipboardState {
-    fingerprint: ClipboardFingerprint,
-    observed_at: Instant,
-}
-
-#[derive(Debug, Clone)]
-struct SuppressionEntry {
-    suppression_keys: ClipboardSuppressionKeys,
-    expires_at: Instant,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sync::clipboard_domain::{ClipboardPayload, TextBundle};
-
-    fn text_snapshot(value: &str) -> ClipboardSnapshot {
-        ClipboardSnapshot::new(
-            ClipboardPayload::Text(TextBundle::from_plain_text(value)),
-            ClipboardObservationSource::ClipboardWatcher,
-        )
-    }
-
-    #[tokio::test]
-    async fn remote_applies_update_baseline_without_fan_out() {
-        let hub = ClipboardEventHubHandle::new();
-        let mut receiver = hub.attach_session("session-1".to_string());
-
-        let snapshot = text_snapshot("remote");
-        hub.record_remote_apply(snapshot.fingerprint().suppression_keys());
-        hub.observe_snapshot(snapshot.clone());
-
-        assert!(receiver.try_recv().is_err());
-
-        hub.observe_snapshot(snapshot.clone());
-        assert!(receiver.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn semantic_duplicates_are_not_fanned_out_twice() {
-        let hub = ClipboardEventHubHandle::new();
-        let mut receiver = hub.attach_session("session-1".to_string());
-
-        hub.observe_snapshot(text_snapshot("a"));
-        hub.observe_snapshot(text_snapshot("a"));
-
-        let first = receiver.recv().await.unwrap();
-        assert_eq!(
-            first.payload.kind(),
-            crate::sync::clipboard_domain::ClipboardPayloadKind::TextBundle
-        );
-        assert!(receiver.try_recv().is_err());
-    }
-}
+mod tests;
