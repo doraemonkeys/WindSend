@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android treats WindSend as the install source when the user opens a received APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Legacy storage fallback only on Android 8-9; Android 10+ uses permissionless MediaStore/SAF. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
