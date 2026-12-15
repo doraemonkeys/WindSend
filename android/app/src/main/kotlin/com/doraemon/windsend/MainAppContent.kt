@@ -51,6 +51,7 @@ import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
 import com.doraemon.windsend.ui.device.TextComposerScreen
+import com.doraemon.windsend.ui.device.rememberComposerDrafts
 import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
 import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
@@ -243,6 +244,15 @@ internal fun MainAppContent(
     FeedbackTimeout(activeFeedback, feedbackActions)
 
     val saveableStateHolder = rememberSaveableStateHolder()
+    val composerDrafts = rememberComposerDrafts { deviceId, characterCount ->
+        graph.diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.UI,
+            event = "ui.text_composer.draft_memory_only",
+            deviceId = deviceId,
+            fields = mapOf("characterCount" to characterCount.toString()),
+        )
+    }
     val feedbackBottomClearance by animateDpAsState(
         targetValue = when (route) {
             is AppRoute.ClipboardSync -> SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP
@@ -492,6 +502,7 @@ internal fun MainAppContent(
                     )
 
                     is AppRoute.TextComposer -> TextComposerScreen(
+                        drafts = composerDrafts,
                         feedback = activeFeedback.takeIf { route == current },
                         feedbackActions = feedbackActions,
                         onNoClipboardText = {

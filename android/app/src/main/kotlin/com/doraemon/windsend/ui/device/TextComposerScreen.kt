@@ -6,21 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -42,6 +34,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun TextComposerScreen(
+    drafts: ComposerDrafts,
     feedback: ActionFeedback?,
     feedbackActions: FeedbackActions,
     onNoClipboardText: () -> Unit,
@@ -54,17 +47,13 @@ internal fun TextComposerScreen(
 ) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val focusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboard.current
     if (device == null) {
         MissingComposerDevice(onBack) { ActionFeedbackBar(feedback, feedbackActions) }
         return
     }
 
-    // Rotation restores the editor's selection, but the old send coroutine cannot resume.
-    val draft = rememberSaveable(device.id, saver = TextFieldState.Saver) { TextFieldState() }
-    val composerState = remember(draft) { TextComposerState(draft) }
-    LaunchedEffect(composerState) { composerState.observeDraft() }
+    val composerState = remember(device.id, drafts) { TextComposerState(device.id, drafts) }
 
     fun send() {
         val payload = composerState.startSend() ?: return
@@ -100,7 +89,6 @@ internal fun TextComposerScreen(
                 onNoClipboardText()
             } else {
                 composerState.paste(text)
-                focusRequester.requestFocus()
             }
         }
     }
@@ -131,9 +119,9 @@ internal fun TextComposerScreen(
                 // editor in composition while IME insets move actions between the two bars.
                 Column(Modifier.centeredMaxContentWidth().weight(1f)) {
                     ComposerEditor(
-                        draft = draft,
+                        state = composerState,
                         compact = compact,
-                        modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                        modifier = Modifier.weight(1f),
                     )
                     if (!splitTitle) ActionFeedbackBar(feedback, feedbackActions)
                     val failure = composerState.sendState as? ComposerSendState.Failed
@@ -153,37 +141,8 @@ internal fun TextComposerScreen(
                     ComposerActionBar(composerState, showLabels, onPaste = ::paste, onSend = ::send)
                 }
             }
-            LaunchedEffect(device.id) { focusRequester.requestFocus() }
         }
     }
-}
-
-@Composable
-private fun ComposerEditor(
-    draft: TextFieldState,
-    compact: Boolean,
-    modifier: Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyLarge
-    BasicTextField(
-        state = draft,
-        modifier = modifier,
-        textStyle = style.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(colors.primary),
-        decorator = { innerField ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = if (compact) 4.dp else 16.dp)) {
-                if (draft.text.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.quick_text_placeholder),
-                        style = style,
-                        color = colors.outline,
-                    )
-                }
-                innerField()
-            }
-        },
-    )
 }
 
 private val FULL_COMPOSER_MIN_HEIGHT = 320.dp

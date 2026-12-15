@@ -1,13 +1,10 @@
 package com.doraemon.windsend.ui.device
 
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
-import kotlinx.coroutines.flow.drop
 
 internal sealed interface ComposerSendState {
     data object Idle : ComposerSendState
@@ -16,44 +13,67 @@ internal sealed interface ComposerSendState {
     data class Failed(val message: String, val opId: String) : ComposerSendState
 }
 
-internal class TextComposerState(val draft: TextFieldState) {
+internal interface ComposerDraft {
+    val content: CharSequence
+    val selection: TextRange
+    fun restore(snapshot: DraftSnapshot)
+    fun replace(start: Int, endExclusive: Int, text: String)
+}
+
+internal class TextComposerState(
+    private val deviceId: String,
+    private val drafts: ComposerDrafts,
+) {
+    private val draft: ComposerDraft? get() = drafts[deviceId]
+
+    var characterCount by mutableIntStateOf(0)
+        private set
     var sendState by mutableStateOf<ComposerSendState>(ComposerSendState.Idle)
         private set
+
     val isSending: Boolean get() = sendState == ComposerSendState.Sending
-    val canSend: Boolean get() = draft.text.isNotEmpty() && !isSending
-    val canClear: Boolean get() = draft.text.isNotEmpty() && !isSending
+    val canSend: Boolean get() = characterCount > 0 && !isSending
+    val canClear: Boolean get() = characterCount > 0 && !isSending
     val failedOpId: String? get() = (sendState as? ComposerSendState.Failed)?.opId
 
-    suspend fun observeDraft() {
-        // Selection and composing span changes must leave feedback intact, and editing
-        // during a send must never release the in-flight lock.
-        snapshotFlow { draft.text.toString() }.drop(1).collect {
-            if (!isSending) sendState = ComposerSendState.Idle
-        }
+    fun attach(editor: ComposerDraft) {
+        drafts.attach(deviceId, editor)
+        characterCount = editor.content.length
+    }
+
+    fun detach() {
+        drafts.detach(deviceId)
+        characterCount = 0
+    }
+
+    fun onTextChanged() {
+        // Selection and IME spans never reach this callback. Equal-length edits still
+        // invalidate feedback, but must not unlock an in-flight send.
+        characterCount = draft?.content?.length ?: 0
+        if (!isSending) sendState = ComposerSendState.Idle
     }
 
     fun paste(text: String) {
+        val editor = draft ?: return
         if (text.isEmpty()) return
-        draft.edit {
-            val start = selection.min
-            replace(start, selection.max, text)
-            selection = TextRange(start + text.length)
-        }
+        val selection = editor.selection
+        editor.replace(selection.min, selection.max, text)
     }
 
     fun clear() {
-        if (canClear) draft.clearText()
+        if (canClear) draft?.replace(0, characterCount, "")
     }
 
     fun startSend(): String? {
         if (!canSend) return null
+        val payload = draft?.content?.toString() ?: return null
         sendState = ComposerSendState.Sending
-        return draft.text.toString()
+        return payload
     }
 
     fun onSendSucceeded(sentPayload: String) {
-        // Never mark edits made after dispatch as sent.
-        sendState = if (draft.text.contentEquals(sentPayload)) ComposerSendState.Sent else ComposerSendState.Idle
+        // Only compare the full buffer at completion, when later edits could be mislabelled as sent.
+        sendState = if (sentPayload.contentEquals(draft?.content)) ComposerSendState.Sent else ComposerSendState.Idle
     }
 
     fun onSendFailed(errorMessage: String, opId: String) {

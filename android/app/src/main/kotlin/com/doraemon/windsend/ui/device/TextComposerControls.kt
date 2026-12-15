@@ -145,7 +145,7 @@ internal fun ComposerActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val count = state.draft.text.length
+        val count = state.characterCount
         Text(
             text = pluralStringResource(R.plurals.text_composer_char_count, count, count),
             modifier = Modifier.weight(1f).padding(start = 8.dp),
