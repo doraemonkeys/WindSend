@@ -12,6 +12,9 @@
 
     <!-- Home -->
     <string name="home_title">风传</string>
+    <string name="home_pull_swap">下拉交换剪贴板 · %1$s</string>
+    <string name="home_pull_release">松开交换剪贴板 · %1$s</string>
+    <string name="home_pull_swapping">正在交换剪贴板 · %1$s</string>
     <string name="home_toggle_brightness">切换浅色/深色模式</string>
     <string name="home_select_color">选择主题色</string>
     <string name="home_more_options">更多选项</string>

@@ -12,6 +12,9 @@
 
     <!-- Home -->
     <string name="home_title">WindSend</string>
+    <string name="home_pull_swap">Pull to swap clipboard with %1$s</string>
+    <string name="home_pull_release">Release to swap clipboard with %1$s</string>
+    <string name="home_pull_swapping">Swapping clipboard with %1$s</string>
     <string name="home_toggle_brightness">Toggle theme brightness</string>
     <string name="home_select_color">Select theme color</string>
     <string name="home_more_options">More options</string>

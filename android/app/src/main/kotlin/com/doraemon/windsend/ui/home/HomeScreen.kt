@@ -35,7 +35,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -376,13 +375,13 @@ internal fun HomeScreen(
                     .fillMaxSize()
                     .padding(innerPadding.withoutBottom(layoutDirection))
                 if (pullSyncTarget != null) {
-                    PullToRefreshBox(
-                        isRefreshing = actions.runningAction(pullSyncTarget.id) == HomeAction.PULL_SWAP,
-                        onRefresh = { actions.start(pullSyncTarget, HomeAction.PULL_SWAP) },
+                    ClipboardPullBox(
+                        target = pullSyncTarget,
+                        runningAction = actions.runningAction(pullSyncTarget.id),
+                        onSwap = { actions.start(pullSyncTarget, HomeAction.PULL_SWAP) },
                         modifier = scrollContainerModifier,
-                    ) {
-                        deviceListContent(Modifier.fillMaxSize())
-                    }
+                        content = deviceListContent,
+                    )
                 } else {
                     deviceListContent(scrollContainerModifier)
                 }
