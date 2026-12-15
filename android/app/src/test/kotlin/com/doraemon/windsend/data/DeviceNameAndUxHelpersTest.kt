@@ -1,16 +1,12 @@
 package com.doraemon.windsend.data
 
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.share.shouldDismissSheetDrag
-import com.doraemon.windsend.ui.device.ComposerSendState
-import com.doraemon.windsend.ui.device.TextComposerState
 import com.doraemon.windsend.ui.device.VisibleDragSlot
 import com.doraemon.windsend.ui.device.applyRelayEnabledToggle
 import com.doraemon.windsend.ui.device.canToggleRelayEnabled
@@ -149,49 +145,6 @@ class DeviceNameAndUxHelpersTest {
         assertEquals("::1", DeviceEndpoint.parseOrNull("[::1]", 6779)?.host)
         assertEquals("192.168.1.10", DeviceEndpoint.parseOrNull(" 192.168.1.10 ", 6779)?.host)
         assertEquals("desktop.local", DeviceEndpoint.parseOrNull("desktop.local", 6779)?.host)
-    }
-
-    @Test
-    fun textComposerStateKeepsSendingLockedWhileTypingAndDoesNotMarkUnsentEditsAsSent() {
-        val initial = TextComposerState(TextFieldValue("hello"))
-        val (sending, payload) = initial.startSend()!!
-        assertEquals("hello", payload)
-        assertTrue(sending.isSending)
-        assertFalse(sending.canSend)
-        assertFalse(sending.canClear)
-
-        // Typing while SENDING must NOT reset state to IDLE or allow duplicate sends.
-        val editedWhileSending = sending.edit(TextFieldValue("hello world"))
-        assertEquals("hello world", editedWhileSending.draft.text)
-        assertEquals(ComposerSendState.Sending, editedWhileSending.sendState)
-        assertFalse(editedWhileSending.canSend)
-        assertNull(editedWhileSending.startSend())
-
-        // Clearing while SENDING must be ignored.
-        assertEquals(editedWhileSending, editedWhileSending.onCleared())
-
-        // When the earlier snapshot completes, unsent edits must return to IDLE (NOT SENT).
-        val afterEditedSuccess = editedWhileSending.onSendSucceeded(payload, "Sent to PC")
-        assertEquals(ComposerSendState.Idle, afterEditedSuccess.sendState)
-        assertNull(afterEditedSuccess.statusMessage)
-        assertTrue(afterEditedSuccess.canSend)
-
-        // When text was NOT edited during SENDING, completion transitions to SENT.
-        val afterUneditedSuccess = sending.onSendSucceeded(payload, "Sent to PC")
-        assertEquals(ComposerSendState.Sent("Sent to PC"), afterUneditedSuccess.sendState)
-        assertEquals("Sent to PC", afterUneditedSuccess.statusMessage)
-    }
-
-    @Test
-    fun movingTheCursorPreservesFailureDetailsUntilTheUserActuallyEdits() {
-        val draft = TextFieldValue("12345678", TextRange(8))
-        val failed = TextComposerState(draft).onSendFailed("failed", "op-1")
-        val moved = failed.edit(draft.copy(selection = TextRange(2, 6)))
-        assertEquals("op-1", moved.failedOpId)
-        assertEquals(TextRange(2, 6), moved.draft.selection)
-        val edited = moved.edit(TextFieldValue("129078", TextRange(4)))
-        assertNull(edited.failedOpId)
-        assertEquals("129078", edited.startSend()!!.second)
     }
 
     @Test

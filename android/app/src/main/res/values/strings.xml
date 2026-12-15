@@ -145,13 +145,15 @@
     <string name="share_retry">Retry</string>
     <string name="share_switch_device">Switch device</string>
     <string name="share_empty_payload">Nothing shareable was received</string>
-    <string name="quick_text_title">Send text to %1$s</string>
-    <string name="quick_text_placeholder">Type or paste text to push to desktop clipboard</string>
+    <string name="quick_text_destination">Desktop clipboard</string>
+    <string name="quick_text_placeholder">Type or paste text</string>
+    <string name="text_composer_paste">Paste</string>
+    <string name="text_composer_no_clipboard_text">No text to paste from the clipboard</string>
     <plurals name="text_composer_char_count">
         <item quantity="one">%1$d character</item>
         <item quantity="other">%1$d characters</item>
     </plurals>
-    <string name="text_composer_sent">Sent to %1$s</string>
+    <string name="text_composer_sent">Sent to clipboard</string>
 
     <!-- Device Settings / Relay / Certificate / Sort -->
     <string name="device_settings_title">Device Settings</string>

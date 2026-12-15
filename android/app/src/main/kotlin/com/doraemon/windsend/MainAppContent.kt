@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
@@ -60,7 +59,6 @@ import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackOpenTarget
 import com.doraemon.windsend.ui.home.FeedbackShareTarget
 import com.doraemon.windsend.ui.home.FeedbackTimeout
-import com.doraemon.windsend.ui.home.FeedbackTitle
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.home.MainActionSession
@@ -177,10 +175,6 @@ internal fun MainAppContent(
         navigateBack(route)
     }
 
-    // Keep a single timeout when a result follows the user into another screen.
-    val useTitle = route is AppRoute.TextComposer && LocalWindowInfo.current.containerDpSize.let { window ->
-        window.height < MIN_OVERLAY_HEIGHT && window.width >= MIN_SPLIT_TITLE_WIDTH
-    }
     val feedbackActions = FeedbackActions(
         onCopy = actions::copyReceived,
         onOpen = { target ->
@@ -247,9 +241,6 @@ internal fun MainAppContent(
         onDismiss = { actions.dismiss(entry) },
     )
     FeedbackTimeout(activeFeedback, feedbackActions)
-    val feedbackTitle: (@Composable () -> Unit)? = activeFeedback?.takeIf { useTitle }?.let { message ->
-        { FeedbackTitle(message, feedbackActions) }
-    }
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val feedbackBottomClearance by animateDpAsState(
@@ -501,7 +492,17 @@ internal fun MainAppContent(
                     )
 
                     is AppRoute.TextComposer -> TextComposerScreen(
-                        feedbackTitle = feedbackTitle,
+                        feedback = activeFeedback.takeIf { route == current },
+                        feedbackActions = feedbackActions,
+                        onNoClipboardText = {
+                            actions.postFeedback(
+                                ActionFeedback(
+                                    id = 0L,
+                                    message = localizedResources.getString(R.string.text_composer_no_clipboard_text),
+                                    isError = true,
+                                ),
+                            )
+                        },
                         device = devices.firstOrNull { it.id == current.deviceId },
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordSendFailure = { deviceId, opId, err ->
@@ -544,7 +545,7 @@ internal fun MainAppContent(
             }
         }
 
-        if (route != AppRoute.Home && !useTitle) {
+        if (route != AppRoute.Home && route !is AppRoute.TextComposer) {
             ActionFeedbackBar(
                 feedback = activeFeedback,
                 actions = feedbackActions,
@@ -596,6 +597,4 @@ private fun recordPickerDiagnostic(
 
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160
-private val MIN_OVERLAY_HEIGHT = 600.dp
-private val MIN_SPLIT_TITLE_WIDTH = 600.dp
 private val SYNC_COMPOSER_FEEDBACK_CLEARANCE_DP = 76.dp

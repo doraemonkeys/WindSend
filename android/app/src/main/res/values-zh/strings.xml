@@ -140,12 +140,14 @@
     <string name="share_retry">重试</string>
     <string name="share_switch_device">切换设备</string>
     <string name="share_empty_payload">未收到可分享的内容</string>
-    <string name="quick_text_title">发送文本到 %1$s</string>
-    <string name="quick_text_placeholder">输入或粘贴要推送到桌面剪贴板的文本</string>
+    <string name="quick_text_destination">桌面剪贴板</string>
+    <string name="quick_text_placeholder">输入或粘贴文本</string>
+    <string name="text_composer_paste">粘贴</string>
+    <string name="text_composer_no_clipboard_text">剪贴板中没有可粘贴的文本</string>
     <plurals name="text_composer_char_count">
         <item quantity="other">%1$d 个字符</item>
     </plurals>
-    <string name="text_composer_sent">已发送到 %1$s</string>
+    <string name="text_composer_sent">已发送到剪贴板</string>
 
     <!-- Device Settings / Relay / Certificate / Sort -->
     <string name="device_settings_title">设备设置</string>
