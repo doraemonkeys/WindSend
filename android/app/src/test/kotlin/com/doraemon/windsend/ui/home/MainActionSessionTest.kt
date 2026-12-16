@@ -16,6 +16,7 @@ import com.doraemon.windsend.feedback.CompletionRouter
 import com.doraemon.windsend.feedback.FileOpenTarget
 import com.doraemon.windsend.feedback.FileShareTarget
 import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
@@ -64,7 +65,7 @@ class MainActionSessionTest {
         ping: suspend (String) -> Unit = { error("unexpected ping") },
         clipboard: RemoteClipboard = RemoteClipboard { _, _ -> error("unexpected publish") },
         downloads: DownloadClipboard = DownloadClipboard { _, _ -> error("unexpected file publish") },
-        readIncomingText: suspend (String) -> String? = { error("unexpected history read") },
+        readIncomingText: suspend (String) -> HistoryTextContent = { error("unexpected history read") },
     ) = MainActionSession(
         diagnostics, copy, push, swap, ping, LocalCopy(clipboard, downloads, diagnostics), readIncomingText, Dispatchers.Unconfined,
     ) { now }
@@ -111,7 +112,7 @@ class MainActionSessionTest {
     @Test
     fun batchOffersUnseenCopiesForReviewWithoutPostingIntermediateBars() {
         val actions = session()
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
+        val archived = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
         val batch = listOf(
             AppCompletion.Clipboard("a", peer.name, archived),
             AppCompletion.Clipboard(
@@ -352,7 +353,7 @@ class MainActionSessionTest {
     @Test
     fun failedClipboardWriteRemainsACopyChoiceAndDoesNotInflateFailureCounts() {
         val actions = session()
-        val received = ClipboardOutcome.Received(
+        val received = ClipboardOutcome.Reply(
             ClipboardReceipt.Received(RemoteClip.Text("reply"), ClipboardWriteResult.FAILED),
         )
         val latest = AppCompletion.Clipboard("latest", "Laptop", received)
@@ -379,19 +380,19 @@ class MainActionSessionTest {
 
     @Test
     fun inFlightRecoveryCannotDismissOrReplaceANewerResult() {
-        val read = CompletableDeferred<String>()
+        val read = CompletableDeferred<HistoryTextContent>()
         var reads = 0
         val actions = session(
             readIncomingText = { reads++; read.await() },
             clipboard = RemoteClipboard { _, _ -> ClipboardWriteResult.NEWER_CLIP },
         )
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
+        val archived = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
         actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, archived))
         val target = checkNotNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
         repeat(2) { actions.copyReceived(target) }
         actions.postFeedback(ActionFeedback(0L, "newer"))
         val latest = actions.feedback
-        read.complete("text")
+        read.complete(HistoryTextContent.Complete("text"))
         assertEquals(1, reads)
         assertSame(latest, actions.feedback)
         actions.dismiss(latest)
@@ -409,7 +410,7 @@ class MainActionSessionTest {
         })
         val clip = RemoteClip.Text("saved")
         val receipt = ClipboardReceipt.Received(clip, ClipboardWriteResult.UNVERIFIED_CLIP)
-        actions.showClipboardCompletion(AppCompletion.Clipboard("shortcut", peer.name, ClipboardOutcome.Received(receipt)))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("shortcut", peer.name, ClipboardOutcome.Reply(receipt)))
         val message = actions.feedback?.message as FeedbackMessage.Clipboard
         assertEquals("shortcut", message.opId)
         assertTrue(writes.isEmpty())
@@ -516,7 +517,7 @@ class MainActionSessionTest {
         assertNull(actions.feedback)
 
         val receipt = ClipboardReceipt.Received(RemoteClip.Text("saved"), ClipboardWriteResult.NEWER_CLIP)
-        actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, ClipboardOutcome.Received(receipt)))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, ClipboardOutcome.Reply(receipt)))
         val skipped = checkNotNull(actions.feedback)
         actions.postFeedback(ActionFeedback(0L, "latest download"))
         val newest = actions.feedback
@@ -538,10 +539,18 @@ class MainActionSessionTest {
         val reads = mutableListOf<String>()
         val writes = mutableListOf<Pair<RemoteClip, Long>>()
         val actions = session(
-            readIncomingText = { id -> reads += id; now++; if (id == "saved") "exact text" else null },
+            readIncomingText = { id ->
+                reads += id
+                now++
+                when (id) {
+                    "saved" -> HistoryTextContent.Complete("exact text")
+                    "partial" -> HistoryTextContent.Partial("fragment")
+                    else -> HistoryTextContent.Unavailable
+                }
+            },
             clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
         )
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
+        val archived = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
         fun request(id: String) {
             actions.showClipboardCompletion(AppCompletion.Clipboard(id, "Laptop", archived))
             val copy = (actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget
@@ -551,10 +560,49 @@ class MainActionSessionTest {
         }
         val gesture = now
         request("saved")
+        request("partial")
+        val partial = actions.feedback?.message as FeedbackMessage.PartialText
+        assertEquals("partial", partial.opId)
+        val feedback = HomeFeedbackMapper.fromPartialText(partial, "Only part of the text is available")
+        assertEquals(FeedbackContent.History("partial"), feedback.content)
+        assertNull(feedback.copyTarget)
+        assertEquals(1, feedback.actionCount(canOpenDiagnostics = true))
+        assertTrue(feedback.isError)
         request("expired")
-        assertEquals(listOf("saved", "expired"), reads)
+        assertEquals(listOf("saved", "partial", "expired"), reads)
         assertEquals(listOf(RemoteClip.Text("exact text") to gesture), writes)
         assertEquals(FeedbackMessage.TextUnavailable, actions.feedback?.message)
+        actions.close()
+    }
+
+    @Test
+    fun interruptedFragmentOpensOnlyItsOwnHistoryAndNeverOverridesNewerFeedback() {
+        val pending = CompletableDeferred<HistoryTextContent>()
+        val reads = mutableListOf<String>()
+        val writes = mutableListOf<RemoteClip>()
+        val actions = session(
+            readIncomingText = { id ->
+                reads += id
+                if (id == "slow") pending.await() else HistoryTextContent.Partial("only a fragment")
+            },
+            clipboard = RemoteClipboard { clip, _ -> writes += clip; ClipboardWriteResult.WRITTEN },
+        )
+        val reply = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        fun selectInterrupted(id: String) {
+            actions.showClipboardCompletion(AppCompletion.Clipboard(id, peer.name, reply))
+            actions.postFeedback(ActionFeedback(0L, "replacement"))
+            val item = actions.interruptedCopies.single()
+            repeat(2) { actions.copyInterrupted(item) }
+        }
+        selectInterrupted("slow")
+        selectInterrupted("selected")
+        val latest = checkNotNull(actions.feedback)
+        assertEquals(FeedbackMessage.PartialText("selected"), latest.message)
+        pending.complete(HistoryTextContent.Partial("late fragment"))
+        assertSame(latest, actions.feedback)
+        assertEquals(listOf("slow", "selected"), reads)
+        assertTrue(writes.isEmpty())
+        assertTrue(actions.interruptedCopies.isEmpty())
         actions.close()
     }
 
@@ -600,7 +648,7 @@ class MainActionSessionTest {
     @Test
     fun explicitCloseDiscardsOnlyTheCurrentOfferWhileTimeoutKeepsItSilently() {
         val actions = session()
-        val pending = ClipboardOutcome.Received(ClipboardReceipt.Received(
+        val pending = ClipboardOutcome.Reply(ClipboardReceipt.Received(
             RemoteClip.File("content://saved", "image/png", "photo.png", 12L),
             ClipboardWriteResult.FAILED,
         ))
@@ -619,17 +667,17 @@ class MainActionSessionTest {
 
     @Test
     fun lateUnsuccessfulCopyAfterDismissalNeverResurrectsFeedback() {
-        val read = CompletableDeferred<String>()
+        val read = CompletableDeferred<HistoryTextContent>()
         val actions = session(
             readIncomingText = { read.await() },
             clipboard = RemoteClipboard { _, _ -> ClipboardWriteResult.NEWER_CLIP },
         )
-        val saved = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "first…"))
+        val saved = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "first…"))
         actions.showClipboardCompletion(AppCompletion.Clipboard("a", "Office", saved))
         val target = checkNotNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
         actions.copyReceived(target)
         actions.dismiss(actions.feedback)
-        read.complete("first reply")
+        read.complete(HistoryTextContent.Complete("first reply"))
         assertNull(actions.feedback)
         assertEquals("a", actions.interruptedCopies.single().target.opId)
         actions.close()
@@ -638,7 +686,7 @@ class MainActionSessionTest {
     @Test
     fun interruptedLargeTextUsesTheOriginalHistoryIdAndNeverCopiesItsPreview() {
         val largeText = "a".repeat(39) + "🌏" + "x".repeat(35_000)
-        val read = CompletableDeferred<String?>()
+        val read = CompletableDeferred<HistoryTextContent>()
         val reads = mutableListOf<String>()
         val writes = mutableListOf<Pair<RemoteClip, Long>>()
         val actions = session(
@@ -657,7 +705,7 @@ class MainActionSessionTest {
         actions.postFeedback(ActionFeedback(0L, "newest"))
         val newest = actions.feedback
         now++
-        read.complete(largeText)
+        read.complete(HistoryTextContent.Complete(largeText))
         assertSame(newest, actions.feedback)
         assertEquals(listOf(opId), reads)
         assertEquals(listOf(RemoteClip.Text(largeText) to tap), writes)
@@ -668,7 +716,7 @@ class MainActionSessionTest {
     @Test
     fun boundedChoicesRejectEvictedOrReplacedSelectionsEvenWhenTheOperationIdMatches() {
         val actions = session()
-        val pending = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        val pending = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
         fun offer(id: String) {
             actions.showClipboardCompletion(AppCompletion.Clipboard(id, "Device", pending))
             actions.expire(actions.feedback)
@@ -689,7 +737,7 @@ class MainActionSessionTest {
     @Test
     fun historyCopyRetiresOnlyTheMatchingOfferWithoutChangingAnotherResultsLifetime() {
         val actions = session()
-        val pending = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        val pending = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
         actions.showClipboardCompletion(AppCompletion.Clipboard("first", "Laptop", pending))
         actions.showClipboardCompletion(AppCompletion.Clipboard("second", "Work", pending))
         val active = actions.feedback

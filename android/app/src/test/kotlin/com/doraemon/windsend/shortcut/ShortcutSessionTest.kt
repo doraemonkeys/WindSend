@@ -626,12 +626,12 @@ class ShortcutSessionTest {
         session.copySaved { source, at ->
             assertEquals(11L, at)
             assertEquals(CopySource.ReceivedClip(RemoteClip.Text("remote")), source)
-            ClipboardOutcome.Received(ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.WRITTEN))
+            ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.WRITTEN))
         }
         yield()
         val result = (session.state.value as ShortcutState.Finished).result
         assertNull(result.localCopySource)
-        val receipt = (result as ClipboardOutcome.Received).receipt as ClipboardReceipt.Delivery
+        val receipt = (result as ClipboardOutcome.Reply).receipt as ClipboardReceipt.Delivery
         assertEquals(ClipboardWriteResult.WRITTEN, receipt.write)
         assertEquals(1, actions.size)
     }

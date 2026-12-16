@@ -19,12 +19,12 @@ internal sealed interface AppCompletion {
     }
 
     data class Clipboard(val opId: String, val peer: String, val result: ClipboardOutcome.Immediate) : AppCompletion {
-        override val copySource get() = (result as? ClipboardOutcome.Received)?.receipt?.copySource
+        override val copySource get() = (result as? ClipboardOutcome.Reply)?.receipt?.copySource
 
         fun forRetention(): Clipboard {
-            if (result !is ClipboardOutcome.Received) return this
+            if (result !is ClipboardOutcome.Reply) return this
             val receipt = result.receipt.forRetention()
-            return if (receipt === result.receipt) this else copy(result = ClipboardOutcome.Received(receipt))
+            return if (receipt === result.receipt) this else copy(result = ClipboardOutcome.Reply(receipt))
         }
     }
 }

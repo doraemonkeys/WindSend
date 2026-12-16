@@ -18,6 +18,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.feedback.AppCompletion
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.OperationFailure
@@ -66,6 +67,8 @@ internal sealed interface FeedbackMessage {
         }
     }
     data class Cancelled(val outcome: TransferOutcome.Cancelled) : FeedbackMessage
+    // A fragment may be several MiB. Only the detail view needs its body, on explicit request.
+    data class PartialText(val opId: String) : FeedbackMessage
     data object TextUnavailable : FeedbackMessage
     data class Ready(val feedback: ActionFeedback) : FeedbackMessage
     data class Clipboard(
@@ -74,7 +77,7 @@ internal sealed interface FeedbackMessage {
         val origin: ClipboardOrigin,
     ) : Receipt {
         override val offer = receipt.copySource?.let { CopyOffer.Reply(origin, opId, it) }
-        val failed = receipt is ClipboardReceipt.Delivery && receipt.write == ClipboardWriteResult.FAILED
+        val writeFailed = receipt is ClipboardReceipt.Delivery && receipt.write == ClipboardWriteResult.FAILED
     }
     data class Pushed(val peer: String) : FeedbackMessage
     data object EmptyClipboard : FeedbackMessage
@@ -100,7 +103,7 @@ internal class MainActionSession(
     private val swap: suspend (ClipboardRequest) -> ClipboardReceipt,
     private val ping: suspend (String) -> Unit,
     private val localCopy: LocalCopy,
-    private val readIncomingText: suspend (String) -> String?,
+    private val readIncomingText: suspend (String) -> HistoryTextContent,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
@@ -142,7 +145,7 @@ internal class MainActionSession(
         is AppCompletion.Clipboard -> when (val outcome = result) {
             ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
             ClipboardOutcome.Pushed -> FeedbackMessage.Pushed(peer)
-            is ClipboardOutcome.Received -> FeedbackMessage.Clipboard(
+            is ClipboardOutcome.Reply -> FeedbackMessage.Clipboard(
                 outcome.receipt, opId, ClipboardOrigin.Shortcut(peer),
             )
             is ClipboardOutcome.Error -> FailedCompletion.Clipboard(peer, outcome, opId)
@@ -228,7 +231,7 @@ internal class MainActionSession(
                 val message = execute(action, id, peer, requestedAt, trace.opId)
                 when {
                     message == null -> trace.complete("ui.device_action.transfer_submitted")
-                    message == FeedbackMessage.EmptyClipboard || message is FeedbackMessage.Clipboard && message.failed ->
+                    message == FeedbackMessage.EmptyClipboard || message is FeedbackMessage.Clipboard && message.writeFailed ->
                         trace.milestone("ui.device_action.feedback_error", DiagnosticLevel.WARN)
                     else -> trace.complete("ui.device_action.complete")
                 }
@@ -342,9 +345,10 @@ internal class MainActionSession(
             is CopyOffer.Reply -> {
                 val clip = when (val source = offer.source) {
                     is CopySource.ReceivedClip -> source
-                    is CopySource.HistoryText -> {
-                        val text = readIncomingText(opId) ?: return FeedbackMessage.TextUnavailable
-                        CopySource.ReceivedClip(RemoteClip.Text(text))
+                    is CopySource.HistoryText -> when (val content = readIncomingText(opId)) {
+                        is HistoryTextContent.Complete -> CopySource.ReceivedClip(RemoteClip.Text(content.text))
+                        is HistoryTextContent.Partial -> return FeedbackMessage.PartialText(opId)
+                        HistoryTextContent.Unavailable -> return FeedbackMessage.TextUnavailable
                     }
                 }
                 val result = localCopy.publishClip(clip, requestedAt)

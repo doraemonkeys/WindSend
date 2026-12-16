@@ -15,7 +15,7 @@ internal fun ClipboardOutcome.Immediate.summaryWithoutPreview(resources: Resourc
     ClipboardOutcome.Pushed -> resources.getString(R.string.clipboard_pushed)
     ClipboardOutcome.EmptyLocal -> resources.getString(R.string.device_push_empty_clipboard)
     is ClipboardOutcome.Error -> UserErrorMessageMapper.describeFailure(reason).resolve(resources)
-    is ClipboardOutcome.Received -> resources.getString(receipt.summaryMessageId())
+    is ClipboardOutcome.Reply -> resources.getString(receipt.summaryMessageId())
 }
 
 @StringRes

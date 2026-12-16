@@ -24,7 +24,7 @@ internal fun diagnosticsOrMain(opId: String?): NotificationTarget =
 
 internal fun AppCompletion.Clipboard.notificationTarget(): NotificationTarget = when (result) {
     is ClipboardOutcome.Error -> diagnosticsOrMain(opId)
-    is ClipboardOutcome.Received -> when (result.receipt) {
+    is ClipboardOutcome.Reply -> when (result.receipt) {
         is ClipboardReceipt.Delivery -> NotificationTarget.History(opId)
         ClipboardReceipt.Empty, is ClipboardReceipt.Echo -> NotificationTarget.MainApp
     }

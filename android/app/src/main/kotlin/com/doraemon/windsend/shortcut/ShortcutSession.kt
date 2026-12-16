@@ -139,7 +139,7 @@ private fun ClipboardOutcome.completionFields(background: Boolean): Map<String, 
         ClipboardOutcome.Pushed -> "pushed"
         ClipboardOutcome.EmptyLocal -> "empty_local"
         is ClipboardOutcome.Failure -> "failed"
-        is ClipboardOutcome.Received -> when (val reply = result.receipt) {
+        is ClipboardOutcome.Reply -> when (val reply = result.receipt) {
             ClipboardReceipt.Empty -> "empty_remote"
             is ClipboardReceipt.Echo -> "unchanged"
             is ClipboardReceipt.Delivery -> {
@@ -294,7 +294,7 @@ internal class ShortcutSession(
                 val result: ClipboardOutcome = when (response) {
                     ClipboardActionResult.EmptyLocal -> ClipboardOutcome.EmptyLocal
                     ClipboardActionResult.Pushed -> ClipboardOutcome.Pushed
-                    is ClipboardReceipt -> ClipboardOutcome.Received(response)
+                    is ClipboardReceipt -> ClipboardOutcome.Reply(response)
                     is ClipboardActionResult.Transfer -> {
                         val owner = response.owner
                         val handle = owner.handle

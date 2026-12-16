@@ -23,7 +23,7 @@ class CompletionNotificationTest {
             )
             for ((index, reply) in replies.withIndex()) {
                 val id = "received-$index"
-                assertEquals(NotificationTarget.History(id), target(ClipboardOutcome.Received(reply), id))
+                assertEquals(NotificationTarget.History(id), target(ClipboardOutcome.Reply(reply), id))
             }
         }
     }
@@ -33,8 +33,8 @@ class CompletionNotificationTest {
         val results = listOf(
             ClipboardOutcome.Pushed,
             ClipboardOutcome.EmptyLocal,
-            ClipboardOutcome.Received(ClipboardReceipt.Empty),
-            ClipboardOutcome.Received(ClipboardReceipt.Echo("unchanged")),
+            ClipboardOutcome.Reply(ClipboardReceipt.Empty),
+            ClipboardOutcome.Reply(ClipboardReceipt.Echo("unchanged")),
         )
         results.forEach { assertEquals(NotificationTarget.MainApp, target(it)) }
     }

@@ -24,23 +24,25 @@ class TransferHistoryRepositoryTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun deferredCopyNeverPublishesTruncatedOrExpiredContent() = runBlocking {
+    fun incomingTextDistinguishesCompleteTruncatedAndClearedRecords() = runBlocking {
         val repo = TransferHistoryRepository(
             store = InMemoryHistoryStore(),
-            spillStore = HistoryTextSpillStore(tempFolder.newFolder("bounded-history"), inlineMaxBytes = 3, maxStoredBytes = 12),
+            spillStore = HistoryTextSpillStore(
+                tempFolder.newFolder("bounded-history"), inlineMaxBytes = 3, maxStoredBytes = 12, previewMaxChars = 4,
+            ),
             scope = this,
             retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 30, maxCount = 100) },
         )
         repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "Laptop", "short", "whole")
         repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "Laptop", "way too long to store here", "partial")
-        assertEquals("short", repo.recoverIncomingText("whole"))
-        assertEquals(null, repo.recoverIncomingText("partial"))
+        assertEquals(HistoryTextContent.Complete("short"), repo.loadIncomingText("whole"))
+        assertEquals(HistoryTextContent.Partial("way too long"), repo.loadIncomingText("partial"))
         repo.clearHistory(includePinned = true)
-        assertEquals(null, repo.recoverIncomingText("whole"))
+        assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText("whole"))
     }
 
     @Test
-    fun cappedSpillKeepsTheLongestReadablePrefixButNeverPublishesIt() = runBlocking {
+    fun incomingLookupAndDetailsAgreeOnTheLongestReadableFragment() = runBlocking {
         val spill = HistoryTextSpillStore(
             tempFolder.newFolder("capped"), inlineMaxBytes = 4, maxStoredBytes = 12, previewMaxChars = 3,
         )
@@ -57,16 +59,14 @@ class TransferHistoryRepositoryTest {
         repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", atLimit + "\u5C3E", "over")
         val detail = checkNotNull(repo.incomingResult("over"))
         val listed = repo.queryPage(HistoryQuery()).items.single { it.id == detail.id }
-        assertEquals(atLimit, repo.recoverIncomingText("limit"))
+        assertEquals(HistoryTextContent.Complete(atLimit), repo.loadIncomingText("limit"))
         assertEquals("sec", listed.textPreview)
         assertEquals(HistoryTextContent.Partial(atLimit), repo.loadTextContent(listed))
-        assertEquals(null, repo.loadFullText(listed))
-        assertEquals(null, repo.recoverIncomingText("over"))
+        assertEquals(HistoryTextContent.Partial(atLimit), repo.loadIncomingText("over"))
 
         assertTrue(spill.deleteSpilledFile(detail.payloadFileName))
         assertEquals(HistoryTextContent.Partial("sec"), repo.loadTextContent(listed))
-        assertEquals(null, repo.loadFullText(listed))
-        assertEquals(null, repo.recoverIncomingText("over"))
+        assertEquals(HistoryTextContent.Partial("sec"), repo.loadIncomingText("over"))
         val events = diagnostics.recentEvents(query = "history.text.incomplete")
         assertTrue(events.isNotEmpty())
         assertTrue(events.all { it.opId == "over" && !it.toString().contains("secret") })
@@ -87,14 +87,14 @@ class TransferHistoryRepositoryTest {
         val rows = repo.queryPage(HistoryQuery()).items
         val listed = rows.single { it.id == detail.id }
         assertEquals(null, listed.inlineText)
-        assertEquals("short", repo.loadFullText(rows.single { it.id != detail.id }))
-        assertEquals("shorter", repo.loadFullText(detail))
+        assertEquals(HistoryTextContent.Complete("short"), repo.loadTextContent(rows.single { it.id != detail.id }))
+        assertEquals(HistoryTextContent.Complete("shorter"), repo.loadTextContent(detail))
         assertEquals(0, store.detailReadCount)
-        assertEquals("shorter", repo.loadFullText(listed))
+        assertEquals(HistoryTextContent.Complete("shorter"), repo.loadTextContent(listed))
         assertEquals(1, store.detailReadCount)
         assertTrue(repo.deleteEntry(listed.id))
         assertEquals(HistoryTextContent.Partial("short"), repo.loadTextContent(listed))
-        assertEquals(null, repo.loadFullText(listed))
+        assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText("long"))
         assertEquals(HistoryTextContent.Unavailable, repo.loadTextContent(listed.copy(textPreview = null)))
     }
 
@@ -111,9 +111,10 @@ class TransferHistoryRepositoryTest {
         val entry = checkNotNull(repo.incomingResult("failed"))
         assertEquals(null, entry.payloadFileName)
         assertEquals(HistoryTextContent.Partial("his"), repo.loadTextContent(entry))
-        assertEquals(null, repo.recoverIncomingText("failed"))
-        assertEquals(null, repo.loadFullText(entry.copy(inlineText = "histo")))
-        assertEquals(null, repo.loadFullText(entry.copy(inlineText = "history", textCharCount = null)))
+        assertEquals(HistoryTextContent.Partial("his"), repo.loadIncomingText("failed"))
+        assertEquals(HistoryTextContent.Partial("histo"), repo.loadTextContent(entry.copy(inlineText = "histo")))
+        val unverified = entry.copy(inlineText = "history", textCharCount = null)
+        assertEquals(HistoryTextContent.Partial("history"), repo.loadTextContent(unverified))
         assertEquals(HistoryTextContent.Unavailable, repo.loadTextContent(entry.copy(contentType = HistoryContentType.FILE)))
     }
 
@@ -157,7 +158,8 @@ class TransferHistoryRepositoryTest {
                 text = hugeText,
                 diagnosticOpId = "op-2",
             )
-            assertEquals("short-secret-clipboard", repo.recoverIncomingText("op-1"))
+            assertEquals(HistoryTextContent.Complete("short-secret-clipboard"), repo.loadIncomingText("op-1"))
+            assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText("op-2"))
             assertEquals(null, repo.incomingResult("op-2"))
             assertEquals(null, repo.incomingResult("missing"))
             repo.recordClipboardImageAsync(
@@ -210,8 +212,8 @@ class TransferHistoryRepositoryTest {
             assertEquals("shot.png", incomingFromA.items.first().filesPayload.firstItem?.name)
 
             // Full text loads from preview fast-path AND from spill file.
-            assertEquals("short-secret-clipboard", repo.loadFullText(allPage.items[3]))
-            assertEquals(hugeText, repo.loadFullText(allPage.items[2]))
+            assertEquals(HistoryTextContent.Complete("short-secret-clipboard"), repo.loadTextContent(allPage.items[3]))
+            assertEquals(HistoryTextContent.Complete(hugeText), repo.loadTextContent(allPage.items[2]))
 
             // Diagnostics must record metadata but NEVER raw clipboard text.
             val events = diagnostics.recentEvents(query = "history.recorded")

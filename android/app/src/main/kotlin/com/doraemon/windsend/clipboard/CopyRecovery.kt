@@ -36,7 +36,7 @@ internal sealed interface CopySource {
                 val download = transfer.completed as? CompletedTransfer.Downloaded ?: return null
                 // NOT_APPLICABLE also covers a folder containing one file. A bounded list alone
                 // cannot establish that the original request was for a standalone file.
-                if (!download.clipboard.needsCopy || download.result.fileCount != 1) return null
+                if (!download.clipboard.copySkippedOrFailed || download.result.fileCount != 1) return null
                 val item = download.result.savedItems.singleOrNull() ?: return null
                 return SavedFile(item, transfer, download)
             }
@@ -46,7 +46,7 @@ internal sealed interface CopySource {
 
 internal val ClipboardReceipt.copySource: CopySource.Reply?
     get() {
-        if (this !is ClipboardReceipt.Delivery || !needsCopy) return null
+        if (this !is ClipboardReceipt.Delivery || copied) return null
         return when (this) {
             is ClipboardReceipt.Received -> CopySource.ReceivedClip(clip)
             is ClipboardReceipt.TextReference -> CopySource.HistoryText(preview)
@@ -56,7 +56,7 @@ internal val ClipboardReceipt.copySource: CopySource.Reply?
 // Only deferred home feedback uses history. A live shortcut still owns the original reply.
 internal val ClipboardOutcome.localCopySource: CopySource.Local?
     get() = when (this) {
-        is ClipboardOutcome.Received -> receipt.copySource as? CopySource.Local
+        is ClipboardOutcome.Reply -> receipt.copySource as? CopySource.Local
         is ClipboardOutcome.Files -> CopySource.SavedFile.from(outcome)
         else -> null
     }
@@ -73,11 +73,11 @@ internal class LocalCopy(
             is CopySource.SavedFile -> publishFile(source, requestedAtMillis)
         }
 
-    suspend fun publishClip(source: CopySource.ReceivedClip, requestedAtMillis: Long): ClipboardOutcome.Received {
+    suspend fun publishClip(source: CopySource.ReceivedClip, requestedAtMillis: Long): ClipboardOutcome.Reply {
         val write = attempt("received", ClipboardWriteResult.FAILED) {
             clipboard.publish(source.clip, requestedAtMillis)
         }
-        return ClipboardOutcome.Received(ClipboardReceipt.Received(source.clip, write))
+        return ClipboardOutcome.Reply(ClipboardReceipt.Received(source.clip, write))
     }
 
     suspend fun publishFile(source: CopySource.SavedFile, requestedAtMillis: Long): ClipboardOutcome.Files {

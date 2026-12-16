@@ -16,7 +16,7 @@ enum class DownloadClipboardResult {
     UNVERIFIED_CLIP,
     FAILED;
 
-    val needsCopy: Boolean
+    val copySkippedOrFailed: Boolean
         get() = when (this) {
             NEWER_CLIP, UNVERIFIED_CLIP, FAILED -> true
             NOT_APPLICABLE, TEXT, FILE -> false

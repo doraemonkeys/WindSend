@@ -24,14 +24,14 @@ internal class ShortcutFeedback(
         ClipboardOutcome.Pushed -> ShortcutStatus.SUCCESS
         ClipboardOutcome.EmptyLocal -> ShortcutStatus.EMPTY
         is ClipboardOutcome.Failure -> ShortcutStatus.FAILURE
-        is ClipboardOutcome.Received -> when (val receipt = result.receipt) {
+        is ClipboardOutcome.Reply -> when (val receipt = result.receipt) {
             ClipboardReceipt.Empty -> ShortcutStatus.EMPTY
             is ClipboardReceipt.Echo -> ShortcutStatus.NOTICE
-            is ClipboardReceipt.Delivery -> if (receipt.needsCopy) ShortcutStatus.NOTICE else ShortcutStatus.SUCCESS
+            is ClipboardReceipt.Delivery -> if (receipt.copied) ShortcutStatus.SUCCESS else ShortcutStatus.NOTICE
         }
         is ClipboardOutcome.Files -> {
             val download = result.outcome.completed as? CompletedTransfer.Downloaded
-            if (download != null && (download.result.onlySkippedEmptyDirs || download.clipboard.needsCopy)) {
+            if (download != null && (download.result.onlySkippedEmptyDirs || download.clipboard.copySkippedOrFailed)) {
                 ShortcutStatus.NOTICE
             } else ShortcutStatus.SUCCESS
         }
@@ -41,7 +41,7 @@ internal class ShortcutFeedback(
         is ClipboardOutcome.Files -> (result.outcome.completed as? CompletedTransfer.Downloaded)?.let {
             FileActions.forDownload(it.result, directories)
         }
-        is ClipboardOutcome.Received -> {
+        is ClipboardOutcome.Reply -> {
             val clip = (result.receipt as? ClipboardReceipt.Received)?.clip
             (clip as? RemoteClip.File)?.let(FileActions::forImage)
         }
@@ -52,8 +52,8 @@ internal class ShortcutFeedback(
     val presentation = when {
         status == ShortcutStatus.FAILURE || status == ShortcutStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
         fileActions != null -> ShortcutPresentation.FILE_ACTIONS
-        systemConfirmsCopy && result is ClipboardOutcome.Received && result.receipt is ClipboardReceipt.Received &&
-            result.receipt.clip is RemoteClip.Text && !result.receipt.needsCopy -> ShortcutPresentation.SYSTEM_CLIPBOARD
+        systemConfirmsCopy && result is ClipboardOutcome.Reply && result.receipt is ClipboardReceipt.Received &&
+            result.receipt.clip is RemoteClip.Text && result.receipt.copied -> ShortcutPresentation.SYSTEM_CLIPBOARD
         else -> ShortcutPresentation.TOAST
     }
 

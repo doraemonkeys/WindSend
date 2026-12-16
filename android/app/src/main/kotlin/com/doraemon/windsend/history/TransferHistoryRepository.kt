@@ -229,13 +229,18 @@ class TransferHistoryRepository(
         store.getIncomingByOperation(opId)
     }
 
-    suspend fun recoverIncomingText(opId: String): String? {
-        val entry = incomingResult(opId) ?: return null
-        return loadFullText(entry)
-    }
+    internal suspend fun loadIncomingText(opId: String): HistoryTextContent {
+        val entry = incomingResult(opId)
+        if (entry != null) return loadTextContent(entry)
 
-    suspend fun loadFullText(entry: TransferHistoryEntry): String? =
-        (loadTextContent(entry) as? HistoryTextContent.Complete)?.text
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.STORAGE,
+            event = "history.incoming_text.missing",
+            opId = opId,
+        )
+        return HistoryTextContent.Unavailable
+    }
 
     internal suspend fun loadTextContent(entry: TransferHistoryEntry): HistoryTextContent {
         if (entry.contentType != HistoryContentType.TEXT) return HistoryTextContent.Unavailable

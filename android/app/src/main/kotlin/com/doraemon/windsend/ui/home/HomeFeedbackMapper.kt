@@ -39,6 +39,13 @@ internal object HomeFeedbackMapper {
         )
     }
 
+    fun fromPartialText(partial: FeedbackMessage.PartialText, summary: String) = ActionFeedback(
+        id = 0L,
+        message = summary,
+        isError = true,
+        content = FeedbackContent.History(partial.opId),
+    )
+
     private fun cancelled(resources: Resources, outcome: TransferOutcome.Cancelled): ActionFeedback {
         val msgRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
             R.string.transfer_download_cancelled
@@ -63,6 +70,8 @@ internal object HomeFeedbackMapper {
                 id = 0L,
                 message = resources.getString(R.string.device_push_success, message.peer),
             )
+            is FeedbackMessage.PartialText ->
+                fromPartialText(message, resources.getString(R.string.history_text_partial_action))
             FeedbackMessage.TextUnavailable -> ActionFeedback(
                 id = 0L, message = resources.getString(R.string.history_text_unavailable), isError = true,
             )
@@ -151,8 +160,8 @@ internal object HomeFeedbackMapper {
     ): ActionFeedback {
         val clip = result.clip
         val swapPeer = (feedback.origin as? ClipboardOrigin.Swap)?.peer
-        val failed = feedback.failed
-        val message = if (result.write != ClipboardWriteResult.WRITTEN) {
+        val failed = feedback.writeFailed
+        val message = if (!result.copied) {
             resources.getString(result.summaryMessageId())
         } else when (clip) {
             is RemoteClip.Text -> if (swapPeer == null) {

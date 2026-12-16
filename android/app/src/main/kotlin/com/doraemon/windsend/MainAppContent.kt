@@ -123,7 +123,7 @@ internal fun MainAppContent(
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
             localCopy = graph.localCopy,
-            readIncomingText = { opId -> graph.transferHistory.recoverIncomingText(opId) },
+            readIncomingText = { opId -> graph.transferHistory.loadIncomingText(opId) },
         )
     }
     RetainedEffect(actions) { onRetire { actions.close() } }

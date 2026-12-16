@@ -111,7 +111,7 @@ class CompletionRouterTest {
     fun boundedQueuePrefersPendingCopiesAndAlwaysKeepsTheLatestResult() {
         val router = CompletionRouter({ false }, { false }, maxPendingEvents = 2)
         val pendingCopy = AppCompletion.Clipboard(
-            "a", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview")),
+            "a", "Laptop", ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview")),
         )
         val second = pendingCopy.copy(opId = "b")
         val latest = AppCompletion.Files(sampleFailureEvent("latest"))
@@ -128,7 +128,7 @@ class CompletionRouterTest {
         val router = CompletionRouter({ false }, { false })
         val write = ClipboardWriteResult.UNVERIFIED_CLIP
         fun incoming(text: String) = AppCompletion.Clipboard(
-            "operation", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.Received(RemoteClip.Text(text), write)),
+            "operation", "Laptop", ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text(text), write)),
         )
         val large = incoming("?".repeat(100_000))
         val small = incoming("hello")
@@ -136,7 +136,7 @@ class CompletionRouterTest {
         router.route(small)
         val queued = router.drain()
         val reference = ClipboardReceipt.TextReference(write, "?".repeat(40) + "…")
-        assertEquals(large.copy(result = ClipboardOutcome.Received(reference)), queued.first())
+        assertEquals(large.copy(result = ClipboardOutcome.Reply(reference)), queued.first())
         assertEquals(small, queued.last())
     }
 

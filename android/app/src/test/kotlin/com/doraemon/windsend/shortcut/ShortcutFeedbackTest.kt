@@ -50,12 +50,12 @@ class ShortcutFeedbackTest {
     @Test
     fun onlyInteractiveResultsHoldTheLauncher() {
         val text = RemoteClip.Text("test")
-        val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.WRITTEN))
-        val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP))
+        val copied = ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.WRITTEN))
+        val deferred = ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP))
         assertNull(copied.feedback().fileActions)
         assertNull(deferred.feedback().fileActions)
         assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.feedback().presentation)
-        for (empty in listOf(ClipboardOutcome.EmptyLocal, ClipboardOutcome.Received(ClipboardReceipt.Empty))) {
+        for (empty in listOf(ClipboardOutcome.EmptyLocal, ClipboardOutcome.Reply(ClipboardReceipt.Empty))) {
             assertEquals(ShortcutStatus.EMPTY, empty.feedback().status)
             assertEquals(ShortcutPresentation.TOAST, empty.feedback().presentation)
         }
@@ -71,11 +71,11 @@ class ShortcutFeedbackTest {
     @Test
     fun savedFilesAndImagesKeepOpenAndShareDuringLocalCopyRecovery() {
         val image = RemoteClip.File("content://saved/image", "image/png", "photo.png", 10)
-        val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.WRITTEN))
+        val copied = ClipboardOutcome.Reply(ClipboardReceipt.Received(image, ClipboardWriteResult.WRITTEN))
         assertEquals(ShortcutPresentation.FILE_ACTIONS, copied.feedback().presentation)
         assertNull(copied.localCopySource)
 
-        val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.NEWER_CLIP))
+        val deferred = ClipboardOutcome.Reply(ClipboardReceipt.Received(image, ClipboardWriteResult.NEWER_CLIP))
         val denied = files(DownloadClipboardResult.FAILED)
         for ((outcome, expectedUri) in listOf(deferred to image.uri, denied to saved.locationUri)) {
             val feedback = outcome.feedback()
@@ -141,7 +141,7 @@ class ShortcutFeedbackTest {
     @Test
     fun localCopyUsesTheSavedClipAndPreservesAnyNewerEditEvenOnRetry() = runTest {
         val text = RemoteClip.Text("received")
-        val blocked = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.FAILED))
+        val blocked = ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.FAILED))
         val clipboard = RemoteClipboard { clip, at ->
             assertEquals(text, clip)
             assertEquals(12L, at)
@@ -149,7 +149,7 @@ class ShortcutFeedbackTest {
         }
         val files = DownloadClipboard { _, _ -> error("unexpected file write") }
         val stillBlocked = LocalCopy(clipboard, files, diagnostics).publish(checkNotNull(blocked.localCopySource), 12L)
-        assertEquals(ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP)), stillBlocked)
+        assertEquals(ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP)), stillBlocked)
         assertNotNull(stillBlocked.localCopySource)
     }
 }

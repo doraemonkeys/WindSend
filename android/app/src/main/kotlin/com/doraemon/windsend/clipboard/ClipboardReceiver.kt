@@ -30,7 +30,7 @@ sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
     data class Echo(val text: String) : ClipboardReceipt
     sealed interface Delivery : ClipboardReceipt {
         val write: ClipboardWriteResult
-        val needsCopy: Boolean get() = write != ClipboardWriteResult.WRITTEN
+        val copied: Boolean get() = write == ClipboardWriteResult.WRITTEN
     }
 
     data class Received(val clip: RemoteClip, override val write: ClipboardWriteResult) : Delivery
