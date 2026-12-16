@@ -8,7 +8,9 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
@@ -31,7 +33,7 @@ class ShortcutFeedbackTest {
         savedItems = listOf(saved),
     )
 
-    private fun files(clipboard: DownloadClipboardResult) = ShortcutResult.Files(
+    private fun files(clipboard: DownloadClipboardResult) = ClipboardOutcome.Files(
         TransferOutcome.Success("id", "Home", TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(result, clipboard)),
     )
 
@@ -41,7 +43,7 @@ class ShortcutFeedbackTest {
         val denied = DownloadClipboard { _, _ -> throw SecurityException("permission revoked") }
         val blocked = files(DownloadClipboardResult.UNVERIFIED_CLIP).copySaved(clip, denied, 10L, diagnostics, "test")
         assertEquals(files(DownloadClipboardResult.FAILED), blocked)
-        assertEquals(ShortcutStatus.NOTICE, blocked.status)
+        assertEquals(ClipboardStatus.NOTICE, blocked.status)
         assertTrue(blocked.canCopy)
         val recovered = blocked.copySaved(clip, DownloadClipboard { item, at ->
             assertEquals(saved, item)
@@ -56,7 +58,7 @@ class ShortcutFeedbackTest {
     @Test
     fun localCopyUsesTheSavedClipAndPreservesAnyNewerEditEvenOnRetry() = runTest {
         val text = RemoteClip.Text("received")
-        val blocked = ShortcutResult.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.FAILED))
+        val blocked = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.FAILED))
         val clipboard = RemoteClipboard { clip, at ->
             assertEquals(text, clip)
             assertEquals(12L, at)
@@ -64,7 +66,7 @@ class ShortcutFeedbackTest {
         }
         val files = DownloadClipboard { _, _ -> error("unexpected file write") }
         val stillBlocked = blocked.copySaved(clipboard, files, 12L, diagnostics, "test")
-        assertEquals(ShortcutResult.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP)), stillBlocked)
+        assertEquals(ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP)), stillBlocked)
         assertTrue(stillBlocked.canCopy)
     }
 }

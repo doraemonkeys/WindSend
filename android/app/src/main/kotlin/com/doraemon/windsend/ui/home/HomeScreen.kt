@@ -62,6 +62,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.AppColorSeed
@@ -110,7 +111,7 @@ internal fun HomeScreen(
     onToggleDeviceExpanded: (String, Boolean) -> Unit,
     onUploadFilesToDevice: (String, List<Uri>, DiagnosticOperationContext) -> Unit,
     onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
-    onCancelDeviceTransfer: (String) -> Unit,
+    onCancelTransfer: (TransferId) -> Unit,
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
@@ -358,7 +359,7 @@ internal fun HomeScreen(
                                         onTransferFolder = {
                                             filePickers.pickFolder(deviceId = device.id)
                                         },
-                                        onCancelTransfer = { onCancelDeviceTransfer(device.id) },
+                                        onCancelTransfer = onCancelTransfer,
                                         onQuickText = { onOpenTextComposer(device.id) },
                                         onPing = { actions.start(device, HomeAction.PING) },
                                         onSyncClipboard = { actions.start(device, HomeAction.SWAP) },

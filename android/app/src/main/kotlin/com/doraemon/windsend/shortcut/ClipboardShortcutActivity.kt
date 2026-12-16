@@ -13,8 +13,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -25,14 +25,15 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.runtime.EntryPoint
-import com.doraemon.windsend.ui.theme.WindSendTheme
 import com.doraemon.windsend.transfer.CompletionDestination
-import com.doraemon.windsend.ui.home.ACTIONABLE_DURATION_MS
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.open
 import com.doraemon.windsend.ui.home.share
+import com.doraemon.windsend.ui.theme.WindSendTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class ClipboardShortcutActivity : ComponentActivity() {
     private lateinit var session: ShortcutSession
@@ -64,10 +65,10 @@ class ClipboardShortcutActivity : ComponentActivity() {
                     val resources = LocalResources.current
                     val fileActions = remember(result, settings, resources) { result?.fileActions(resources, settings) }
                     LaunchedEffect(state) {
-                        if (state == ShortcutState.Closed) return@LaunchedEffect finish()
+                        if (state == ShortcutState.Closed || state == ShortcutState.Background) return@LaunchedEffect finish()
                         val duration = when (result?.status) {
-                            ShortcutStatus.SUCCESS -> if (fileActions == null) SUCCESS_DURATION_MS else ACTIONABLE_DURATION_MS
-                            ShortcutStatus.EMPTY -> EMPTY_DURATION_MS
+                            ClipboardStatus.SUCCESS -> if (fileActions == null) SUCCESS_DURATION_MS else FILE_ACTION_DURATION_MS
+                            ClipboardStatus.EMPTY -> EMPTY_DURATION_MS
                             else -> return@LaunchedEffect
                         }
                         delay(accessibility?.calculateRecommendedTimeoutMillis(
@@ -82,7 +83,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                         }
                     }
                     ShortcutOverlay(
-                        direction = session.shortcut.direction,
+                        shortcut = session.shortcut,
                         state = state,
                         active = active,
                         onSelect = session::select,
@@ -102,7 +103,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                             onDismiss = ::dismiss,
                         ),
                         onCopy = ::copySaved,
-                        onCancel = session::cancel,
+                        onBackground = { background(leaving = false) },
                         onDismiss = ::dismiss,
                         onOpenApp = {
                             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -152,11 +153,8 @@ class ClipboardShortcutActivity : ComponentActivity() {
     }
 
     private fun dismiss() {
-        if (inFlight()) background(leaving = false)
-        else {
-            session.close()
-            finish()
-        }
+        session.close()
+        finish()
     }
 
     private fun toast(message: Int) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -172,6 +170,8 @@ class ClipboardShortcutActivity : ComponentActivity() {
     }
 
     private companion object {
+        // The overlay blocks the launcher. Keep quick actions brief and honor TalkBack timeouts.
+        const val FILE_ACTION_DURATION_MS = 3_000L
         const val SUCCESS_DURATION_MS = 1_100L
         const val EMPTY_DURATION_MS = 1_800L
     }
@@ -180,16 +180,23 @@ class ClipboardShortcutActivity : ComponentActivity() {
 private class ShortcutViewModel(
     graph: AppGraph,
     shortcut: ClipboardShortcut?,
-    soleDeviceAtPin: String?,
+    confirmedSoleDeviceId: String?,
     app: Application,
 ) : ViewModel() {
     val session = shortcut?.let { launch ->
         ShortcutSession(
             scope = graph.shortcutScope,
             shortcut = launch,
-            soleDeviceAtPin = soleDeviceAtPin,
+            confirmedSoleDeviceId = confirmedSoleDeviceId,
             devices = graph.deviceStoreState,
             reload = { graph.retryDeviceLoad().join() },
+            rememberSoleDevice = { id ->
+                // Saving an explicit preference must not hold up the foreground clipboard read.
+                graph.shortcutScope.launch {
+                    val saved = LauncherShortcuts(app, graph.diagnostics).rememberSoleDevice(launch, confirmedSoleDeviceId, id)
+                    if (!saved) Toast.makeText(app, R.string.shortcut_remember_failed, Toast.LENGTH_LONG).show()
+                }
+            },
             readClipboard = { graph.clipboardBridge.readContent() },
             execute = { request, action ->
                 when (action) {
@@ -199,15 +206,11 @@ private class ShortcutViewModel(
                     )
                 }
             },
-            protectRequest = { device, job, opId ->
-                graph.transferCoordinator.protectClipboardRequest(device, launch.direction, job, opId) { id ->
-                    graph.transferForegroundController.promoteForBackgroundHandoff(id, "shortcut_request")
-                }
+            registerRequest = { device, job, opId ->
+                graph.registerClipboardRequest(device, launch.direction, job, opId)
             },
             promote = { graph.transferForegroundController.promoteForBackgroundHandoff(it, "shortcut_handoff") },
-            reportBackground = { result ->
-                Toast.makeText(app, result.message(app.resources), Toast.LENGTH_LONG).show()
-            },
+            reportBackground = graph::reportClipboardCompletion,
             diagnostics = graph.diagnostics,
         )
     }

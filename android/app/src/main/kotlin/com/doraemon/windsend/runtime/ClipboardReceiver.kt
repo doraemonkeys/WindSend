@@ -18,12 +18,14 @@ data class ClipboardRequest(val deviceId: String, val requestedAtMillis: Long = 
 
 // A caller presenting its own progress owns completion until it explicitly hands the transfer off.
 sealed interface ClipboardActionResult {
-    data object EmptyLocal : ClipboardActionResult
-    data object Pushed : ClipboardActionResult
-    data class Transfer(val handle: TransferHandle) : ClipboardActionResult
+    sealed interface Copy : ClipboardActionResult
+    sealed interface Push : ClipboardActionResult
+    data object EmptyLocal : Push
+    data object Pushed : Push
+    data class Transfer(val handle: TransferHandle) : Copy, Push
 }
 
-sealed interface ClipboardReceipt : ClipboardActionResult {
+sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
     data object Empty : ClipboardReceipt
     data class Echo(val text: String) : ClipboardReceipt
     data class Received(val clip: RemoteClip, val write: ClipboardWriteResult) : ClipboardReceipt

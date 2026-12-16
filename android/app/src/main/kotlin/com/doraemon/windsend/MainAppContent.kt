@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.CrashDiagnosticHandler
 import com.doraemon.windsend.diagnostics.CrashMarker
@@ -42,12 +46,12 @@ import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.transfer.ActiveTransferState
-import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
@@ -58,12 +62,12 @@ import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.open
-import com.doraemon.windsend.ui.home.share
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.home.MainActionSession
+import com.doraemon.windsend.ui.home.open
+import com.doraemon.windsend.ui.home.share
 import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.sync.ClipboardSyncScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -84,7 +88,6 @@ internal fun MainAppContent(
     deviceStoreState: DeviceStoreState,
     devices: List<DeviceProfile>,
     activeTransfers: Map<String, ActiveTransferState>,
-    pendingTransferCompletions: List<TransferCompletionEvent>,
     pendingCrashNotice: CrashMarker?,
     onAcknowledgeCrashNotice: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -109,7 +112,8 @@ internal fun MainAppContent(
     val actions = retain {
         MainActionSession(
             diagnostics = graph.diagnostics,
-            clipboardAction = { direction, request -> graph.deviceOperations.runClipboardAction(direction, request) },
+            copy = { graph.deviceOperations.copyFromDevice(it) },
+            push = { graph.deviceOperations.pushCurrentClipboard(it) },
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
             clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
@@ -121,24 +125,22 @@ internal fun MainAppContent(
         entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) }
     }
 
-    // Consume foreground transfer completion events at the Activity root so results
-    // are surfaced immediately even while viewing Settings, History, Device Settings, or Composer.
-    LaunchedEffect(
-        pendingTransferCompletions,
-        settings.fileSaveTreeUri,
-        settings.imageSaveTreeUri,
-        localizedResources,
-    ) {
-        val nextEvent = pendingTransferCompletions.firstOrNull() ?: return@LaunchedEffect
-        actions.postFeedback(
-            HomeFeedbackMapper.fromTransferOutcome(
-                resources = localizedResources,
-                outcome = nextEvent.outcome,
-                fileSaveTreeUri = settings.fileSaveTreeUri,
-                imageSaveTreeUri = settings.imageSaveTreeUri,
-            ),
-        )
-        graph.acknowledgeForegroundTransferCompletion(nextEvent.transferId)
+    // Retire one completion only when a visible bar is free. Consuming the entire
+    // queue in a stopped Activity can hide the only copy action for a received clip.
+    val pending by graph.completions.pendingForegroundEvents.collectAsState()
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val next = pending.firstOrNull()
+    LaunchedEffect(next, entry, lifecycle) {
+        if (next == null || entry != null || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        when (next) {
+            is AppCompletion.Files -> actions.postFeedback(
+                HomeFeedbackMapper.fromTransferOutcome(
+                    localizedResources, next.event.outcome, settings.fileSaveTreeUri, settings.imageSaveTreeUri,
+                ),
+            )
+            is AppCompletion.Clipboard -> actions.showClipboardCompletion(next)
+        }
+        graph.completions.acknowledge(next)
     }
 
     // A crash notice must not shift Home cards or block immediate Copy/Push taps.
@@ -316,7 +318,7 @@ internal fun MainAppContent(
                         onUploadFolderToDevice = { deviceId, treeUri, operation ->
                             graph.startFolderUpload(deviceId = deviceId, treeUri = treeUri, operation = operation)
                         },
-                        onCancelDeviceTransfer = graph::cancelDeviceTransfer,
+                        onCancelTransfer = graph.transferRegistry::cancelTransfer,
                     )
 
                     AppRoute.Settings -> SettingsScreen(

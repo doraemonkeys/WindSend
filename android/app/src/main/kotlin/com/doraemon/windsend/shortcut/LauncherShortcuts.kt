@@ -40,6 +40,20 @@ internal fun Context.shortcutLabel(
     deviceName: String?,
     appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
 ): String {
+    if (appearance.customName != null) return shortcutLongLabel(shortcut, deviceName, appearance)
+    val upload = shortcut.direction == TransferDirection.UPLOAD
+    return when (shortcut.target) {
+        ShortcutTarget.Automatic -> getString(if (upload) R.string.shortcut_auto_send else R.string.shortcut_auto_get)
+        ShortcutTarget.Choose -> getString(if (upload) R.string.shortcut_choose_send else R.string.shortcut_choose_get)
+        is ShortcutTarget.Device -> shortcut.direction.deviceLabel(requireNotNull(deviceName))
+    }
+}
+
+private fun Context.shortcutLongLabel(
+    shortcut: ClipboardShortcut,
+    deviceName: String?,
+    appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
+): String {
     val action = appearance.label(getString(shortcut.direction.label))
     return when (shortcut.target) {
         ShortcutTarget.Automatic -> getString(R.string.shortcut_auto_label, action)
@@ -54,12 +68,15 @@ internal class LauncherShortcuts(
 ) {
     private val manager get() = requireNotNull(context.getSystemService(ShortcutManager::class.java))
     private val icons = ShortcutIcons(context)
-    // A rename must not overwrite a custom label being saved in the editor.
-    private val publication = Mutex()
+    // The editor and a launcher tap can live in different tasks. Serialize partial
+    // intent updates with full icon edits so neither restores a stale binding.
+    private companion object {
+        val publication = Mutex()
+    }
 
     // Picker permissions, cached files and launcher availability can all change between
     // screens. A failed lookup must not be mistaken for an empty set of pinned shortcuts.
-    private suspend fun <T> readForEditor(event: String, read: suspend () -> T): T? = withContext(Dispatchers.IO) {
+    private suspend fun <T> readLauncher(event: String, read: suspend () -> T): T? = withContext(Dispatchers.IO) {
         try {
             read()
         } catch (cancel: CancellationException) {
@@ -76,7 +93,7 @@ internal class LauncherShortcuts(
         }
     }
 
-    suspend fun load() = readForEditor("shortcut.load.failed") {
+    suspend fun load() = readLauncher("shortcut.load.failed") {
         publication.withLock {
             manager.pinnedShortcuts.mapNotNull { info ->
                 val shortcut = ClipboardShortcut.parse(info.id) ?: return@mapNotNull null
@@ -85,9 +102,9 @@ internal class LauncherShortcuts(
         }
     }
 
-    suspend fun importPhoto(uri: Uri) = readForEditor("shortcut.import.failed") { icons.importPhoto(uri) }
+    suspend fun importPhoto(uri: Uri) = readLauncher("shortcut.import.failed") { icons.importPhoto(uri) }
 
-    suspend fun preview(background: Int, artwork: ShortcutArtwork) = readForEditor("shortcut.preview.failed") {
+    suspend fun preview(background: Int, artwork: ShortcutArtwork) = readLauncher("shortcut.preview.failed") {
         requireNotNull(icons.render(background, artwork))
     }
 
@@ -141,14 +158,15 @@ internal class LauncherShortcuts(
         shortcut: ClipboardShortcut,
         deviceName: String?,
         appearance: ShortcutAppearance,
-        soleDeviceAtPin: String?,
+        confirmedSoleDeviceId: String?,
     ): ShortcutInfo {
         val label = context.shortcutLabel(shortcut, deviceName, appearance)
+        val longLabel = context.shortcutLongLabel(shortcut, deviceName, appearance)
         val bitmap = requireNotNull(icons.render(appearance.background, appearance.artwork))
         val intent = Intent(context, ClipboardShortcutActivity::class.java).apply {
             action = shortcut.id
-            if (shortcut.target == ShortcutTarget.Automatic && soleDeviceAtPin != null) {
-                putExtra(ClipboardShortcut.SOLE_DEVICE, soleDeviceAtPin)
+            if (shortcut.target == ShortcutTarget.Automatic && confirmedSoleDeviceId != null) {
+                putExtra(ClipboardShortcut.SOLE_DEVICE, confirmedSoleDeviceId)
             }
             // Each tap owns a fresh transient task. Never clear the user's main app stack.
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -156,10 +174,27 @@ internal class LauncherShortcuts(
         return ShortcutInfo.Builder(context, shortcut.id)
             .setIntent(intent)
             .setShortLabel(label)
-            .setLongLabel(label)
+            .setLongLabel(longLabel)
             .setIcon(Icon.createWithAdaptiveBitmap(bitmap))
             .setExtras(appearance.extras())
             .build()
+    }
+
+    suspend fun rememberSoleDevice(shortcut: ClipboardShortcut, previousId: String?, deviceId: String): Boolean {
+        require(shortcut.target == ShortcutTarget.Automatic)
+        return readLauncher("shortcut.binding.failed") {
+            publication.withLock {
+                val launcher = manager
+                val info = launcher.pinnedShortcuts.find { it.id == shortcut.id } ?: return@withLock false
+                val intent = info.intent ?: return@withLock false
+                if (intent.getStringExtra(ClipboardShortcut.SOLE_DEVICE) != previousId) return@withLock false
+                // Only the binding changes. Keep custom artwork even if the source photo is unavailable.
+                val update = ShortcutInfo.Builder(context, shortcut.id)
+                    .setIntent(intent.putExtra(ClipboardShortcut.SOLE_DEVICE, deviceId))
+                    .build()
+                launcher.updateShortcuts(listOf(update))
+            }
+        } == true
     }
 
     suspend fun refreshLabels(deviceNames: Map<String, String>) = withContext(Dispatchers.IO) {
@@ -176,8 +211,11 @@ internal class LauncherShortcuts(
                         is ShortcutTarget.Device -> deviceNames[target.id] ?: return@mapNotNull null
                     }
                     val label = context.shortcutLabel(shortcut, name, style)
-                    if (info.shortLabel?.toString() == label) return@mapNotNull null
-                    ShortcutInfo.Builder(context, info.id).setShortLabel(label).setLongLabel(label).build()
+                    val longLabel = context.shortcutLongLabel(shortcut, name, style)
+                    if (info.shortLabel?.toString() == label && info.longLabel?.toString() == longLabel) {
+                        return@mapNotNull null
+                    }
+                    ShortcutInfo.Builder(context, info.id).setShortLabel(label).setLongLabel(longLabel).build()
                 }
                 icons.prune(used)
                 if (updates.isEmpty()) return@withLock

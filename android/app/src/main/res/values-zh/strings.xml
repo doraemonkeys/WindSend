@@ -13,6 +13,7 @@
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">无法保持后台运行，请在传输历史中查看结果。</string>
     <string name="shortcut_source_hint">若原文件无法访问，请重新复制文件，再选择“发送当前剪贴板”。</string>
+    <string name="shortcut_retry_files">重试原文件</string>
     <string name="shortcut_retry_original">重试原内容</string>
     <string name="shortcut_send_current">发送当前剪贴板</string>
     <string name="shortcut_customize">自定义%1$s</string>
@@ -29,7 +30,13 @@
     <string name="shortcut_upload">推送剪贴板</string>
     <string name="shortcut_download">获取剪贴板</string>
     <string name="shortcut_device_label">%1$s · %2$s</string>
-    <string name="shortcut_automatic_hint">仅在添加时和现在都只配对了同一台设备时直接执行，其他情况先选设备。</string>
+    <string name="shortcut_auto_send">自动推送</string>
+    <string name="shortcut_auto_get">自动获取</string>
+    <string name="shortcut_choose_send">选择后推送</string>
+    <string name="shortcut_choose_get">选择后获取</string>
+    <string name="shortcut_remember_sole">以后仅有「%1$s」时自动使用</string>
+    <string name="shortcut_remember_failed">未能保存自动选择，本次仍使用所选设备。</string>
+    <string name="shortcut_automatic_hint">仅有一台已确认的设备时自动使用，否则先选设备。</string>
     <string name="shortcut_direct_hint">固定使用「%1$s」，无需选择设备</string>
     <string name="shortcut_reset">恢复默认</string>
     <string name="shortcut_name">快捷方式名称</string>

@@ -14,42 +14,69 @@ import kotlinx.coroutines.flow.update
  */
 class ActiveTransferRegistry {
     private val lock = Any()
-    private val jobs = mutableMapOf<String, Entry>()
+    // Membership controls cancellation. Only file transfers occupy a device slot, and
+    // a clipboard request only needs the foreground service after its window leaves.
+    private data class Member(val deviceId: String, val job: Job)
+    private val members = mutableMapOf<TransferId, Member>()
+    private val serviceGrants = mutableMapOf<TransferId, ReadGrantCandidates>()
+    private var session: ForegroundSessionId? = null
     private val states = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = states.asStateFlow()
-
-    // A clipboard response may still be text. Keep service membership separate from
-    // device file slots so waiting for it cannot reject a simultaneous file transfer.
-    private val preparations = mutableMapOf<TransferId, Entry>()
     private val preparing = MutableStateFlow<Map<TransferId, ActiveTransferState>>(emptyMap())
     internal val serviceChanges = combine(activeTransfers, preparing) { _, _ -> Unit }
-
-    private fun currentSessionId() = jobs.values.firstOrNull()?.sessionId ?: preparations.values.firstOrNull()?.sessionId
 
     private fun serviceTransfers(): Collection<ActiveTransferState> =
         if (preparing.value.isEmpty()) states.value.values else states.value.values + preparing.value.values
 
-    internal fun trackPreparation(state: ActiveTransferState, job: Job, onReleased: () -> Unit): () -> Unit {
+    private fun joinService(id: TransferId, grants: ReadGrantCandidates) {
+        if (session == null) session = ForegroundSessionId(id.value)
+        serviceGrants[id] = grants
+    }
+
+    private fun leaveService(id: TransferId) {
+        serviceGrants.remove(id)
+        if (serviceGrants.isEmpty()) session = null
+    }
+
+    internal fun registerRequest(
+        state: ActiveTransferState,
+        job: Job,
+        onReleased: () -> Unit,
+    ): ClipboardRequestRegistration {
         val id = state.transferId
-        synchronized(lock) {
-            val session = currentSessionId() ?: ForegroundSessionId(id.value)
-            preparations[id] = Entry(id, session, job, ReadGrantCandidates.None)
-            preparing.value += id to state
-        }
-        // A file transfer claims its own slot before this job returns. The foreground
-        // service therefore retains its session across the response/transfer boundary.
-        fun release() {
+        synchronized(lock) { members[id] = Member(state.deviceId, job) }
+        fun detach(remove: Boolean) {
             synchronized(lock) {
-                if (preparations.remove(id) == null) return
+                if (remove) members.remove(id)
+                if (id !in serviceGrants) return
+                leaveService(id)
                 preparing.value -= id
             }
             onReleased()
         }
-        val subscription = job.invokeOnCompletion { release() }
-        return {
-            subscription.dispose()
-            release()
-        }
+        // File admission precedes release, preserving the service session across a late reply.
+        val subscription = job.invokeOnCompletion { detach(true) }
+        return ClipboardRequestRegistration(
+            protect = { promote ->
+                synchronized(lock) {
+                    if (id !in members || !job.isActive) return@ClipboardRequestRegistration false
+                    joinService(id, ReadGrantCandidates.None)
+                    preparing.value += id to state
+                }
+                var accepted = false
+                try {
+                    accepted = promote(id)
+                    accepted
+                } finally {
+                    // A rejected handoff stays cancellable by device even without a service.
+                    if (!accepted) detach(false)
+                }
+            },
+            release = {
+                subscription.dispose()
+                detach(true)
+            },
+        )
     }
 
     internal fun claim(
@@ -57,19 +84,18 @@ class ActiveTransferRegistry {
         readGrants: ReadGrantCandidates,
         createLazyJob: () -> Job,
     ): Job? = synchronized(lock) {
-        if (initial.deviceId in jobs) return null
-        // The first UUID is already unique across idle gaps. Its session outlives that
-        // transfer if other devices are still busy, including during a conflated handoff.
-        val sessionId = currentSessionId() ?: ForegroundSessionId(initial.transferId.value)
+        if (initial.deviceId in states.value) return null
         val job = createLazyJob()
-        jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, readGrants)
+        members[initial.transferId] = Member(initial.deviceId, job)
+        joinService(initial.transferId, readGrants)
         states.update { it + (initial.deviceId to initial) }
         job
     }
 
     internal fun release(deviceId: String, transferId: TransferId): Unit = synchronized(lock) {
-        if (jobs[deviceId]?.transferId != transferId) return
-        jobs.remove(deviceId)
+        if (states.value[deviceId]?.transferId != transferId) return
+        members.remove(transferId)
+        leaveService(transferId)
         states.update { it - deviceId }
     }
 
@@ -88,27 +114,33 @@ class ActiveTransferRegistry {
     // StateFlow can conflate an empty interval with a replacement on the same device.
     // Read identity and progress together without flattening the URI list on every tick.
     internal fun transfersFor(sessionId: ForegroundSessionId): Collection<ActiveTransferState> = synchronized(lock) {
-        if (currentSessionId() == sessionId) serviceTransfers() else emptyList()
+        if (session == sessionId) serviceTransfers() else emptyList()
     }
 
     fun foregroundSession(): ForegroundTransferSession? = synchronized(lock) {
-        val sessionId = currentSessionId() ?: return null
+        val sessionId = session ?: return null
         ForegroundTransferSession(
             sessionId = sessionId,
             transfers = serviceTransfers(),
-            grantsByTransfer = (jobs.values + preparations.values).associate { it.transferId to it.readGrants },
+            grantsByTransfer = serviceGrants.toMap(),
         )
     }
 
     internal fun cancelDevice(deviceId: String) {
-        synchronized(lock) { jobs[deviceId]?.job }?.cancelByUser()
+        val targets = synchronized(lock) { members.values.filter { it.deviceId == deviceId }.map { it.job } }
+        targets.forEach { it.cancelByUser() }
+    }
+
+    // A fading progress row may still refer to a completed job on the same device.
+    internal fun cancelTransfer(transferId: TransferId) {
+        cancelTransfers(setOf(transferId))
     }
 
     internal fun cancelTransfers(transferIds: Set<TransferId>): Int {
         // Select once under the lock. Cancelling a lazy job can synchronously release its
         // device and admit a replacement, which must never inherit the original request.
         val targets = synchronized(lock) {
-            (jobs.values + preparations.values).mapNotNull { if (it.transferId in transferIds) it.job else null }
+            transferIds.mapNotNull { members[it]?.job }
         }
         targets.forEach { it.cancelByUser() }
         return targets.size
@@ -116,21 +148,19 @@ class ActiveTransferRegistry {
 
     internal fun cancelSessionOnTimeout(sessionId: ForegroundSessionId) {
         val targets = synchronized(lock) {
-            if (currentSessionId() != sessionId) return
-            (jobs.values + preparations.values).map { it.job }
+            if (session != sessionId) return
+            serviceGrants.keys.mapNotNull { members[it]?.job }
         }
         targets.forEach { it.cancel(CancellationException("Transfer foreground service timed out")) }
     }
 
     private fun Job.cancelByUser() = cancel(CancellationException("Transfer cancelled by user"))
-
-    private data class Entry(
-        val transferId: TransferId,
-        val sessionId: ForegroundSessionId,
-        val job: Job,
-        val readGrants: ReadGrantCandidates,
-    )
 }
+
+internal class ClipboardRequestRegistration(
+    val protect: ((TransferId) -> Boolean) -> Boolean,
+    val release: () -> Unit,
+)
 
 class ForegroundTransferSession(
     val sessionId: ForegroundSessionId,

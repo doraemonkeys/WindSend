@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.ui.device.DeviceIdentity
 import com.doraemon.windsend.ui.device.TransferProgressStrip
 import kotlinx.coroutines.delay
@@ -74,7 +75,7 @@ fun DeviceCard(
     onTransferFile: () -> Unit,
     onTransferMedia: () -> Unit,
     onTransferFolder: () -> Unit,
-    onCancelTransfer: () -> Unit,
+    onCancelTransfer: (TransferId) -> Unit,
     onQuickText: () -> Unit,
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
@@ -182,7 +183,7 @@ fun DeviceCard(
                 if (transfer != null) {
                     TransferProgressStrip(
                         transfer = transfer,
-                        onCancel = onCancelTransfer,
+                        onCancel = { onCancelTransfer(transfer.transferId) },
                     )
                 }
             }

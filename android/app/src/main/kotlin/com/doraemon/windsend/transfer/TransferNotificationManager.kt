@@ -183,7 +183,6 @@ object TransferNotificationManager {
      * Returns `true` when posted so callers (e.g. background share handoff) can suppress redundant
      * fallback Toasts.
      */
-    @SuppressLint("MissingPermission")
     fun postCompletionNotification(
         context: Context,
         outcome: TransferOutcome,
@@ -192,82 +191,99 @@ object TransferNotificationManager {
         companionTextError: String? = null,
     ): Boolean {
         if (outcome is TransferOutcome.Cancelled) return false
-        if (!hasNotificationPermission(context)) return false
-        ensureResultsChannel(context)
-
-        val slot = (resultSequence.getAndIncrement() and Int.MAX_VALUE) % RESULT_NOTIFICATION_SLOTS
-        val notificationId = RESULT_NOTIFICATION_BASE_ID + slot
-        val requestCode = REQUEST_RESULT_BASE + slot
-
-        val (title, body, tapIntent) = when (outcome) {
-            is TransferOutcome.Success -> when (val completed = outcome.completed) {
-                is CompletedTransfer.Uploaded -> {
-                    if (!companionTextError.isNullOrBlank()) {
-                        Triple(
-                            context.getString(R.string.share_files_sent_title, outcome.deviceName),
-                            context.getString(R.string.share_companion_text_status, companionTextError),
-                            createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
-                        )
-                    } else {
-                        val text = completed.summary(context.resources, outcome.deviceName)
-                        Triple(
-                            context.getString(R.string.transfer_result_upload_done_title),
-                            text,
-                            createOpenMainAppPendingIntent(context, requestCode),
-                        )
-                    }
-                }
-
-                is CompletedTransfer.Downloaded -> {
-                    val res = completed.result
-                    val savedItems = res.savedItems
-                    val allImages = savedItems.isNotEmpty() &&
-                        savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
-                    val text = completed.summary(context.resources, outcome.deviceName)
-                    val targetPendingIntent = when {
-                        res.onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
-
-                        res.fileCount == 1 && savedItems.size == 1 -> {
-                            val item = savedItems.first()
-                            createOpenFilePendingIntent(
-                                context = context,
-                                requestCode = requestCode,
-                                uriString = item.locationUri,
-                                mimeType = item.mimeType,
+        return postResult(context) { requestCode ->
+            when (outcome) {
+                is TransferOutcome.Success -> when (val completed = outcome.completed) {
+                    is CompletedTransfer.Uploaded -> {
+                        if (!companionTextError.isNullOrBlank()) {
+                            Triple(
+                                context.getString(R.string.share_files_sent_title, outcome.deviceName),
+                                context.getString(R.string.share_companion_text_status, companionTextError),
+                                createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
+                            )
+                        } else {
+                            val text = completed.summary(context.resources, outcome.deviceName)
+                            Triple(
+                                context.getString(R.string.transfer_result_upload_done_title),
+                                text,
+                                createOpenMainAppPendingIntent(context, requestCode),
                             )
                         }
+                    }
 
-                        else -> createOpenDirectoryPendingIntent(
-                            context = context,
-                            requestCode = requestCode,
-                            customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
-                            isImagesBucket = allImages,
+                    is CompletedTransfer.Downloaded -> {
+                        val res = completed.result
+                        val savedItems = res.savedItems
+                        val allImages = savedItems.isNotEmpty() &&
+                            savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
+                        val text = completed.summary(context.resources, outcome.deviceName)
+                        val targetPendingIntent = when {
+                            res.onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
+
+                            res.fileCount == 1 && savedItems.size == 1 -> {
+                                val item = savedItems.first()
+                                createOpenFilePendingIntent(
+                                    context = context,
+                                    requestCode = requestCode,
+                                    uriString = item.locationUri,
+                                    mimeType = item.mimeType,
+                                )
+                            }
+
+                            else -> createOpenDirectoryPendingIntent(
+                                context = context,
+                                requestCode = requestCode,
+                                customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
+                                isImagesBucket = allImages,
+                            )
+                        }
+                        Triple(
+                            context.getString(R.string.transfer_result_download_done_title),
+                            text,
+                            targetPendingIntent,
                         )
                     }
+                }
+
+                is TransferOutcome.Failed -> {
+                    val titleRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
+                        R.string.transfer_result_download_failed_title
+                    } else {
+                        R.string.transfer_result_upload_failed_title
+                    }
                     Triple(
-                        context.getString(R.string.transfer_result_download_done_title),
-                        text,
-                        targetPendingIntent,
+                        context.getString(titleRes, outcome.deviceName ?: context.getString(R.string.transfer_target_device)),
+                        UserErrorMessageMapper.formatTransferFailure(context.resources, outcome),
+                        createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
                     )
                 }
-            }
 
-            is TransferOutcome.Failed -> {
-                val titleRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
-                    R.string.transfer_result_download_failed_title
-                } else {
-                    R.string.transfer_result_upload_failed_title
-                }
-                Triple(
-                    context.getString(titleRes, outcome.deviceName ?: context.getString(R.string.transfer_target_device)),
-                    UserErrorMessageMapper.formatTransferFailure(context.resources, outcome),
-                    createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
-                )
+                is TransferOutcome.Cancelled -> return false
             }
+        }
+    }
 
-            is TransferOutcome.Cancelled -> return false
+    internal fun postClipboardNotification(context: Context, peer: String, message: String): Boolean =
+        postResult(context) { code ->
+            Triple(peer, message, createOpenMainAppPendingIntent(context, code))
         }
 
+    // hasNotificationPermission checks POST_NOTIFICATIONS for both paths. A revocation
+    // between that check and notify() also returns false so the UI can deliver the result.
+    @SuppressLint("MissingPermission")
+    private inline fun postResult(
+        context: Context,
+        describe: (Int) -> Triple<String, String, PendingIntent>,
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureResultsChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (manager.getNotificationChannel(RESULTS_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+        val slot = (resultSequence.getAndIncrement() and Int.MAX_VALUE) % RESULT_NOTIFICATION_SLOTS
+        val notificationId = RESULT_NOTIFICATION_BASE_ID + slot
+        val (title, body, tapIntent) = describe(REQUEST_RESULT_BASE + slot)
         val notification = NotificationCompat.Builder(context, RESULTS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_devices)
             .setContentTitle(title)

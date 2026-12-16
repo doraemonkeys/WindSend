@@ -83,6 +83,12 @@ internal data class ShortcutAppearance(
     }
 }
 
+// Launchers truncate at the end. The recipient must survive even on a narrow grid.
+internal fun TransferDirection.deviceLabel(name: String): String = when (this) {
+    TransferDirection.UPLOAD -> "$name \u2191"
+    TransferDirection.DOWNLOAD -> "$name \u2193"
+}
+
 internal val TransferDirection.glyph: Int
     get() = if (this == TransferDirection.UPLOAD) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
 

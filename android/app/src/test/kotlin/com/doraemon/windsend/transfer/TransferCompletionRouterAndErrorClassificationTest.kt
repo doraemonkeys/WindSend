@@ -10,24 +10,27 @@ import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.discovery.DiscoveryException
+import com.doraemon.windsend.runtime.AppCompletion
+import com.doraemon.windsend.runtime.ClipboardOutcome
+import com.doraemon.windsend.runtime.CompletionRouter
 import com.doraemon.windsend.ui.diagnostics.DiagnosticLogSource
 import com.doraemon.windsend.ui.diagnostics.resolveInitialDiagnosticSource
-import kotlinx.coroutines.CancellationException
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlinx.coroutines.CancellationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 class TransferCompletionRouterAndErrorClassificationTest {
     @Test
     fun routesForegroundCompletionsWithoutNotificationAndBackgroundWithoutForegroundQueue() {
         var isMainResumed = true
-        val postedBackground = mutableListOf<TransferOutcome>()
-        val router = TransferCompletionRouter(
+        val postedBackground = mutableListOf<AppCompletion>()
+        val router = CompletionRouter(
             isMainActivityResumed = { isMainResumed },
             postBackgroundNotification = { outcome ->
                 postedBackground.add(outcome)
@@ -36,36 +39,36 @@ class TransferCompletionRouterAndErrorClassificationTest {
             maxPendingEvents = 3,
         )
 
-        val fg1 = sampleFailureEvent("t-1")
+        val fg1 = AppCompletion.Files(sampleFailureEvent("t-1"))
         val fg2 = sampleFailureEvent("t-2")
         router.route(fg1)
-        router.route(fg2)
-        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
+        router.route(AppCompletion.Files(fg2))
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
         assertTrue("Resumed MainActivity must not fire duplicate notifications", postedBackground.isEmpty())
 
         // Background transfer posts notification ONLY and never leaks into foreground pending queue.
         isMainResumed = false
         val bg = sampleFailureEvent("t-bg")
-        router.route(bg)
+        router.route(AppCompletion.Files(bg))
         assertEquals(1, postedBackground.size)
-        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
+        assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
 
         // Acknowledge consumes only the matching event.
-        router.acknowledge(fg1.transferId)
-        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { it.transferId.value })
+        router.acknowledge(fg1)
+        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
 
         // Bounded queue drops oldest entries cleanly when exceeding capacity.
         isMainResumed = true
-        router.route(sampleFailureEvent("t-3"))
-        router.route(sampleFailureEvent("t-4"))
-        router.route(sampleFailureEvent("t-5"))
-        assertEquals(listOf("t-3", "t-4", "t-5"), router.pendingForegroundEvents.value.map { it.transferId.value })
+        router.route(AppCompletion.Files(sampleFailureEvent("t-3")))
+        router.route(AppCompletion.Files(sampleFailureEvent("t-4")))
+        router.route(AppCompletion.Files(sampleFailureEvent("t-5")))
+        assertEquals(listOf("t-3", "t-4", "t-5"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
     }
 
     @Test
     fun fallsBackToForegroundQueueWhenBackgroundNotificationCannotBePostedExceptCancelled() {
-        val postedBackground = mutableListOf<TransferOutcome>()
-        val router = TransferCompletionRouter(
+        val postedBackground = mutableListOf<AppCompletion>()
+        val router = CompletionRouter(
             isMainActivityResumed = { false },
             postBackgroundNotification = { outcome ->
                 postedBackground.add(outcome)
@@ -83,14 +86,29 @@ class TransferCompletionRouterAndErrorClassificationTest {
                 diagnosticOpId = "op-cancel",
             ),
         )
-        router.route(failedEvent)
-        router.route(cancelledEvent)
+        router.route(AppCompletion.Files(failedEvent))
+        router.route(AppCompletion.Files(cancelledEvent))
 
         assertEquals(2, postedBackground.size)
         assertEquals(
             listOf("t-bg-fail"),
-            router.pendingForegroundEvents.value.map { it.transferId.value },
+            router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value },
         )
+    }
+
+    @Test
+    fun clipboardAndFileResultsShareTheSameFallbackAndAcknowledgementOrder() {
+        var allowed = false
+        val router = CompletionRouter({ false }, { allowed })
+        val clip = AppCompletion.Clipboard("op", "Laptop", ClipboardOutcome.Pushed)
+        val file = AppCompletion.Files(sampleFailureEvent("file"))
+        router.route(clip)
+        router.route(file)
+        allowed = true
+        router.route(clip.copy(opId = "posted"))
+        assertEquals(listOf(clip, file), router.pendingForegroundEvents.value)
+        router.acknowledge(clip)
+        assertEquals(listOf(file), router.pendingForegroundEvents.value)
     }
 
     @Test

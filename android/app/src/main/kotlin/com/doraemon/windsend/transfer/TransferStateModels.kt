@@ -4,8 +4,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.UploadResult
-import kotlinx.coroutines.Deferred
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Deferred
 
 @JvmInline
 value class TransferId(val value: String)
@@ -118,13 +118,15 @@ class TransferHandle internal constructor(
 ) {
     fun cancel() = cancelAction()
 
-    // The window may leave after the IO job finished but before its continuation runs.
-    // Cancellation of an outstanding await must leave ownership available for handoff.
     private val release = AtomicReference(onRelease)
+
+    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
+
+    // Observing a result never consumes its delivery right. A window claims that right
+    // only when it can present the result, after its cancellable await has resumed.
+    fun claimCompletion(): Boolean = release.getAndSet(null) != null
 
     fun releaseToApplication() {
         release.getAndSet(null)?.invoke()
     }
-
-    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await().also { release.set(null) }
 }

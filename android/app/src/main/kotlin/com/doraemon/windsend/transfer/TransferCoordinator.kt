@@ -22,19 +22,18 @@ import com.doraemon.windsend.protocol.transfer.DownloadPlan
 import com.doraemon.windsend.protocol.transfer.FileDownloader
 import com.doraemon.windsend.protocol.transfer.FileUploader
 import com.doraemon.windsend.protocol.transfer.SessionConnector
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Application-scoped coordinator owning active upload and download lifecycles independently of
@@ -68,29 +67,6 @@ class TransferCoordinator(
 
     private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
     val completionEvents: SharedFlow<TransferCompletionEvent> = _completionEvents.asSharedFlow()
-
-    internal fun protectClipboardRequest(
-        device: DeviceProfile,
-        direction: TransferDirection,
-        job: Job,
-        opId: String,
-        promote: (TransferId) -> Boolean,
-    ): Boolean {
-        val id = TransferId(UUID.randomUUID().toString())
-        val state = ActiveTransferState(
-            id, device.id, device.name, direction, TransferPhase.PREPARING, TransferStartKind.CLIPBOARD_REQUEST,
-        )
-        val release = registry.trackPreparation(state, job) { notifyLifecycleChanged(id, opId) }
-        // Rejected voluntary handoffs leave the same job interactive. Do not publish
-        // a second preparation if the user retries or the response becomes a file.
-        var accepted = false
-        try {
-            accepted = promote(id)
-            return accepted
-        } finally {
-            if (!accepted) release()
-        }
-    }
 
     fun startUpload(
         deviceId: String,
@@ -145,12 +121,6 @@ class TransferCoordinator(
                 plan = plan,
             )
         }
-    }
-
-    fun cancelDeviceTransfer(deviceId: String) = registry.cancelDevice(deviceId)
-
-    fun cancelTransfer(transferId: TransferId) {
-        registry.cancelTransfers(setOf(transferId))
     }
 
     private fun resolveProfile(deviceId: String): DeviceProfile? =
@@ -308,7 +278,7 @@ class TransferCoordinator(
         }
         job.start()
 
-        return handle { cancelTransfer(transferId) }
+        return handle { registry.cancelTransfer(transferId) }
     }
 
     private suspend fun executeUpload(

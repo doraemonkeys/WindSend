@@ -11,13 +11,16 @@ import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.platform.publishIfCurrent
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
+import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardReceiver
 import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -26,8 +29,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import kotlin.coroutines.coroutineContext
 
 class MainActionSessionTest {
     private val peer = DeviceProfile("id", "Desktop", "127.0.0.1", secretKeyHex = "key", trustedCertificatePem = "cert")
@@ -35,18 +36,13 @@ class MainActionSessionTest {
     private var now = 100L
 
     private fun session(
-        copy: suspend (ClipboardRequest) -> ClipboardActionResult = { error("unexpected copy") },
-        push: suspend (String) -> ClipboardActionResult = { error("unexpected push") },
+        copy: suspend (ClipboardRequest) -> ClipboardActionResult.Copy = { error("unexpected copy") },
+        push: suspend (String) -> ClipboardActionResult.Push = { error("unexpected push") },
         swap: suspend (ClipboardRequest) -> ClipboardReceipt = { error("unexpected swap") },
         ping: suspend (String) -> Unit = { error("unexpected ping") },
         clipboard: RemoteClipboard = RemoteClipboard { _, _ -> error("unexpected publish") },
     ) = MainActionSession(
-        diagnostics, { direction, request ->
-            when (direction) {
-                TransferDirection.DOWNLOAD -> copy(request)
-                TransferDirection.UPLOAD -> push(request.deviceId)
-            }
-        }, swap, ping, clipboard, Dispatchers.Unconfined,
+        diagnostics, copy, push, swap, ping, clipboard, Dispatchers.Unconfined,
     ) { now }
 
     @Test
@@ -82,6 +78,27 @@ class MainActionSessionTest {
             )
             actions.close()
         }
+    }
+
+    @Test
+    fun backgroundReceiptOffersTheSavedClipWithoutAutomaticallyReplacingTheClipboard() {
+        val writes = mutableListOf<Pair<RemoteClip, Long>>()
+        val actions = session(clipboard = RemoteClipboard { clip, at ->
+            writes += clip to at
+            ClipboardWriteResult.WRITTEN
+        })
+        val clip = RemoteClip.Text("saved")
+        val receipt = ClipboardReceipt.Received(clip, ClipboardWriteResult.UNVERIFIED_CLIP)
+        actions.showClipboardCompletion(AppCompletion.Clipboard("shortcut", peer.name, ClipboardOutcome.Received(receipt)))
+        val message = actions.feedback?.message as FeedbackMessage.Clipboard
+        assertEquals("shortcut", message.opId)
+        assertTrue(writes.isEmpty())
+
+        now++
+        actions.copyReceived(checkNotNull(message.copyTarget))
+        assertEquals(listOf(clip to now), writes)
+        assertNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
+        actions.close()
     }
 
     @Test

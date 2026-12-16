@@ -66,7 +66,8 @@ class TransferServiceLifecycleTest {
         val f = Fixture(backgroundScope)
         val job = Job()
         var released = 0
-        f.registry.trackPreparation(first.copy(phase = TransferPhase.PREPARING), job) { released++ }
+        val request = f.registry.registerRequest(first.copy(phase = TransferPhase.PREPARING), job) { released++ }
+        assertTrue(request.protect { true })
         assertTrue(f.registry.activeTransfers.value.isEmpty())
         f.service.start(firstSession, 1)
         runCurrent()
@@ -86,7 +87,7 @@ class TransferServiceLifecycleTest {
         val f = Fixture(backgroundScope)
         val file = f.claim(first)
         val pending = Job()
-        f.registry.trackPreparation(replacement, pending) {}
+        f.registry.registerRequest(replacement, pending) {}.protect { true }
         assertEquals(1, f.registry.cancelTransfers(setOf(replacement.transferId)))
         assertTrue(pending.isCancelled)
         assertTrue(file.isActive)

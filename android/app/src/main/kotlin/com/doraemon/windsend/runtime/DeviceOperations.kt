@@ -28,12 +28,13 @@ import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferCoordinator
-import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferStartKind
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 /**
  * Coordinates device CRUD, pairing, clipboard operations, relay testing/push, and background LAN
@@ -55,7 +56,7 @@ class DeviceOperations(
     private val shareShortcuts: ShareShortcutPublisher = ShareShortcutPublisher.NoOp,
     private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit = {},
     private val onDeviceUpdated: (DeviceProfile) -> Unit = {},
-    private val onDeviceDeleted: (String) -> Unit = {},
+    private val onDeviceDeleted: (String) -> Unit,
 ) {
     // A text request should reach the peer before paying for file engines or history storage.
     private val uploadResolver by uploadResolver
@@ -151,7 +152,6 @@ class DeviceOperations(
 
     suspend fun deleteDevice(deviceId: String) {
         onDeviceDeleted(deviceId)
-        transferCoordinator.cancelDeviceTransfer(deviceId)
         deviceRepository.delete(deviceId)
         runtimeRegistry.remove(deviceId)
         settingsStore.onDeviceDeleted(deviceId)
@@ -235,18 +235,13 @@ class DeviceOperations(
         }
     }
 
-    suspend fun runClipboardAction(
-        direction: TransferDirection,
-        request: ClipboardRequest,
-    ): ClipboardActionResult = when (direction) {
-        TransferDirection.UPLOAD -> pushClipboardToDevice(request.deviceId, clipboardBridge.readContent())
-        TransferDirection.DOWNLOAD -> copyFromDevice(request)
-    }
+    internal suspend fun pushCurrentClipboard(deviceId: String): ClipboardActionResult.Push =
+        pushClipboardToDevice(deviceId, clipboardBridge.readContent())
 
     internal suspend fun copyFromDevice(
         request: ClipboardRequest,
         completion: CompletionDestination = CompletionDestination.APPLICATION,
-    ): ClipboardActionResult {
+    ): ClipboardActionResult.Copy {
         val (deviceId, requestedAtMillis) = request
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
@@ -261,6 +256,11 @@ class DeviceOperations(
             client.copy(profile = profile, localDeviceName = localName)
         }
 
+        // A device can be removed while the peer is building its response.
+        coroutineContext.ensureActive()
+        if (deviceRepository.findById(deviceId) == null) {
+            throw CancellationException("Clipboard peer removed")
+        }
         return when (payload) {
             is CopyPayload.Text -> clipboardReceiver.text(request, peerDeviceName, payload.text)
             is CopyPayload.Image -> clipboardReceiver.image(request, peerDeviceName, payload.fileName, payload.pngBytes)
@@ -312,7 +312,7 @@ class DeviceOperations(
         deviceId: String,
         content: LocalClipboardContent,
         completion: CompletionDestination = CompletionDestination.APPLICATION,
-    ): ClipboardActionResult {
+    ): ClipboardActionResult.Push {
         return when (content) {
             LocalClipboardContent.Empty -> ClipboardActionResult.EmptyLocal
 

@@ -9,6 +9,7 @@ import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
@@ -19,13 +20,13 @@ import com.doraemon.windsend.ui.home.FeedbackShareTarget
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import kotlinx.coroutines.CancellationException
 
-internal fun ShortcutResult.fileActions(resources: Resources, settings: AppUiSettings): ActionFeedback? {
-    if (this is ShortcutResult.Files && outcome.completed is CompletedTransfer.Downloaded) {
+internal fun ClipboardOutcome.fileActions(resources: Resources, settings: AppUiSettings): ActionFeedback? {
+    if (this is ClipboardOutcome.Files && outcome.completed is CompletedTransfer.Downloaded) {
         return HomeFeedbackMapper.fromTransferOutcome(
             resources, outcome, settings.fileSaveTreeUri, settings.imageSaveTreeUri,
         ).takeIf { it.hasVisibleActions(false) }
     }
-    val received = (this as? ShortcutResult.Received)?.receipt as? ClipboardReceipt.Received
+    val received = (this as? ClipboardOutcome.Received)?.receipt as? ClipboardReceipt.Received
     val image = received?.clip as? RemoteClip.File ?: return null
     val uri = image.uri.toUri()
     return ActionFeedback(
@@ -36,10 +37,10 @@ internal fun ShortcutResult.fileActions(resources: Resources, settings: AppUiSet
     )
 }
 
-internal val ShortcutResult.canCopy: Boolean
+internal val ClipboardOutcome.canCopy: Boolean
     get() = when (this) {
-        is ShortcutResult.Received -> receipt is ClipboardReceipt.Received && receipt.write != ClipboardWriteResult.WRITTEN
-        is ShortcutResult.Files -> {
+        is ClipboardOutcome.Received -> receipt is ClipboardReceipt.Received && receipt.write != ClipboardWriteResult.WRITTEN
+        is ClipboardOutcome.Files -> {
             val download = outcome.completed as? CompletedTransfer.Downloaded
             download != null && download.result.savedItems.size == 1 && when (download.clipboard) {
                 DownloadClipboardResult.FAILED, DownloadClipboardResult.NEWER_CLIP,
@@ -51,13 +52,13 @@ internal val ShortcutResult.canCopy: Boolean
     }
 
 // A new tap authorizes only a local write. Never issue another network request for a saved result.
-internal suspend fun ShortcutResult.copySaved(
+internal suspend fun ClipboardOutcome.copySaved(
     clipboard: RemoteClipboard,
     downloads: DownloadClipboard,
     atMillis: Long,
     diagnostics: DiagnosticRecorder,
     sessionId: String,
-): ShortcutResult {
+): ClipboardOutcome {
     if (!canCopy) return this
     suspend fun <T> publish(failed: T, write: suspend () -> T): T = try {
         write()
@@ -75,12 +76,12 @@ internal suspend fun ShortcutResult.copySaved(
     }
 
     return when (this) {
-        is ShortcutResult.Received -> {
+        is ClipboardOutcome.Received -> {
             val received = receipt as? ClipboardReceipt.Received ?: return this
             val write = publish(ClipboardWriteResult.FAILED) { clipboard.publish(received.clip, atMillis) }
             copy(receipt = received.copy(write = write))
         }
-        is ShortcutResult.Files -> {
+        is ClipboardOutcome.Files -> {
             val download = outcome.completed as? CompletedTransfer.Downloaded ?: return this
             val write = publish(DownloadClipboardResult.FAILED) {
                 downloads.publish(download.result.savedItems.single(), atMillis)

@@ -28,11 +28,14 @@ import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
+import com.doraemon.windsend.platform.AppLanguage
+import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.platform.NetworkRouting
 import com.doraemon.windsend.platform.ProcessForegroundTracker
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceRuntimeRegistry
 import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.discovery.NioLanTcpProber
@@ -48,16 +51,20 @@ import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferRegistry
+import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.CompletionDestination
-import com.doraemon.windsend.transfer.TransferCompletionEvent
-import com.doraemon.windsend.transfer.TransferCompletionRouter
 import com.doraemon.windsend.transfer.TransferCoordinator
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferNotificationManager
+import com.doraemon.windsend.transfer.TransferPhase
 import com.doraemon.windsend.transfer.TransferStartKind
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -68,8 +75,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lightweight composition root created in `Application.onCreate()`.
@@ -178,20 +183,59 @@ class AppGraph(
         },
         currentSession = transferRegistry::foregroundSession,
     )
-    val transferCompletionRouter: TransferCompletionRouter = TransferCompletionRouter(
+
+    // A text-only shortcut shouldn't construct the file engines just to track cancellation.
+    internal fun registerClipboardRequest(device: DeviceProfile, direction: TransferDirection, job: Job, opId: String) =
+        transferRegistry.registerRequest(
+            ActiveTransferState(
+                TransferId(UUID.randomUUID().toString()), device.id, device.name, direction,
+                TransferPhase.PREPARING, TransferStartKind.CLIPBOARD_REQUEST,
+            ),
+            job,
+        ) {
+            runCatching(transferForegroundController::onTransferLifecycleChanged).onFailure { error ->
+                diagnostics.record(
+                    level = DiagnosticLevel.WARN, stage = DiagnosticStage.TRANSFER, opId = opId,
+                    event = "shortcut.release.failed", fields = mapOf("errorType" to error.javaClass.simpleName),
+                )
+            }
+        }
+
+    internal val completions = CompletionRouter(
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
-        postBackgroundNotification = { outcome ->
+        postBackgroundNotification = { completion ->
             val current = settings.value
-            TransferNotificationManager.postCompletionNotification(
-                context = applicationContext,
-                outcome = outcome,
-                fileSaveTreeUri = current.fileSaveTreeUri,
-                imageSaveTreeUri = current.imageSaveTreeUri,
-            )
+            try {
+                // The Application can still have system resources when the Activity uses an app locale.
+                val context = if (current.appLanguage == AppLanguage.FOLLOW_SYSTEM) applicationContext else {
+                    applicationContext.createConfigurationContext(
+                        AppLocaleManager.localizedConfiguration(applicationContext.resources.configuration, current.appLanguage),
+                    )
+                }
+                when (completion) {
+                    is AppCompletion.Files -> TransferNotificationManager.postCompletionNotification(
+                        context, completion.event.outcome, current.fileSaveTreeUri, current.imageSaveTreeUri,
+                    )
+                    is AppCompletion.Clipboard -> TransferNotificationManager.postClipboardNotification(
+                        context, completion.peer, completion.result.message(context.resources),
+                    )
+                }
+            } catch (error: RuntimeException) {
+                diagnostics.record(
+                    level = DiagnosticLevel.WARN,
+                    stage = DiagnosticStage.UI,
+                    event = "completion.notification.failed",
+                    opId = (completion as? AppCompletion.Clipboard)?.opId,
+                    fields = mapOf("errorType" to error.javaClass.simpleName),
+                )
+                false
+            }
         },
     )
-    val pendingForegroundTransferCompletions: StateFlow<List<TransferCompletionEvent>> =
-        transferCompletionRouter.pendingForegroundEvents
+
+    internal fun reportClipboardCompletion(result: AppCompletion.Clipboard) {
+        backgroundScope.launch { completions.route(result) }
+    }
 
     val clipboardBridge: AndroidClipboardBridge by lazy {
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
@@ -315,7 +359,7 @@ class AppGraph(
             registry = transferRegistry,
             onTransferLifecycleChanged = transferForegroundController::onTransferLifecycleChanged,
             diagnostics = diagnostics,
-            onCompletionEvent = transferCompletionRouter::route,
+            onCompletionEvent = { completions.route(AppCompletion.Files(it)) },
             historyRecorder = transferHistory,
         )
     }
@@ -365,6 +409,7 @@ class AppGraph(
                 }
             },
             onDeviceDeleted = { deviceId ->
+                transferRegistry.cancelDevice(deviceId)
                 if (clipboardSyncStoreDelegate.isInitialized()) {
                     clipboardSyncStore.closeForDevice(deviceId)
                 }
@@ -520,10 +565,6 @@ class AppGraph(
         }
     }
 
-    fun acknowledgeForegroundTransferCompletion(transferId: TransferId) {
-        transferCompletionRouter.acknowledge(transferId)
-    }
-
     fun startFileUpload(
         deviceId: String,
         uris: List<Uri>,
@@ -582,12 +623,6 @@ class AppGraph(
             deviceName = deviceName,
             companionText = companionText,
         )
-    }
-
-    fun cancelDeviceTransfer(deviceId: String) {
-        if (transferCoordinatorDelegate.isInitialized()) {
-            transferCoordinator.cancelDeviceTransfer(deviceId)
-        }
     }
 
     fun acquireClipboardSync(deviceId: String): ClipboardSyncController? {

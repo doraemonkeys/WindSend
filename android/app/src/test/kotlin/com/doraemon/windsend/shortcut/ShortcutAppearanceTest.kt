@@ -2,13 +2,20 @@ package com.doraemon.windsend.shortcut
 
 import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
 import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import java.util.UUID
 
 class ShortcutAppearanceTest {
+    @Test
+    fun defaultLabelsLeadWithTheRecipientOnNarrowLaunchers() {
+        assertEquals("Office ↑", UPLOAD.deviceLabel("Office"))
+        assertEquals("书房 ↓", DOWNLOAD.deviceLabel("书房"))
+        assertNotEquals(UPLOAD.deviceLabel("Laptop").take(6), UPLOAD.deviceLabel("Office").take(6))
+    }
+
     @Test
     fun uncustomizedShortcutsUseDirectionDefaultsAndFollowDeviceRenames() {
         val upload = ShortcutAppearance.restore(UPLOAD, null, null, null)

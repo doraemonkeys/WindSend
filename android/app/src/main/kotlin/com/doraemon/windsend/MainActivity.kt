@@ -42,9 +42,9 @@ import com.doraemon.windsend.runtime.StartupSplashGate
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
+import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 
 internal fun extractDiagnosticsQuery(intent: Intent?): String? {
     return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
@@ -154,7 +154,6 @@ class MainActivity : ComponentActivity() {
             val startupMetrics by graph.startupMetrics.collectAsState()
             val deviceStoreState by graph.deviceStoreState.collectAsState()
             val activeTransfers by graph.activeTransfers.collectAsState()
-            val pendingTransferCompletions by graph.pendingForegroundTransferCompletions.collectAsState()
             val pendingCrashNotice by graph.pendingCrashNotice.collectAsState()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
             val deepLink = pendingDiagnosticsDeepLink.value
@@ -259,7 +258,6 @@ class MainActivity : ComponentActivity() {
                         deviceStoreState = deviceStoreState,
                         devices = devices,
                         activeTransfers = activeTransfers,
-                        pendingTransferCompletions = pendingTransferCompletions,
                         pendingCrashNotice = pendingCrashNotice,
                         onAcknowledgeCrashNotice = graph::acknowledgeCrashNotice,
                         onRequestNotificationPermission = ::requestNotificationPermissionSafely,

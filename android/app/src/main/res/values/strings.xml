@@ -13,6 +13,7 @@
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">Couldn’t keep the transfer active. Check transfer history for the result.</string>
     <string name="shortcut_source_hint">If the original file is no longer accessible, copy it again and send the current clipboard.</string>
+    <string name="shortcut_retry_files">Retry original files</string>
     <string name="shortcut_retry_original">Retry original</string>
     <string name="shortcut_send_current">Send current clipboard</string>
     <string name="shortcut_customize">Customize %1$s</string>
@@ -29,7 +30,13 @@
     <string name="shortcut_upload">Send clipboard</string>
     <string name="shortcut_download">Get clipboard</string>
     <string name="shortcut_device_label">%1$s · %2$s</string>
-    <string name="shortcut_automatic_hint">Only the sole device paired at setup can be used automatically. Otherwise you choose.</string>
+    <string name="shortcut_auto_send">Auto send</string>
+    <string name="shortcut_auto_get">Auto get</string>
+    <string name="shortcut_choose_send">Ask to send</string>
+    <string name="shortcut_choose_get">Ask to get</string>
+    <string name="shortcut_remember_sole">Use %1$s automatically when it’s the only device</string>
+    <string name="shortcut_remember_failed">Couldn’t save this preference. Using the selected device this time.</string>
+    <string name="shortcut_automatic_hint">Uses a confirmed device when it’s the only one paired. Otherwise you choose.</string>
     <string name="shortcut_direct_hint">Always use %1$s without asking</string>
     <string name="shortcut_reset">Reset</string>
     <string name="shortcut_name">Shortcut name</string>

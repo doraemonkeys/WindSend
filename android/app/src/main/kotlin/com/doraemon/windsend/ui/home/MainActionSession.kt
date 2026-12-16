@@ -13,10 +13,11 @@ import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
+import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.transfer.TransferDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +53,8 @@ internal data class FeedbackEntry(val id: Long, val message: FeedbackMessage)
  */
 internal class MainActionSession(
     private val diagnostics: DiagnosticRecorder,
-    private val clipboardAction: suspend (TransferDirection, ClipboardRequest) -> ClipboardActionResult,
+    private val copy: suspend (ClipboardRequest) -> ClipboardActionResult.Copy,
+    private val push: suspend (String) -> ClipboardActionResult.Push,
     private val swap: suspend (ClipboardRequest) -> ClipboardReceipt,
     private val ping: suspend (String) -> Unit,
     private val clipboard: RemoteClipboard,
@@ -68,6 +70,16 @@ internal class MainActionSession(
     fun runningAction(deviceId: String): HomeAction? = running[deviceId]
 
     fun postFeedback(value: ActionFeedback) = post(FeedbackMessage.Ready(value))
+
+    fun showClipboardCompletion(completion: AppCompletion.Clipboard) {
+        val message = when (val result = completion.result) {
+            ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
+            ClipboardOutcome.Pushed -> FeedbackMessage.Pushed(completion.peer)
+            is ClipboardOutcome.Received -> FeedbackMessage.Clipboard(result.receipt, completion.opId)
+            is ClipboardOutcome.Error -> FeedbackMessage.Failed(result.cause, completion.opId)
+        }
+        post(message)
+    }
 
     private fun post(message: FeedbackMessage) {
         feedback = FeedbackEntry(++sequence, message)
@@ -124,14 +136,14 @@ internal class MainActionSession(
         requestedAt: Long,
         opId: String,
     ): FeedbackMessage? = when (action) {
-        HomeAction.COPY, HomeAction.PUSH -> {
-            val direction = if (action == HomeAction.COPY) TransferDirection.DOWNLOAD else TransferDirection.UPLOAD
-            when (val result = clipboardAction(direction, ClipboardRequest(deviceId, requestedAt))) {
-                is ClipboardReceipt -> FeedbackMessage.Clipboard(result, opId)
-                ClipboardActionResult.EmptyLocal -> FeedbackMessage.EmptyClipboard
-                ClipboardActionResult.Pushed -> FeedbackMessage.Pushed(peer)
-                is ClipboardActionResult.Transfer -> null
-            }
+        HomeAction.COPY -> when (val result = copy(ClipboardRequest(deviceId, requestedAt))) {
+            is ClipboardReceipt -> FeedbackMessage.Clipboard(result, opId)
+            is ClipboardActionResult.Transfer -> null
+        }
+        HomeAction.PUSH -> when (push(deviceId)) {
+            ClipboardActionResult.EmptyLocal -> FeedbackMessage.EmptyClipboard
+            ClipboardActionResult.Pushed -> FeedbackMessage.Pushed(peer)
+            is ClipboardActionResult.Transfer -> null
         }
         HomeAction.SWAP, HomeAction.PULL_SWAP ->
             FeedbackMessage.Clipboard(swap(ClipboardRequest(deviceId, requestedAt)), opId, peer)

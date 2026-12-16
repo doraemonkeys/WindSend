@@ -1,35 +1,35 @@
-package com.doraemon.windsend.shortcut
+package com.doraemon.windsend.runtime
 
 import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
 
-internal enum class ShortcutStatus { SUCCESS, FAILURE, NOTICE, EMPTY }
+internal enum class ClipboardStatus { SUCCESS, FAILURE, NOTICE, EMPTY }
 
-internal sealed class ShortcutResult(val status: ShortcutStatus) {
-    data object Pushed : ShortcutResult(ShortcutStatus.SUCCESS)
-    data object EmptyLocal : ShortcutResult(ShortcutStatus.EMPTY)
-    data class Error(val cause: Exception) : ShortcutResult(ShortcutStatus.FAILURE)
-    data class Received(val receipt: ClipboardReceipt) : ShortcutResult(
+internal sealed class ClipboardOutcome(val status: ClipboardStatus) {
+    sealed class Immediate(status: ClipboardStatus) : ClipboardOutcome(status)
+    data object Pushed : Immediate(ClipboardStatus.SUCCESS)
+    data object EmptyLocal : Immediate(ClipboardStatus.EMPTY)
+    data class Error(val cause: Exception) : Immediate(ClipboardStatus.FAILURE)
+    data class Received(val receipt: ClipboardReceipt) : Immediate(
         when (receipt) {
-            ClipboardReceipt.Empty -> ShortcutStatus.EMPTY
+            ClipboardReceipt.Empty -> ClipboardStatus.EMPTY
             is ClipboardReceipt.Received -> if (receipt.write == ClipboardWriteResult.WRITTEN) {
-                ShortcutStatus.SUCCESS
-            } else ShortcutStatus.NOTICE
-            is ClipboardReceipt.Echo -> ShortcutStatus.NOTICE
+                ClipboardStatus.SUCCESS
+            } else ClipboardStatus.NOTICE
+            is ClipboardReceipt.Echo -> ClipboardStatus.NOTICE
         },
     )
 
-    data class Files(val outcome: TransferOutcome.Success) : ShortcutResult(outcome.status())
-    data class TransferFailed(val outcome: TransferOutcome.Failed) : ShortcutResult(ShortcutStatus.FAILURE)
+    data class Files(val outcome: TransferOutcome.Success) : ClipboardOutcome(outcome.status())
+    data class TransferFailed(val outcome: TransferOutcome.Failed) : ClipboardOutcome(ClipboardStatus.FAILURE)
 
     fun message(resources: Resources): String = when (this) {
         Pushed -> resources.getString(R.string.shortcut_pushed)
@@ -45,13 +45,13 @@ internal sealed class ShortcutResult(val status: ShortcutStatus) {
 }
 
 // A file already committed to storage must not be downloaded again to retry a clipboard write.
-private fun TransferOutcome.Success.status(): ShortcutStatus {
-    val download = completed as? CompletedTransfer.Downloaded ?: return ShortcutStatus.SUCCESS
-    if (download.result.onlySkippedEmptyDirs) return ShortcutStatus.NOTICE
+private fun TransferOutcome.Success.status(): ClipboardStatus {
+    val download = completed as? CompletedTransfer.Downloaded ?: return ClipboardStatus.SUCCESS
+    if (download.result.onlySkippedEmptyDirs) return ClipboardStatus.NOTICE
     return when (download.clipboard) {
         DownloadClipboardResult.FAILED, DownloadClipboardResult.NEWER_CLIP,
-        DownloadClipboardResult.UNVERIFIED_CLIP -> ShortcutStatus.NOTICE
-        else -> ShortcutStatus.SUCCESS
+        DownloadClipboardResult.UNVERIFIED_CLIP -> ClipboardStatus.NOTICE
+        else -> ClipboardStatus.SUCCESS
     }
 }
 
