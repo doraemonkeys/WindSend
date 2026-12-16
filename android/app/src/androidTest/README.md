@@ -9,8 +9,9 @@ adb -s $serial install -r -g app/build/outputs/apk/debug/app-debug.apk
 adb -s $serial install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 $runner = 'com.doraemon.windsend.test/androidx.test.runner.AndroidJUnitRunner'
 
-# History sheet gestures, automatic catch-up, identical external copies and manual sends
-adb -s $serial shell am instrument -w -e historySelection true -e class com.doraemon.windsend.sync.HistorySelectionTest,com.doraemon.windsend.sync.ClipboardCatchUpTest $runner
+# History selections, sync draft copy/cut, external recopy and manual sends
+$sync = 'com.doraemon.windsend.sync'
+adb -s $serial shell am instrument -w -e historySelection true -e draftSelection true -e class "$sync.HistorySelectionTest,$sync.SyncDraftSelectionTest,$sync.ClipboardCatchUpTest" $runner
 
 # Fixed-device shortcuts, transfer round trips, copy recovery and background completion
 adb -s $serial shell am instrument -w -e shortcutTransfers true -e class com.doraemon.windsend.shortcut.ShortcutTransferTest $runner

@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.ClipboardSyncUiPhase
@@ -557,13 +558,14 @@ private fun EmptySyncTimeline(
 }
 
 @Composable
-private fun SyncComposerBar(
+internal fun SyncComposerBar(
     draftText: String,
     isRunning: Boolean,
     onDraftChanged: (String) -> Unit,
     onSendCurrentClipboard: () -> Unit,
     onSendManualText: () -> Unit,
-) {
+) = ProvideAppClipboard {
+    // The foreground watcher is live while editing. Only a send action should publish draft text.
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,

@@ -26,8 +26,8 @@ internal fun ClipDescription.revision(): ClipboardRevision? {
     return timestamp.takeIf { it > 0L }?.let(ClipboardRevision::External)
 }
 
-// SelectionContainer owns range copying, including keyboard shortcuts and rich spans.
-// Keep those behaviors and use the same provenance as explicit clipboard actions.
+// Let Compose handle selection, cut and rich spans. Tag the write in the window that
+// owns the text, since a sheet or dialog can replace its parent's LocalClipboard.
 @Composable
 internal fun ProvideAppClipboard(content: @Composable () -> Unit) {
     val platform = LocalClipboard.current
