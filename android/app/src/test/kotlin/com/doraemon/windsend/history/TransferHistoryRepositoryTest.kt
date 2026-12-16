@@ -1,20 +1,32 @@
 package com.doraemon.windsend.history
 
+import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.ClipboardReceiver
+import com.doraemon.windsend.clipboard.ClipboardRequest
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.platform.RemoteClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -116,6 +128,62 @@ class TransferHistoryRepositoryTest {
         val unverified = entry.copy(inlineText = "history", textCharCount = null)
         assertEquals(HistoryTextContent.Partial("history"), repo.loadTextContent(unverified))
         assertEquals(HistoryTextContent.Unavailable, repo.loadTextContent(entry.copy(contentType = HistoryContentType.FILE)))
+    }
+
+    @Test
+    fun failedAsyncInsertCleansUpSpilledTextWithoutBlockingCopyOrLaterWrites() = runTest {
+        val failedOpId = "first-copy"
+        val spillDir = tempFolder.newFolder("failed-insert")
+        val spill = HistoryTextSpillStore(spillDir, inlineMaxBytes = 0)
+        val rows = InMemoryHistoryStore()
+        var spilledTextAtInsert: String? = null
+        val store = object : TransferHistoryStore by rows {
+            override fun insert(record: NewHistoryRecord): Long {
+                if (record.diagnosticOpId != failedOpId) return rows.insert(record)
+                // Assertions here would be caught by the repository's write failure handler.
+                spilledTextAtInsert = spill.readSpilledText(record.payloadFileName)
+                throw IOException("simulated insert failure")
+            }
+        }
+        val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repo = TransferHistoryRepository(
+            store = store,
+            spillStore = spill,
+            scope = this,
+            retentionPolicyProvider = { HistoryRetentionPolicy() },
+            diagnostics = diagnostics,
+            ioDispatcher = dispatcher,
+            writeDispatcher = dispatcher,
+        )
+        val writes = mutableListOf<RemoteClip>()
+        val receiver = ClipboardReceiver(
+            clipboard = RemoteClipboard { clip, _ -> writes += clip; ClipboardWriteResult.WRITTEN },
+            history = lazyOf(repo),
+            diagnostics = diagnostics,
+        ) { _, _ -> error("unexpected image") }
+
+        val text = "private clipboard text"
+        val receipt = withContext(DiagnosticOperationContext(failedOpId)) {
+            receiver.text(ClipboardRequest("dev"), "PC", text)
+        }
+        assertEquals(ClipboardReceipt.Received(RemoteClip.Text(text), ClipboardWriteResult.WRITTEN), receipt)
+        assertEquals(listOf(RemoteClip.Text(text)), writes)
+        assertNull(spilledTextAtInsert)
+
+        // Incoming lookups share the write queue, so a missing result here cannot be a pending insert.
+        assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText(failedOpId))
+        assertEquals(text, spilledTextAtInsert)
+        assertTrue(checkNotNull(spillDir.listFiles()).isEmpty())
+        assertEquals(0L, repo.changeVersion.value)
+        val events = diagnostics.recentEvents()
+        assertEquals(failedOpId, events.single { it.event == "history.write.failed" }.opId)
+        assertFalse(events.any { it.event == "history.recorded" })
+        assertFalse(events.any { it.toString().contains(text) })
+
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "next", "second-copy")
+        assertEquals(HistoryTextContent.Complete("next"), repo.loadIncomingText("second-copy"))
+        assertEquals(1L, repo.changeVersion.value)
     }
 
     @Test

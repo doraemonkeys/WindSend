@@ -615,10 +615,11 @@ class MainActionSessionTest {
     }
 
     @Test
-    fun onlyAnExplicitSelectionCanRecoverASwapAfterAnotherCopySucceededAndHistoryFailed() {
+    fun interruptedSwapCopiesShortTextFromMemoryOnlyOnExplicitSelection() {
         val old = RemoteClip.Text("earlier")
         val recent = RemoteClip.Text("newer")
         val writes = mutableListOf<Pair<RemoteClip, Long>>()
+        var historyReads = 0
         var swaps = 0
         val actions = session(
             swap = {
@@ -627,7 +628,7 @@ class MainActionSessionTest {
             },
             copy = { ClipboardReceipt.Received(recent, ClipboardWriteResult.WRITTEN) },
             clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
-            readIncomingText = { throw IOException("history insert failed") },
+            readIncomingText = { historyReads++; HistoryTextContent.Unavailable },
         )
         actions.start(peer, HomeAction.SWAP)
         val oldEntry = checkNotNull(actions.feedback)
@@ -647,6 +648,7 @@ class MainActionSessionTest {
         now++
         repeat(2) { actions.copyInterrupted(choice) }
         assertEquals(listOf(old to now), writes)
+        assertEquals(0, historyReads)
         assertEquals(1, swaps)
         assertTrue(actions.interruptedCopies.isEmpty())
         assertNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
