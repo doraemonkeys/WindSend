@@ -208,6 +208,7 @@ class AppGraph internal constructor(
         CompletionNotificationPublisher(applicationContext, diagnostics, notificationIntent)
     }
     internal val completions = CompletionRouter(
+        diagnostics = diagnostics,
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
         postBackgroundNotification = { completion ->
             val current = settings.value

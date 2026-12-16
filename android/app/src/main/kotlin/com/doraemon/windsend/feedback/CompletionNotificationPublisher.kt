@@ -21,6 +21,15 @@ import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import java.util.concurrent.atomic.AtomicInteger
 
+internal enum class NotificationPostResult {
+    // Android accepting a notification doesn't establish that the user saw it.
+    POSTED,
+    NOTIFICATIONS_DISABLED,
+    CHANNEL_UNAVAILABLE,
+    NO_CONTENT,
+    FAILED,
+}
+
 internal class CompletionNotificationPublisher(
     private val applicationContext: Context,
     private val diagnostics: DiagnosticRecorder,
@@ -30,7 +39,7 @@ internal class CompletionNotificationPublisher(
     // Otherwise a new clipboard result could redirect an earlier file notification.
     private val sequence = AtomicInteger()
 
-    fun post(completion: AppCompletion, directories: SaveDirectoryConfig, language: AppLanguage): Boolean =
+    fun post(completion: AppCompletion, directories: SaveDirectoryConfig, language: AppLanguage): NotificationPostResult =
         when (completion) {
             is AppCompletion.Files -> postTransfer(completion.event, directories, language)
             is AppCompletion.Clipboard -> publish(language, completion.opId, null, completion::notification)
@@ -41,9 +50,9 @@ internal class CompletionNotificationPublisher(
         directories: SaveDirectoryConfig,
         language: AppLanguage,
         companionFailure: UserErrorMessage? = null,
-    ): Boolean {
+    ): NotificationPostResult {
         val outcome = event.outcome
-        if (outcome is TransferOutcome.Cancelled) return false
+        if (outcome is TransferOutcome.Cancelled) return NotificationPostResult.NO_CONTENT
         return publish(language, outcome.diagnosticOpId, event.transferId.value) { resources ->
             outcome.notification(resources, directories, companionFailure)
         }
@@ -56,16 +65,16 @@ internal class CompletionNotificationPublisher(
         opId: String?,
         transferId: String?,
         describe: (Resources) -> CompletionNotification?,
-    ): Boolean {
+    ): NotificationPostResult {
         try {
-            if (!hasNotificationPermission(applicationContext)) return false
+            if (!hasNotificationPermission(applicationContext)) return NotificationPostResult.NOTIFICATIONS_DISABLED
             val context = if (language == AppLanguage.FOLLOW_SYSTEM) applicationContext else {
                 applicationContext.createConfigurationContext(
                     AppLocaleManager.localizedConfiguration(applicationContext.resources.configuration, language),
                 )
             }
-            if (!ensureChannel(context)) return false
-            val content = describe(context.resources) ?: return false
+            if (!ensureChannel(context)) return NotificationPostResult.CHANNEL_UNAVAILABLE
+            val content = describe(context.resources) ?: return NotificationPostResult.NO_CONTENT
             val slot = (sequence.getAndIncrement() and Int.MAX_VALUE) % NOTIFICATION_SLOTS
             val tap = PendingIntent.getActivity(
                 context, REQUEST_BASE + slot, intentFor(content.target),
@@ -81,7 +90,7 @@ internal class CompletionNotificationPublisher(
                 .setContentIntent(tap)
                 .build()
             NotificationManagerCompat.from(context).notify(NOTIFICATION_BASE + slot, notification)
-            return true
+            return NotificationPostResult.POSTED
         } catch (error: RuntimeException) {
             diagnostics.record(
                 level = DiagnosticLevel.WARN, stage = DiagnosticStage.UI,
@@ -91,7 +100,7 @@ internal class CompletionNotificationPublisher(
                     transferId?.let { put("transferId", it) }
                 },
             )
-            return false
+            return NotificationPostResult.FAILED
         }
     }
 

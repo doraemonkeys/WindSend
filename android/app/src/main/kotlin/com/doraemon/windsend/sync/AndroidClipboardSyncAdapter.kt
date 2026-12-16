@@ -29,7 +29,11 @@ sealed interface LocalClipboardCapture {
     data object Unchanged : LocalClipboardCapture
     data object Unsupported : LocalClipboardCapture
     data class TooLarge(val maxBytes: Int) : LocalClipboardCapture
-    data class Failed(val message: String?) : LocalClipboardCapture
+    // Provider messages can contain URIs or copied text. Only the error type is diagnostic.
+    class Failed(error: Exception) : LocalClipboardCapture {
+        val message = error.message
+        val errorType = error.javaClass.simpleName
+    }
 }
 
 sealed interface RemoteClipboardApplyOutcome {
@@ -131,7 +135,7 @@ class AndroidClipboardSyncAdapter(
         } catch (_: ClipboardImageTooLargeException) {
             LocalClipboardCapture.TooLarge(maxImageBytes)
         } catch (error: Exception) {
-            LocalClipboardCapture.Failed(error.message)
+            LocalClipboardCapture.Failed(error)
         }
     }
 

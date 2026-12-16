@@ -44,6 +44,13 @@ internal class InterruptedCopies(private val diagnostics: DiagnosticRecorder) {
         val opId = retained.target.opId
         val others = items.filterNot { it.target.opId == opId }
         items = listOf(retained) + others.take(MAX_INTERRUPTED_COPIES - 1)
+        if (others.size == MAX_INTERRUPTED_COPIES) {
+            diagnostics.record(
+                level = DiagnosticLevel.INFO, stage = DiagnosticStage.UI,
+                event = "ui.clipboard.copy_evicted", opId = others.last().target.opId,
+                fields = mapOf("capacity" to MAX_INTERRUPTED_COPIES.toString()),
+            )
+        }
         diagnostics.record(
             level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
             event = "ui.clipboard.copy_deferred", opId = opId,

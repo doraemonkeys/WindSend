@@ -201,6 +201,16 @@ class ShortcutSessionTest {
         assertTrue(actions.isEmpty())
     }
 
+    private fun assertTransferHandoff(session: ShortcutSession, phase: String) {
+        val events = diagnostics.recentEvents().filter { it.sessionId == session.sessionId }
+        val accepted = events.single { it.event == "shortcut.background" && it.fields["result"] == "PROTECTED" }
+        assertEquals(phase, accepted.fields["phase"])
+        val handedOff = events.single { it.event == "shortcut.handed_off" }
+        assertEquals(accepted.opId, handedOff.opId)
+        assertEquals(handle.transferId.value, handedOff.fields["transferId"])
+        assertFalse(events.any { it.event == "shortcut.cancelled" })
+    }
+
     @Test
     fun rejectedBackgroundHandoffKeepsOwnershipAndAcceptedHandoffRoutesOnlyOnce() = runTest {
         val session = session { ClipboardActionResult.Transfer(owner) }
@@ -213,9 +223,28 @@ class ShortcutSessionTest {
         assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.USER_REQUEST))
         session.close()
         assertEquals(HandoffResult.NOT_RUNNING, session.handoff(HandoffTrigger.USER_REQUEST))
+        yield()
+        assertTransferHandoff(session, "transfer")
         assertFalse(cancelled)
         assertEquals(listOf(handle.transferId), routed)
         assertEquals(ShortcutState.Background, session.state.value)
+    }
+
+    @Test
+    fun aCancelledBackgroundRequestIsStillCancelledWhenNoTransferWasReleased() = runTest {
+        val reply = CompletableDeferred<ClipboardActionResult>()
+        val session = session { reply.await() }
+        session.focusChanged(true)
+        yield()
+        accepted = true
+        assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.USER_REQUEST))
+        reply.cancel()
+        yield()
+        val events = diagnostics.recentEvents().filter { it.sessionId == session.sessionId }
+        assertEquals(1, events.count { it.event == "shortcut.cancelled" })
+        assertFalse(events.any { it.event == "shortcut.handed_off" })
+        assertTrue(routed.isEmpty())
+        assertTrue(backgroundResults.isEmpty())
     }
 
     @Test
@@ -229,6 +258,9 @@ class ShortcutSessionTest {
         yield()
         assertEquals(ShortcutState.Closed, session.state.value)
         assertTrue(routed.isEmpty())
+        val events = diagnostics.recentEvents().filter { it.sessionId == session.sessionId }
+        assertEquals(1, events.count { it.event == "shortcut.cancelled" })
+        assertFalse(events.any { it.event == "shortcut.handed_off" })
     }
 
     @Test
@@ -502,6 +534,7 @@ class ShortcutSessionTest {
         reply.complete(ClipboardActionResult.Transfer(owner))
         yield()
         assertFalse(backgroundVisible)
+        assertTransferHandoff(session, "request")
         owner.releaseToApplication()
         assertEquals(listOf(handle.transferId), routed)
         assertTrue(backgroundResults.isEmpty())

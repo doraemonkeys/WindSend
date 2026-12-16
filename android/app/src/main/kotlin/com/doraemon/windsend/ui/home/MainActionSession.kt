@@ -347,8 +347,14 @@ internal class MainActionSession(
                     is CopySource.ReceivedClip -> source
                     is CopySource.HistoryText -> when (val content = readIncomingText(opId)) {
                         is HistoryTextContent.Complete -> CopySource.ReceivedClip(RemoteClip.Text(content.text))
-                        is HistoryTextContent.Partial -> return FeedbackMessage.PartialText(opId)
-                        HistoryTextContent.Unavailable -> return FeedbackMessage.TextUnavailable
+                        is HistoryTextContent.Partial -> {
+                            recordSkippedRecovery(opId, "partial_text")
+                            return FeedbackMessage.PartialText(opId)
+                        }
+                        HistoryTextContent.Unavailable -> {
+                            recordSkippedRecovery(opId, "text_unavailable")
+                            return FeedbackMessage.TextUnavailable
+                        }
                     }
                 }
                 val result = localCopy.publishClip(clip, requestedAt)
@@ -356,6 +362,14 @@ internal class MainActionSession(
                 FeedbackMessage.Clipboard(result.receipt.forRetention(), opId, sender)
             }
         }
+    }
+
+    private fun recordSkippedRecovery(opId: String, reason: String) {
+        diagnostics.record(
+            level = DiagnosticLevel.WARN, stage = DiagnosticStage.CLIPBOARD,
+            event = "clipboard.recovery.skipped", opId = opId,
+            fields = mapOf("source" to "history", "reason" to reason),
+        )
     }
 
     fun close() {

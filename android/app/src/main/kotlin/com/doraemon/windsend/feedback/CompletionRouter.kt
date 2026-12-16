@@ -4,21 +4,29 @@ import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.copySource
 import com.doraemon.windsend.clipboard.forRetention
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
-import kotlinx.coroutines.flow.update
 
 internal sealed interface AppCompletion {
+    val opId: String?
     val copySource: CopySource?
 
     data class Files(val event: TransferCompletionEvent) : AppCompletion {
+        override val opId get() = event.outcome.diagnosticOpId
         override val copySource get() = CopySource.SavedFile.from(event.outcome)
     }
 
-    data class Clipboard(val opId: String, val peer: String, val result: ClipboardOutcome.Immediate) : AppCompletion {
+    data class Clipboard(
+        override val opId: String,
+        val peer: String,
+        val result: ClipboardOutcome.Immediate,
+    ) : AppCompletion {
         override val copySource get() = (result as? ClipboardOutcome.Reply)?.receipt?.copySource
 
         fun forRetention(): Clipboard {
@@ -32,7 +40,8 @@ internal sealed interface AppCompletion {
 /** The foreground window and the notification drawer must not both announce the same result. */
 internal class CompletionRouter(
     private val isMainActivityResumed: () -> Boolean,
-    private val postBackgroundNotification: (AppCompletion) -> Boolean,
+    private val postBackgroundNotification: (AppCompletion) -> NotificationPostResult,
+    private val diagnostics: DiagnosticRecorder,
     private val maxPendingEvents: Int = DEFAULT_MAX_PENDING_EVENTS,
 ) {
     init { require(maxPendingEvents > 0) }
@@ -41,23 +50,66 @@ internal class CompletionRouter(
     val pendingForegroundEvents = pending.asStateFlow()
 
     fun route(completion: AppCompletion) {
-        if (!isMainActivityResumed()) {
-            // Cancellation already has immediate feedback from the progress UI.
-            if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) return
-            if (postBackgroundNotification(completion)) return
+        if (isMainActivityResumed()) return enqueue(completion, "main_resumed")
+        // Cancellation already has immediate feedback from the progress UI.
+        if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) {
+            return completion.recordRoute("suppressed", "background_cancelled")
         }
-        // Deferring until RESUMED is also necessary when the main composition survives
-        // behind another task. A transient toast can be suppressed along with notifications.
+        val result = postBackgroundNotification(completion)
+        val reason = result.name.lowercase()
+        if (result == NotificationPostResult.POSTED) {
+            completion.recordRoute("notification", reason)
+        } else {
+            // A transient toast can be suppressed along with notifications.
+            enqueue(completion, reason)
+        }
+    }
+
+    private fun enqueue(completion: AppCompletion, reason: String) {
         val deferred = if (completion is AppCompletion.Clipboard) completion.forRetention() else completion
-        pending.update { queued ->
-            if (queued.size < maxPendingEvents) return@update queued + deferred
-            // Keep the newest result and evict a passive hint before a pending copy.
-            val oldestHint = queued.indexOfFirst { it.copySource == null }
-            queued.toMutableList().apply {
-                removeAt(oldestHint.coerceAtLeast(0))
-                add(deferred)
-            }
+        val evicted = addPending(deferred)
+        completion.recordRoute("foreground_queue", reason)
+        evicted?.record("completion.evicted", DiagnosticLevel.WARN) {
+            put("capacity", maxPendingEvents.toString())
+            put("pendingCopy", (evicted.copySource != null).toString())
         }
+    }
+
+    // A concurrent drain can invalidate an eviction. Only report the committed decision.
+    private fun addPending(deferred: AppCompletion): AppCompletion? {
+        while (true) {
+            val queued = pending.value
+            val next = ArrayList<AppCompletion>(queued.size + 1)
+            next.addAll(queued)
+            val evicted = if (next.size == maxPendingEvents) {
+                // Keep the newest result and evict a passive hint before a pending copy.
+                val oldestHint = next.indexOfFirst { it.copySource == null }
+                next.removeAt(oldestHint.coerceAtLeast(0))
+            } else null
+            next.add(deferred)
+            if (pending.compareAndSet(queued, next)) return evicted
+        }
+    }
+
+    private fun AppCompletion.recordRoute(destination: String, reason: String) =
+        record("completion.routed", DiagnosticLevel.INFO) {
+            put("destination", destination)
+            put("reason", reason)
+        }
+
+    private inline fun AppCompletion.record(
+        event: String,
+        level: DiagnosticLevel,
+        fields: MutableMap<String, String>.() -> Unit,
+    ) {
+        if (level.priority < diagnostics.minLevel.priority) return
+        diagnostics.record(
+            level = level, stage = DiagnosticStage.UI, event = event, opId = opId,
+            fields = buildMap {
+                if (this@record is AppCompletion.Files) put("transferId", this@record.event.transferId.value)
+                fields()
+            },
+        )
     }
 
     // A single resumed window consumes the batch. New arrivals cannot be lost

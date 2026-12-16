@@ -1,12 +1,14 @@
 package com.doraemon.windsend.sync
 
 import com.doraemon.windsend.AppRoute
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.PreparedClipboardImage
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -137,6 +139,7 @@ class ClipboardSyncControllerTest {
         val screen = AppRoute.ClipboardSync(testDevice.id)
         val clipboard = FakeClipboard()
         val history = RecordingHistory()
+        val diagnostics = DiagnosticRecorder()
         val transport = FakeTransport()
         val attempts = AtomicInteger()
         val store = ClipboardSyncStore({ testDevice.copy(id = it) }) { profile, page ->
@@ -147,6 +150,7 @@ class ClipboardSyncControllerTest {
                 localAdapter = decorate(clipboard.adapter()),
                 transportConnectorFactory = { { attempts.incrementAndGet(); transport } },
                 historyRecorder = history,
+                diagnostics = diagnostics,
                 sessionConfig = fastConfig,
                 mainDispatcher = Dispatchers.Unconfined,
             )
@@ -170,6 +174,13 @@ class ClipboardSyncControllerTest {
                 ),
             )
             withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
+        }
+
+        suspend fun awaitDiagnostic(name: String): DiagnosticEvent {
+            while (true) {
+                diagnostics.recentEvents().firstOrNull { it.event == name }?.let { return it }
+                delay(1L)
+            }
         }
 
         suspend fun receive(id: Long, text: String) {
@@ -361,6 +372,41 @@ class ClipboardSyncControllerTest {
                 assertSame(controller, task.open())
                 task.receive(1L, "new event")
                 assertEquals(listOf(HistoryDirection.INCOMING to "new event"), task.history.textRecords)
+                assertTrue(task.transport.outbound.tryReceive().isFailure)
+            }
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `automatic capture failures identify the session without exporting private provider messages`() = runBlocking {
+        val task = SyncTask(this)
+        try {
+            withTimeout(3_000L) {
+                val controller = task.open()
+                task.accept(controller)
+                while (task.clipboard.watcherAttachCount.get() == 0) delay(1L)
+                controller.onScreenBackgrounded()
+                while (task.clipboard.watcherDetachCount.get() == 0) delay(1L)
+                task.clipboard.currentText = "private copy"
+                task.clipboard.beforeRead = { throw SecurityException("content://private/provider") }
+                controller.onScreenResumed()
+                val failed = task.awaitDiagnostic("sync.capture.failed")
+                assertEquals("FOREGROUND_CATCH_UP", failed.fields["source"])
+                assertEquals("SecurityException", failed.fields["errorType"])
+
+                task.clipboard.beforeRead = { throw ClipboardImageTooLargeException(1025L, 1024) }
+                task.clipboard.notifyChanged()
+                val oversized = task.awaitDiagnostic("sync.capture.too_large")
+                assertEquals("FOREGROUND_WATCHER", oversized.fields["source"])
+                assertTrue(oversized.fields.getValue("maxBytes").toInt() > 0)
+                for (event in listOf(failed, oversized)) {
+                    assertEquals(controller.uiState.value.sessionId, event.sessionId)
+                    assertEquals(testDevice.id, event.deviceId)
+                }
+                assertFalse(task.diagnostics.exportBundleText().contains("private"))
+                assertEquals(2, task.clipboard.reads)
                 assertTrue(task.transport.outbound.tryReceive().isFailure)
             }
         } finally {

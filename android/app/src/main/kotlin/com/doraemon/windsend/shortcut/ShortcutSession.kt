@@ -12,6 +12,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.OperationTrace
 import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.platform.LocalClipboardContent
@@ -77,6 +78,12 @@ internal fun ShortcutTarget.resolve(snapshot: DeviceStoreState.Settled, confirme
 
 internal enum class HandoffTrigger { USER_REQUEST, WINDOW_LEAVING }
 internal enum class HandoffResult { PROTECTED, UNPROTECTED, KEEP_OPEN, NOT_RUNNING }
+
+// Cancelling the shortcut's waiter must not report cancellation of the independent transfer.
+private class TransferHandedOff(val transferId: TransferId) : CancellationException()
+
+private fun OperationTrace.handedOff(transferId: TransferId) =
+    complete("shortcut.handed_off", mapOf("transferId" to transferId.value))
 
 internal enum class SelectionPolicy { ONCE, WHEN_SOLE }
 
@@ -302,7 +309,7 @@ internal class ShortcutSession(
                         registration.release()
                         if (current.view == ShortcutState.Background) {
                             owner.releaseToApplication()
-                            trace.complete("shortcut.handed_off")
+                            trace.handedOff(handle.transferId)
                             return@launch
                         }
                         current = SessionStep.Showing(trace.opId, ShortcutState.Transferring(device, owner))
@@ -322,8 +329,11 @@ internal class ShortcutSession(
                 }
                 trace.complete("shortcut.finished", result.completionFields(current.view == ShortcutState.Background))
                 finish(trace.opId, device, result, action)
+            } catch (handoff: TransferHandedOff) {
+                trace.handedOff(handoff.transferId)
+                throw handoff
             } catch (cancel: CancellationException) {
-                trace.milestone("shortcut.cancelled", DiagnosticLevel.INFO)
+                trace.complete("shortcut.cancelled")
                 if (current.view != ShortcutState.Background) {
                     current = SessionStep.Showing(trace.opId, ShortcutState.Closed)
                 }
@@ -361,9 +371,9 @@ internal class ShortcutSession(
     fun handoff(trigger: HandoffTrigger): HandoffResult {
         val step = current
         val state = step.view
-        val accepted = when (state) {
-            is ShortcutState.Running -> state.registration.protect(promote)
-            is ShortcutState.Transferring -> promote(state.owner.handle.transferId)
+        val (phase, accepted) = when (state) {
+            is ShortcutState.Running -> "request" to state.registration.protect(promote)
+            is ShortcutState.Transferring -> "transfer" to promote(state.owner.handle.transferId)
             else -> return HandoffResult.NOT_RUNNING
         }
         // A voluntary request can be refused. Home or a locked screen can take the
@@ -379,14 +389,14 @@ internal class ShortcutSession(
             event = "shortcut.background",
             sessionId = sessionId,
             opId = step.opId,
-            fields = mapOf("trigger" to trigger.name, "result" to result.name, "phase" to state.javaClass.simpleName),
+            fields = mapOf("trigger" to trigger.name, "result" to result.name, "phase" to phase),
         )
         if (result == HandoffResult.KEEP_OPEN) return result
         current = SessionStep.Showing(step.opId, ShortcutState.Background)
         when (state) {
             is ShortcutState.Running -> state.registration.showInBackground()
             is ShortcutState.Transferring -> {
-                job?.cancel()
+                job?.cancel(TransferHandedOff(state.owner.handle.transferId))
                 state.owner.releaseToApplication()
             }
         }

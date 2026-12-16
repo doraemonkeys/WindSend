@@ -15,6 +15,7 @@ import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.CompletionRouter
 import com.doraemon.windsend.feedback.FileOpenTarget
 import com.doraemon.windsend.feedback.FileShareTarget
+import com.doraemon.windsend.feedback.NotificationPostResult
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.TransferHistoryRecorder
@@ -183,7 +184,9 @@ class MainActionSessionTest {
             val passive = file("passive", outcome)
             val pending = file("pending", downloaded(DownloadClipboardResult.NEWER_CLIP, "pending"))
             val latest = AppCompletion.Clipboard("latest", peer.name, ClipboardOutcome.Pushed)
-            val router = CompletionRouter({ false }, { false }, maxPendingEvents = 2)
+            val router = CompletionRouter(
+                { false }, { NotificationPostResult.NOTIFICATIONS_DISABLED }, diagnostics, maxPendingEvents = 2,
+            )
             router.route(pending)
             router.route(passive)
             router.route(latest)
@@ -572,6 +575,11 @@ class MainActionSessionTest {
         assertEquals(listOf("saved", "partial", "expired"), reads)
         assertEquals(listOf(RemoteClip.Text("exact text") to gesture), writes)
         assertEquals(FeedbackMessage.TextUnavailable, actions.feedback?.message)
+        val skipped = diagnostics.recentEvents().filter { it.event == "clipboard.recovery.skipped" }
+        assertEquals(listOf("partial", "expired"), skipped.map { it.opId })
+        assertEquals(listOf("partial_text", "text_unavailable"), skipped.map { it.fields["reason"] })
+        val log = diagnostics.exportBundleText()
+        assertTrue(listOf("exact text", "fragment", "preview").none { it in log })
         actions.close()
     }
 
@@ -730,6 +738,9 @@ class MainActionSessionTest {
         repeat(8) { offer(it.toString()) }
         actions.copyInterrupted(old)
         assertEquals((7 downTo 0).map { it.toString() }, actions.interruptedCopies.map { it.target.opId })
+        val eviction = diagnostics.recentEvents().single { it.event == "ui.clipboard.copy_evicted" }
+        assertEquals("a", eviction.opId)
+        assertTrue("preview" !in eviction.toString())
         assertNull(actions.feedback)
         actions.close()
     }

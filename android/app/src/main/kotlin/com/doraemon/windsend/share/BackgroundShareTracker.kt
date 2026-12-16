@@ -6,6 +6,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.feedback.NotificationPostResult
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.UserErrorMessage
 import com.doraemon.windsend.platform.UserErrorMessageMapper
@@ -26,7 +27,7 @@ internal class BackgroundShareTracker(
     private val applicationContext: Context,
     private val scope: CoroutineScope,
     private val diagnostics: DiagnosticRecorder,
-    private val postNotification: (event: TransferCompletionEvent, companionFailure: UserErrorMessage?) -> Boolean,
+    private val postNotification: (event: TransferCompletionEvent, companionFailure: UserErrorMessage?) -> NotificationPostResult,
     private val sendCompanionText: suspend (deviceId: String, text: String) -> Unit,
 ) {
     fun track(
@@ -50,7 +51,7 @@ internal class BackgroundShareTracker(
                     val companionFailure = (delivery as? CompanionTextDeliveryResult.Failed)?.let { failed ->
                         UserErrorMessageMapper.describeFailure(OperationFailure.from(failed.error))
                     }
-                    val notified = postNotification(TransferCompletionEvent(handle.transferId, outcome), companionFailure)
+                    val notification = postNotification(TransferCompletionEvent(handle.transferId, outcome), companionFailure)
                     diagnostics.record(
                         level = if (companionFailure != null) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
                         stage = DiagnosticStage.SHARE,
@@ -59,12 +60,12 @@ internal class BackgroundShareTracker(
                         deviceId = deviceId,
                         errorKind = (delivery as? CompanionTextDeliveryResult.Failed)?.errorKind,
                         fields = mapOf(
-                            "notified" to notified.toString(),
+                            "notificationResult" to notification.name,
                             "hadCompanionText" to hadCompanionText.toString(),
                             "companionTextDelivered" to (delivery !is CompanionTextDeliveryResult.Failed).toString(),
                         ),
                     )
-                    if (!notified) {
+                    if (notification != NotificationPostResult.POSTED) {
                         if (companionFailure != null) {
                             showToast(
                                 applicationContext.getString(
@@ -84,7 +85,7 @@ internal class BackgroundShareTracker(
                 }
 
                 is TransferOutcome.Failed -> {
-                    val notified = postNotification(TransferCompletionEvent(handle.transferId, outcome), null)
+                    val notification = postNotification(TransferCompletionEvent(handle.transferId, outcome), null)
                     diagnostics.record(
                         level = DiagnosticLevel.WARN,
                         stage = DiagnosticStage.SHARE,
@@ -93,12 +94,11 @@ internal class BackgroundShareTracker(
                         deviceId = deviceId,
                         errorKind = outcome.errorKind,
                         fields = mapOf(
-                            "notified" to notified.toString(),
+                            "notificationResult" to notification.name,
                             "failureKind" to outcome.failureKind.name,
-                            "detail" to (outcome.detailMessage ?: "none"),
                         ),
                     )
-                    if (!notified) {
+                    if (notification != NotificationPostResult.POSTED) {
                         showToast(
                             applicationContext.getString(
                                 R.string.share_failed_toast, deviceName,

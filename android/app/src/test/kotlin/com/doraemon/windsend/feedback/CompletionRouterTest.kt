@@ -3,6 +3,7 @@ package com.doraemon.windsend.feedback
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.transfer.TransferCompletionEvent
@@ -10,11 +11,18 @@ import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFailureKind
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CompletionRouterTest {
+    private val diagnostics = DiagnosticRecorder()
+
     @Test
     fun routesForegroundCompletionsWithoutNotificationAndBackgroundWithoutForegroundQueue() {
         var isMainResumed = true
@@ -23,8 +31,9 @@ class CompletionRouterTest {
             isMainActivityResumed = { isMainResumed },
             postBackgroundNotification = { outcome ->
                 postedBackground.add(outcome)
-                true
+                NotificationPostResult.POSTED
             },
+            diagnostics = diagnostics,
             maxPendingEvents = 3,
         )
 
@@ -39,6 +48,11 @@ class CompletionRouterTest {
         val bg = AppCompletion.Files(sampleFailureEvent("t-bg"))
         router.route(bg)
         assertEquals(listOf(bg), postedBackground)
+        val routes = diagnostics.recentEvents().filter { it.event == "completion.routed" }
+        assertEquals(listOf("op-t-1", "op-t-2", "op-t-bg"), routes.map { it.opId })
+        assertEquals(listOf("foreground_queue", "foreground_queue", "notification"), routes.map { it.fields["destination"] })
+        assertEquals(listOf("main_resumed", "main_resumed", "posted"), routes.map { it.fields["reason"] })
+        assertEquals(listOf("t-1", "t-2", "t-bg"), routes.map { it.fields["transferId"] })
         assertEquals(listOf(fg1, fg2), router.pendingForegroundEvents.value)
 
         assertEquals(listOf(fg1, fg2), router.drain())
@@ -53,7 +67,7 @@ class CompletionRouterTest {
 
     @Test
     fun resumedWindowReceivesClipboardResultsAndCancellationWithoutTouchingTheNotificationService() {
-        val router = CompletionRouter({ true }, { error("A foreground result must not require notifications") })
+        val router = CompletionRouter({ true }, { error("A foreground result must not require notifications") }, diagnostics)
         val clip = AppCompletion.Clipboard("push", "Laptop", ClipboardOutcome.Pushed)
         val cancelled = AppCompletion.Files(
             TransferCompletionEvent(TransferId("cancel"), TransferOutcome.Cancelled("dev", "Laptop", TransferDirection.UPLOAD)),
@@ -71,8 +85,9 @@ class CompletionRouterTest {
             isMainActivityResumed = { false },
             postBackgroundNotification = { outcome ->
                 postedBackground.add(outcome)
-                false
+                NotificationPostResult.CHANNEL_UNAVAILABLE
             },
+            diagnostics = diagnostics,
         )
 
         val failedEvent = sampleFailureEvent("t-bg-fail")
@@ -90,17 +105,20 @@ class CompletionRouterTest {
 
         assertEquals(listOf(AppCompletion.Files(failedEvent)), postedBackground)
         assertEquals(listOf(AppCompletion.Files(failedEvent)), router.drain())
+        val suppressed = diagnostics.recentEvents().single { it.opId == "op-cancel" }
+        assertEquals("suppressed", suppressed.fields["destination"])
+        assertEquals("background_cancelled", suppressed.fields["reason"])
     }
 
     @Test
     fun clipboardAndFileResultsShareTheSameFallbackAndAcknowledgementOrder() {
-        var allowed = false
-        val router = CompletionRouter({ false }, { allowed })
+        var notification = NotificationPostResult.NOTIFICATIONS_DISABLED
+        val router = CompletionRouter({ false }, { notification }, diagnostics)
         val clip = AppCompletion.Clipboard("op", "Laptop", ClipboardOutcome.Pushed)
         val file = AppCompletion.Files(sampleFailureEvent("file"))
         router.route(clip)
         router.route(file)
-        allowed = true
+        notification = NotificationPostResult.POSTED
         router.route(clip.copy(opId = "posted"))
         assertEquals(listOf(clip, file), router.pendingForegroundEvents.value)
         assertEquals(listOf(clip, file), router.drain())
@@ -108,8 +126,29 @@ class CompletionRouterTest {
     }
 
     @Test
+    fun everyUnpostedResultExplainsTheFallbackWithoutRecordingContent() {
+        val attempts = mapOf(
+            NotificationPostResult.NOTIFICATIONS_DISABLED to "notifications_disabled",
+            NotificationPostResult.CHANNEL_UNAVAILABLE to "channel_unavailable",
+            NotificationPostResult.NO_CONTENT to "no_content",
+            NotificationPostResult.FAILED to "failed",
+        )
+        val receipt = ClipboardReceipt.Received(RemoteClip.Text("private text"), ClipboardWriteResult.NEWER_CLIP)
+        for ((result, reason) in attempts) {
+            val router = CompletionRouter({ false }, { result }, diagnostics)
+            val clip = AppCompletion.Clipboard("op-$reason", "private device", ClipboardOutcome.Reply(receipt))
+            router.route(clip)
+            assertEquals(listOf(clip), router.drain())
+            val routed = diagnostics.recentEvents().single { it.opId == clip.opId }
+            assertEquals("completion.routed", routed.event)
+            assertEquals(mapOf("destination" to "foreground_queue", "reason" to reason), routed.fields)
+        }
+        assertFalse(diagnostics.exportBundleText().contains("private"))
+    }
+
+    @Test
     fun boundedQueuePrefersPendingCopiesAndAlwaysKeepsTheLatestResult() {
-        val router = CompletionRouter({ false }, { false }, maxPendingEvents = 2)
+        val router = CompletionRouter({ false }, { NotificationPostResult.FAILED }, diagnostics, maxPendingEvents = 2)
         val pendingCopy = AppCompletion.Clipboard(
             "a", "Laptop", ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview")),
         )
@@ -121,11 +160,34 @@ class CompletionRouterTest {
         assertEquals(listOf(pendingCopy, second), router.pendingForegroundEvents.value)
         router.route(latest)
         assertEquals(listOf(second, latest), router.drain())
+        val evictions = diagnostics.recentEvents().filter { it.event == "completion.evicted" }
+        assertEquals(listOf("hint", "a"), evictions.map { it.opId })
+        assertEquals(listOf("false", "true"), evictions.map { it.fields["pendingCopy"] })
+        assertFalse(diagnostics.recentEvents().toString().contains("preview"))
+    }
+
+    @Test
+    fun concurrentProducersAndDrainAccountForEachResultExactlyOnce() = runBlocking {
+        val router = CompletionRouter({ true }, { error("unexpected notification") }, diagnostics, maxPendingEvents = 2)
+        val ids = List(64) { "op-$it" }
+        val drained = mutableListOf<AppCompletion>()
+        coroutineScope {
+            for (id in ids) {
+                launch(Dispatchers.Default) { router.route(AppCompletion.Clipboard(id, "peer", ClipboardOutcome.Pushed)) }
+            }
+            launch(Dispatchers.Default) { drained += router.drain() }
+        }
+        drained += router.drain()
+        val events = diagnostics.recentEvents()
+        val routed = events.filter { it.event == "completion.routed" }.map { checkNotNull(it.opId) }
+        val evicted = events.filter { it.event == "completion.evicted" }.map { checkNotNull(it.opId) }
+        assertEquals(ids.sorted(), routed.sorted())
+        assertEquals(ids.sorted(), (evicted + drained.map { checkNotNull(it.opId) }).sorted())
     }
 
     @Test
     fun backgroundResultsKeepTheOperationButNeverQueueLargeBodies() {
-        val router = CompletionRouter({ false }, { false })
+        val router = CompletionRouter({ false }, { NotificationPostResult.NOTIFICATIONS_DISABLED }, diagnostics)
         val write = ClipboardWriteResult.UNVERIFIED_CLIP
         fun incoming(text: String) = AppCompletion.Clipboard(
             "operation", "Laptop", ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text(text), write)),

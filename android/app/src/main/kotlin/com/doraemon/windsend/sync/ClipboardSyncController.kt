@@ -428,6 +428,11 @@ internal class ClipboardSyncController(
                 }
 
                 is LocalClipboardCapture.TooLarge -> {
+                    diagnostics.record(
+                        level = DiagnosticLevel.WARN, stage = DiagnosticStage.CLIPBOARD,
+                        event = "sync.capture.too_large", sessionId = session.sessionId, deviceId = currentDevice.id,
+                        fields = mapOf("source" to source.name, "maxBytes" to captured.maxBytes.toString()),
+                    )
                     appendStatusNotice(
                         kind = SyncStatusNoticeKind.OUTBOUND_REJECTED,
                         rejectionKind = com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind.PAYLOAD_TOO_LARGE,
@@ -442,10 +447,14 @@ internal class ClipboardSyncController(
                     deviceId = currentDevice.id,
                     fields = mapOf("source" to source.name),
                 )
+                is LocalClipboardCapture.Failed -> diagnostics.record(
+                    level = DiagnosticLevel.WARN, stage = DiagnosticStage.CLIPBOARD,
+                    event = "sync.capture.failed", sessionId = session.sessionId, deviceId = currentDevice.id,
+                    fields = mapOf("source" to source.name, "errorType" to captured.errorType),
+                )
                 LocalClipboardCapture.Empty,
                 LocalClipboardCapture.Unchanged,
                 LocalClipboardCapture.Unsupported,
-                is LocalClipboardCapture.Failed,
                 -> Unit
             }
         }
