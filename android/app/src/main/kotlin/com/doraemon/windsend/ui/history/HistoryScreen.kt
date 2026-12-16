@@ -71,7 +71,7 @@ internal fun HistoryScreen(
     diagnostics: DiagnosticRecorder,
     isCurrentRoute: Boolean,
     incomingOpId: String?,
-    onIncomingHandled: () -> Unit,
+    onIncomingRequestConsumed: () -> Unit,
     settings: AppUiSettings,
     devices: List<DeviceProfile>,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
@@ -145,7 +145,7 @@ internal fun HistoryScreen(
         onUploadFilesToDevice = onUploadFilesToDevice,
         onPostFeedback = onPostFeedback,
         onOpenImagePreview = interactions::preview,
-        onOpenEntryDetail = interactions::openDetail,
+        onOpenEntryDetail = interactions::openFromList,
     )
 
     fun handleRequestResend(entry: TransferHistoryEntry) {
@@ -197,7 +197,7 @@ internal fun HistoryScreen(
             isRefreshing = true
         }
         val fetchLimit = HistoryReloadPlanner.computeFetchLimit(trigger, entries.size)
-        val open = interactions.detail
+        val detailAtStart = interactions.detail
         try {
             val peers = repository.getDistinctPeers()
             distinctPeers = peers
@@ -218,7 +218,7 @@ internal fun HistoryScreen(
             if (trigger == HistoryLoadTrigger.FILTER_CHANGE && listState.firstVisibleItemIndex > 0) {
                 listState.scrollToItem(0)
             }
-            if (open != null) interactions.refreshDetail(open, page.items, repository::getEntryById)
+            interactions.refreshDetail(detailAtStart, page.items, repository::getEntryById)
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
@@ -390,7 +390,7 @@ internal fun HistoryScreen(
                                         entry = entry,
                                         peerDisplayName = entry.resolvePeerDisplayName(devicesById),
                                         onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                        onOpenDetail = interactions::openDetail,
+                                        onOpenDetail = interactions::openFromList,
                                         onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                         onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                         onShare = { actions.shareEntry(it, ::postToastMessage) },
@@ -417,7 +417,7 @@ internal fun HistoryScreen(
                                     entry = entry,
                                     peerDisplayName = entry.resolvePeerDisplayName(devicesById),
                                     onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                    onOpenDetail = interactions::openDetail,
+                                    onOpenDetail = interactions::openFromList,
                                     onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                     onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                     onShare = { actions.shareEntry(it, ::postToastMessage) },
@@ -469,7 +469,7 @@ internal fun HistoryScreen(
     if (incomingOpId != null) {
         SideEffect {
             interactions.show(HistoryInteraction.Lookup.Incoming(incomingOpId))
-            onIncomingHandled()
+            onIncomingRequestConsumed()
         }
         return
     }

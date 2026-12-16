@@ -65,7 +65,7 @@ class HistoryInteractionsTest {
         history.dismiss(history.current)
         assertSame(Browsing, history.current)
 
-        history.openDetail(first)
+        history.openFromList(first)
         val sheet = requireNotNull(history.detail)
         history.preview(image)
         val preview = history.current
@@ -79,7 +79,7 @@ class HistoryInteractionsTest {
 
     @Test
     fun incomingResultReplacesPreviewAndItsParentTogether() = runTest {
-        history.openDetail(first)
+        history.openFromList(first)
         val sheet = history.current
         history.preview(image)
         val preview = history.current
@@ -118,7 +118,7 @@ class HistoryInteractionsTest {
             val pending = Lookup.Incoming("first")
             history.show(pending)
             history.resolveIncoming(pending) {
-                history.openDetail(second)
+                history.openFromList(second)
                 result.getOrThrow()
             }
             assertSame(second, history.detail?.entry)
@@ -127,7 +127,7 @@ class HistoryInteractionsTest {
 
     @Test
     fun missingNotificationNeverFallsBackToAnEarlierDetail() = runTest {
-        history.openDetail(first)
+        history.openFromList(first)
         val pending = Lookup.Incoming("removed")
         history.show(pending)
         var missing = false
@@ -137,24 +137,101 @@ class HistoryInteractionsTest {
     }
 
     @Test
+    fun openingFromListDuringReloadGetsNewPinStateWithoutAnotherRead() = runTest {
+        val row = first.copy(inlineText = null)
+        val page = CompletableDeferred<List<TransferHistoryEntry>>()
+        val reload = launch(start = CoroutineStart.UNDISPATCHED) {
+            val atStart = history.detail
+            history.refreshDetail(atStart, page.await()) { error("Already in page") }
+        }
+
+        history.openFromList(row)
+        val sheet = requireNotNull(history.detail)
+        val pinned = row.copy(isPinned = true, pinOrder = 3.0)
+        page.complete(listOf(second, pinned))
+        reload.join()
+
+        assertSame(sheet, history.current)
+        assertEquals(pinned, sheet.entry)
+    }
+
+    @Test
+    fun switchedSelectionRechecksTheUnpinnedRowOutsideThePage() = runTest {
+        history.openFromList(first)
+        val atStart = history.detail
+        history.openFromList(second.copy(isPinned = true, pinOrder = 1.0, inlineText = null))
+        val sheet = requireNotNull(history.detail)
+
+        history.refreshDetail(atStart, listOf(first)) { id ->
+            assertEquals(second.id, id)
+            second
+        }
+
+        assertSame(sheet, history.current)
+        assertEquals(second, sheet.entry)
+    }
+
+    @Test
+    fun confirmedDeletionClosesTheCurrentDetailAndItsPreview() = runTest {
+        history.openFromList(first)
+        val sheet = requireNotNull(history.detail)
+        history.preview(image)
+
+        history.refreshDetail(sheet, emptyList()) { id ->
+            assertEquals(first.id, id)
+            null
+        }
+
+        assertSame(Browsing, history.current)
+    }
+
+    @Test
+    fun olderPageCannotRollBackANewLookupEvenForTheSameId() = runTest {
+        history.openFromList(first)
+        val atStart = history.detail
+        val request = Lookup.Incoming("first")
+        history.show(request)
+        val newer = first.copy(isPinned = true, pinOrder = 1.0)
+        history.resolveIncoming(request) { newer }
+
+        history.refreshDetail(atStart, listOf(first)) { error("Already looked up") }
+        history.refreshDetail(atStart, emptyList()) { error("Already looked up") }
+        assertSame(newer, history.detail?.entry)
+    }
+
+    @Test
+    fun subsequentPageUpdatesPinMetadataWithoutLosingTheInlineBody() = runTest {
+        val request = Lookup.Incoming("first")
+        history.show(request)
+        history.resolveIncoming(request) { first }
+        val sheet = requireNotNull(history.detail)
+        val pinned = first.copy(isPinned = true, pinOrder = 2.0)
+
+        history.refreshDetail(sheet, listOf(pinned.copy(inlineText = null))) { error("Already in page") }
+
+        assertSame(sheet, history.current)
+        assertEquals(pinned, sheet.entry)
+    }
+
+    @Test
     fun lateRefreshCannotReopenDismissedOrReplaceReselectedDetail() = runTest {
-        history.openDetail(first)
+        history.openFromList(first)
         history.refreshDetail(requireNotNull(history.detail), emptyList()) {
             history.dismiss(history.current)
             first
         }
         assertSame(Browsing, history.current)
 
-        history.openDetail(first)
+        history.openFromList(first)
         val updated = first.copy(isPinned = true)
         history.refreshDetail(requireNotNull(history.detail), emptyList()) {
-            history.openDetail(updated)
+            history.openFromList(updated)
             null
         }
         assertSame(updated, history.detail?.entry)
 
         history.refreshDetail(requireNotNull(history.detail), emptyList()) {
-            history.openDetail(second)
+            history.openFromList(second)
             first
         }
         assertSame(second, history.detail?.entry)
@@ -162,9 +239,9 @@ class HistoryInteractionsTest {
 
     @Test
     fun staleRefreshErrorsDoNotReportFailureForTheNewDetail() = runTest {
-        history.openDetail(first)
+        history.openFromList(first)
         history.refreshDetail(requireNotNull(history.detail), emptyList()) {
-            history.openDetail(second)
+            history.openFromList(second)
             error("Previous record failed")
         }
         assertSame(second, history.detail?.entry)
@@ -241,5 +318,6 @@ class HistoryInteractionsTest {
         dataSizeBytes = 4,
         isPinned = false,
         inlineText = "text",
+        textCharCount = 4,
     )
 }

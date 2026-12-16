@@ -21,9 +21,22 @@ internal sealed class HistoryInteraction(val traceName: String) {
         class Restore(val entryId: Long) : Lookup("restore")
     }
 
-    class Detail(entry: TransferHistoryEntry) : HistoryInteraction("detail") {
+    class Detail(entry: TransferHistoryEntry, val origin: Origin) : HistoryInteraction("detail") {
+        enum class Origin { LIST, LOOKUP }
+
         var entry by mutableStateOf(entry)
-            internal set
+            private set
+
+        fun refreshFrom(row: TransferHistoryEntry) {
+            require(row.id == entry.id)
+            // Only pin metadata changes after insertion. An ID lookup can supply the inline
+            // body, but the lighter list projection must never evict it from the sheet.
+            if (entry.inlineText == null && row.inlineText != null) {
+                entry = row
+            } else if (entry.isPinned != row.isPinned || entry.pinOrder != row.pinOrder) {
+                entry = entry.copy(isPinned = row.isPinned, pinOrder = row.pinOrder)
+            }
+        }
     }
 
     class Preview(val file: HistoryFileItem, val parent: Detail?) : HistoryInteraction("preview")
@@ -58,7 +71,8 @@ internal class HistoryInteractions(
         current = next
     }
 
-    fun openDetail(entry: TransferHistoryEntry) = show(HistoryInteraction.Detail(entry))
+    fun openFromList(entry: TransferHistoryEntry) =
+        show(HistoryInteraction.Detail(entry, HistoryInteraction.Detail.Origin.LIST))
 
     fun preview(file: HistoryFileItem) = show(HistoryInteraction.Preview(file, detail))
 
@@ -97,7 +111,7 @@ internal class HistoryInteractions(
             current !== request -> traceLookup(request, "superseded", result)
             result != null -> {
                 traceLookup(request, "opened", result)
-                openDetail(result)
+                show(HistoryInteraction.Detail(result, HistoryInteraction.Detail.Origin.LOOKUP))
             }
             else -> {
                 traceLookup(request, "missing")
@@ -126,24 +140,57 @@ internal class HistoryInteractions(
     }
 
     suspend fun refreshDetail(
-        open: HistoryInteraction.Detail,
+        detailAtStart: HistoryInteraction.Detail?,
         entries: List<TransferHistoryEntry>,
         byId: suspend (Long) -> TransferHistoryEntry?,
     ) {
-        if (detail !== open) return
+        val open = detail ?: return
+        currentCoroutineContext().ensureActive()
+        // A list tap during reload uses the previous page. A notification or restoration
+        // that opened meanwhile has its own database snapshot, possibly newer than this page.
+        if (open !== detailAtStart && open.origin == HistoryInteraction.Detail.Origin.LOOKUP) {
+            traceRefresh(open, "newer_lookup")
+            return
+        }
+
         val id = open.entry.id
-        // A notification can open a record outside the current filters or loaded page.
+        // Unpinning can move a row off the loaded page. Only a fresh ID read proves deletion.
         val updated = try {
             entries.firstOrNull { it.id == id } ?: byId(id)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            if (detail !== open) return
+            currentCoroutineContext().ensureActive()
+            if (detail !== open) {
+                traceRefresh(open, "superseded_error")
+                return
+            }
             throw error
         }
         currentCoroutineContext().ensureActive()
-        if (detail !== open) return
-        if (updated == null) current = HistoryInteraction.Browsing else open.entry = updated
+        when {
+            detail !== open -> traceRefresh(open, "superseded")
+            updated == null -> {
+                traceRefresh(open, "deleted")
+                current = HistoryInteraction.Browsing
+            }
+            else -> {
+                open.refreshFrom(updated)
+                if (open !== detailAtStart) traceRefresh(open, "opened_during_reload")
+            }
+        }
+    }
+
+    private fun traceRefresh(open: HistoryInteraction.Detail, outcome: String) {
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
+            event = "ui.history.detail_refresh", opId = open.entry.diagnosticOpId,
+            fields = mapOf(
+                "entryId" to open.entry.id.toString(),
+                "origin" to open.origin.name,
+                "outcome" to outcome,
+            ),
+        )
     }
 
     companion object {

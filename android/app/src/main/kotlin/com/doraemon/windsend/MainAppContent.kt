@@ -411,7 +411,7 @@ internal fun MainAppContent(
                         diagnostics = graph.diagnostics,
                         isCurrentRoute = route == current,
                         incomingOpId = current.incomingOpId,
-                        onIncomingHandled = { onRouteChange(current.copy(incomingOpId = null)) },
+                        onIncomingRequestConsumed = { onRouteChange(current.copy(incomingOpId = null)) },
                         settings = settings,
                         devices = devices,
                         onRecordActionFailure = { deviceId, opId, err ->
