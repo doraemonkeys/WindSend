@@ -250,26 +250,28 @@ class SqliteTransferHistoryStore(
         }
     }
 
-    override fun deleteById(id: Long): HistoryDeletionBatch = withWritableDatabase { db ->
-        db.beginTransaction()
-        try {
-            val payloadFiles = collectPayloadFiles(db, "$COL_ID = ?", arrayOf(id.toString()))
-            val deleted = db.delete(TABLE_HISTORY, "$COL_ID = ?", arrayOf(id.toString()))
-            db.setTransactionSuccessful()
-            HistoryDeletionBatch(deletedRows = deleted, removedPayloadFiles = payloadFiles)
-        } finally {
-            db.endTransaction()
-        }
-    }
+    override fun deleteById(id: Long): HistoryDeletionBatch =
+        deleteRecords("$COL_ID = ?", arrayOf(id.toString()))
 
-    override fun deleteAll(includePinned: Boolean): HistoryDeletionBatch = withWritableDatabase { db ->
+    override fun deleteAll(includePinned: Boolean): HistoryDeletionBatch =
+        deleteRecords(if (includePinned) null else "$COL_IS_PINNED = 0", null)
+
+    // Read the identities and spill paths under the same write lock as the delete. A pin
+    // change or a concurrent insert must not invalidate a result that survived the operation.
+    private fun deleteRecords(where: String?, args: Array<String>?): HistoryDeletionBatch = withWritableDatabase { db ->
         db.beginTransaction()
         try {
-            val whereClause = if (includePinned) null else "$COL_IS_PINNED = 0"
-            val payloadFiles = collectPayloadFiles(db, whereClause, null)
-            val deleted = db.delete(TABLE_HISTORY, whereClause, null)
+            val ids = HashSet<Long>()
+            val files = ArrayList<String>()
+            db.query(TABLE_HISTORY, arrayOf(COL_ID, COL_PAYLOAD_FILE_NAME), where, args, null, null, null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    ids.add(cursor.getLong(0))
+                    cursor.getString(1)?.takeIf { it.isNotBlank() }?.let(files::add)
+                }
+            }
+            val deleted = db.delete(TABLE_HISTORY, where, args)
             db.setTransactionSuccessful()
-            HistoryDeletionBatch(deletedRows = deleted, removedPayloadFiles = payloadFiles)
+            HistoryDeletionBatch(deleted, files, ids)
         } finally {
             db.endTransaction()
         }

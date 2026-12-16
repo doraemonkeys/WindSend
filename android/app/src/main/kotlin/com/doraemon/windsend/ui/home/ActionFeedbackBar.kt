@@ -54,12 +54,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.R
+import com.doraemon.windsend.feedback.CopyTarget
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.FeedbackButton
 import com.doraemon.windsend.ui.feedback.FeedbackButtonKind
 import com.doraemon.windsend.ui.feedback.FEEDBACK_BUTTON_VERTICAL_PADDING
 import com.doraemon.windsend.ui.feedback.FeedbackContent
-import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
 import com.doraemon.windsend.ui.feedback.FileActionButtons
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
@@ -68,7 +68,7 @@ import kotlinx.coroutines.delay
 internal class FeedbackReviewAction(val selection: FeedbackReview, val open: () -> Unit)
 
 internal class FeedbackActions(
-    val onCopy: (FeedbackCopyTarget) -> Unit,
+    val onCopy: (CopyTarget) -> Unit,
     val onOpenHistory: (String) -> Unit,
     val launchers: FeedbackLaunchers,
     val onOpenDiagnostics: ((String) -> Unit)?,

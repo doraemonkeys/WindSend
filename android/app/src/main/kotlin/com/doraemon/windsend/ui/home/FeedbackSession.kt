@@ -1,0 +1,210 @@
+package com.doraemon.windsend.ui.home
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.doraemon.windsend.clipboard.ClipboardOutcome
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.feedback.AppCompletion
+import com.doraemon.windsend.feedback.ClipboardOrigin
+import com.doraemon.windsend.feedback.CopyOffer
+import com.doraemon.windsend.feedback.CopyRecovery
+import com.doraemon.windsend.feedback.CopyTarget
+import com.doraemon.windsend.feedback.RecoveryResult
+import com.doraemon.windsend.io.SaveDirectoryConfig
+import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+
+/** Only this window can replace its feedback. Copy availability outlives individual bars. */
+internal class FeedbackSession(
+    private val diagnostics: DiagnosticRecorder,
+    private val recoveries: CopyRecovery,
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private var lastEntryId = 0L
+    private var current by mutableStateOf<FeedbackEntry?>(null)
+    private var pendingUpdate: Update? = null
+
+    private sealed interface Update {
+        class Refresh(val owner: FeedbackEntry) : Update
+        class Selection(val batch: FeedbackEntry?) : Update
+    }
+
+    val feedback: FeedbackEntry?
+        get() = current?.takeUnless { it.message.deleted }
+    val interruptedCopies get() = if (scope.isActive) recoveries.items else emptyList()
+    val review: FeedbackReview?
+        get() {
+            val entry = feedback ?: return null
+            val copies = if (entry.interruptedIds.isNotEmpty()) interruptedCopies else emptyList()
+            return FeedbackReview.of(entry.earlier?.failures.orEmpty(), copies)
+        }
+
+    fun postFeedback(value: ActionFeedback) = post(FeedbackMessage.Ready(value))
+
+    fun showCompletions(batch: List<AppCompletion>, directories: SaveDirectoryConfig) {
+        val messages = batch.map { it.toMessage(directories) }.filterNot { it.deleted }
+        val latest = messages.lastOrNull() ?: return
+        replace(latest, messages.dropLast(1))
+    }
+
+    private fun AppCompletion.toMessage(directories: SaveDirectoryConfig): FeedbackMessage = when (this) {
+        is AppCompletion.Files -> when (val outcome = event.outcome) {
+            is TransferOutcome.Failed -> FailedCompletion.Files(outcome)
+            is TransferOutcome.Cancelled -> FeedbackMessage.Cancelled(outcome)
+            is TransferOutcome.Success -> FeedbackMessage.Transfer(outcome, recoveryId, directories)
+        }
+        is AppCompletion.Clipboard -> when (val outcome = result) {
+            ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
+            ClipboardOutcome.Pushed -> FeedbackMessage.Pushed(peer)
+            is ClipboardOutcome.Reply -> FeedbackMessage.Clipboard(
+                outcome.receipt, opId, ClipboardOrigin.Shortcut(peer),
+            )
+            is ClipboardOutcome.Error -> FailedCompletion.Clipboard(peer, outcome, opId)
+        }
+    }
+
+    private val FeedbackMessage.deleted get() = (this as? FeedbackMessage.Receipt)?.offer?.isDeleted == true
+
+    fun post(message: FeedbackMessage) {
+        if (!message.deleted) replace(message, emptyList())
+    }
+
+    private fun replace(message: FeedbackMessage, prior: List<FeedbackMessage>) {
+        val currentId = (message as? FeedbackMessage.Receipt)?.opId
+        val previous = feedback?.message as? FeedbackMessage.Receipt
+        if (currentId != null) recoveries.forget(currentId, "current")
+        pendingUpdate = null
+        val entryId = ++lastEntryId
+        val interrupted = mutableSetOf<String>()
+        // Surface a review shortcut only on the interruption, never on unrelated later successes.
+        fun interrupt(result: FeedbackMessage.Receipt, reason: String) {
+            if (result.opId == currentId) return
+            if (recoveries.defer(result.offer, reason)) interrupted.add(result.opId)
+        }
+        if (previous != null) interrupt(previous, "replaced")
+        val summary = summarize(prior) { interrupt(it, "batch") }
+        current = FeedbackEntry(entryId, message, summary, interrupted)
+        summary?.failures?.forEach { failure ->
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
+                event = "ui.feedback.failure_grouped", opId = failure.diagnosticOpId,
+                fields = mapOf(
+                    "entry" to entryId.toString(), "direction" to failure.direction.name,
+                    "earlier" to summary.count.toString(), "failures" to summary.failures.size.toString(),
+                ),
+            )
+        }
+    }
+
+    // Prior successes must not build file actions or compete with the current result for the bar.
+    private inline fun summarize(
+        prior: List<FeedbackMessage>,
+        onReceipt: (FeedbackMessage.Receipt) -> Unit,
+    ): EarlierResults? {
+        if (prior.isEmpty()) return null
+        val failures = prior.mapNotNull { result ->
+            when (result) {
+                is FailedCompletion -> result
+                is FeedbackMessage.Receipt -> {
+                    onReceipt(result)
+                    null
+                }
+                else -> null
+            }
+        }
+        return EarlierResults(prior.size, failures)
+    }
+
+    fun onHistoryCopied(opId: String) {
+        recoveries.consume(opId)
+        val entry = feedback ?: return
+        if ((entry.message as? FeedbackMessage.Receipt)?.copyTarget?.opId == opId) dismiss(entry)
+    }
+
+    fun dismiss(entry: FeedbackEntry?) {
+        if (entry == null || feedback !== entry) return
+        current = null
+        pendingUpdate = null
+    }
+
+    fun expire(entry: FeedbackEntry?) {
+        if (entry == null || feedback !== entry) return
+        recoveries.defer((entry.message as? FeedbackMessage.Receipt)?.offer, "timeout")
+        dismiss(entry)
+    }
+
+    fun copyReceived(target: CopyTarget) {
+        val entry = feedback ?: return
+        val offer = (entry.message as? FeedbackMessage.Receipt)?.offer ?: return
+        // The outgoing animation can still dispatch a tap after a retry of the same operation.
+        if (offer.target === target) copy(offer, Update.Refresh(entry))
+    }
+
+    fun copyInterrupted(item: CopyOffer) {
+        if (item !in interruptedCopies) return
+        copy(item, Update.Selection(feedback?.takeIf { item.target.opId in it.interruptedIds }))
+    }
+
+    private fun copy(offer: CopyOffer, update: Update) {
+        recoveries.start(
+            scope = scope, offer = offer, fromReview = update is Update.Selection,
+            onStart = { pendingUpdate = update },
+        ) { result ->
+            val next = offer.message(result)
+            if (pendingUpdate !== update) {
+                recoveries.defer((next as? FeedbackMessage.Receipt)?.offer, "late")
+                return@start
+            }
+            pendingUpdate = null
+            when (update) {
+                // Refreshing the current result must not discard diagnostics from its batch.
+                is Update.Refresh -> if (feedback === update.owner) {
+                    current = update.owner.copy(id = ++lastEntryId, message = next)
+                }
+                is Update.Selection -> promote(offer.target.opId, next, update.batch)
+            }
+        }
+    }
+
+    // Selecting a member of the displayed batch exchanges its place with the latest result.
+    // A selection from an older batch is a new action and must not inherit unrelated diagnostics.
+    private fun promote(id: String, next: FeedbackMessage, batch: FeedbackEntry?) {
+        if (batch == null || feedback !== batch) return post(next)
+        val interrupted = batch.interruptedIds.toMutableSet()
+        interrupted.remove(id)
+        val previous = batch.message
+        if (previous is FeedbackMessage.Receipt && recoveries.defer(previous.offer, "replaced")) {
+            interrupted.add(previous.opId)
+        }
+        val earlier = if (previous is FailedCompletion) {
+            val failures = batch.earlier?.failures.orEmpty() + previous
+            EarlierResults(maxOf(failures.size, batch.earlier?.count ?: 0), failures)
+        } else batch.earlier
+        current = FeedbackEntry(++lastEntryId, next, earlier, interrupted)
+    }
+
+    private fun CopyOffer.message(recovery: RecoveryResult): FeedbackMessage = when (recovery) {
+        is RecoveryResult.Failed -> FeedbackMessage.Failed(recovery.failure, target.opId)
+        RecoveryResult.PartialText -> FeedbackMessage.PartialText(target.opId)
+        RecoveryResult.TextUnavailable -> FeedbackMessage.TextUnavailable
+        is RecoveryResult.Download -> FeedbackMessage.Transfer(recovery.outcome, target.opId, recovery.directories)
+        is RecoveryResult.Reply -> FeedbackMessage.Clipboard(recovery.receipt, target.opId, recovery.origin)
+    }
+
+    fun close() {
+        recoveries.defer((feedback?.message as? FeedbackMessage.Receipt)?.offer, "window_closed")
+        pendingUpdate = null
+        current = null
+        scope.cancel()
+    }
+}

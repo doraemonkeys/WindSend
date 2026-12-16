@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
@@ -15,18 +16,22 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CancellationException
 
 internal sealed interface CopySource {
+    val history: IncomingRecord?
+
     sealed interface Reply : CopySource
     sealed interface Local : CopySource
 
     // A preview only identifies a deferred reply. It can never be published directly.
-    data class HistoryText(val preview: String) : Reply
-    data class ReceivedClip(val clip: RemoteClip) : Reply, Local
+    data class HistoryText(val preview: String, override val history: IncomingRecord? = null) : Reply
+    data class ReceivedClip(val clip: RemoteClip, override val history: IncomingRecord? = null) : Reply, Local
 
     class SavedFile private constructor(
         val item: SavedDownloadItem,
         private val transfer: TransferOutcome.Success,
         private val download: CompletedTransfer.Downloaded,
     ) : Local {
+        override val history get() = download.history
+
         fun withWrite(write: DownloadClipboardResult) =
             ClipboardOutcome.Files(transfer.copy(completed = download.copy(clipboard = write)))
 
@@ -48,8 +53,8 @@ internal val ClipboardReceipt.copySource: CopySource.Reply?
     get() {
         if (this !is ClipboardReceipt.Delivery || copied) return null
         return when (this) {
-            is ClipboardReceipt.Received -> CopySource.ReceivedClip(clip)
-            is ClipboardReceipt.TextReference -> CopySource.HistoryText(preview)
+            is ClipboardReceipt.Received -> CopySource.ReceivedClip(clip, history)
+            is ClipboardReceipt.TextReference -> CopySource.HistoryText(preview, history)
         }
     }
 
@@ -77,14 +82,14 @@ internal class LocalCopy(
         val write = attempt("received", ClipboardWriteResult.FAILED) {
             clipboard.publish(source.clip, requestedAtMillis)
         }
-        return ClipboardOutcome.Reply(ClipboardReceipt.Received(source.clip, write))
+        return ClipboardOutcome.Reply(ClipboardReceipt.Received(source.clip, write, source.history))
     }
 
+    suspend fun publishSavedItem(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult =
+        attempt("download", DownloadClipboardResult.FAILED) { downloads.publish(item, requestedAtMillis) }
+
     suspend fun publishFile(source: CopySource.SavedFile, requestedAtMillis: Long): ClipboardOutcome.Files {
-        val write = attempt("download", DownloadClipboardResult.FAILED) {
-            downloads.publish(source.item, requestedAtMillis)
-        }
-        return source.withWrite(write)
+        return source.withWrite(publishSavedItem(source.item, requestedAtMillis))
     }
 
     private suspend fun <T : Enum<T>> attempt(kind: String, failed: T, write: suspend () -> T): T {

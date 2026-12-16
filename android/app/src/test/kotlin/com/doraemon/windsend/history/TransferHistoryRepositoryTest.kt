@@ -36,6 +36,53 @@ class TransferHistoryRepositoryTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun onlyCommittedUserDeletesRevokeTheExactIncomingRows() = runBlocking {
+        val rows = InMemoryHistoryStore()
+        val store = object : TransferHistoryStore by rows {
+            var fail = true
+            override fun deleteById(id: Long): HistoryDeletionBatch {
+                if (fail) throw IOException("rollback")
+                return rows.deleteById(id)
+            }
+        }
+        val repo = TransferHistoryRepository(
+            store, HistoryTextSpillStore(tempFolder.newFolder("links")), this, { HistoryRetentionPolicy(0, 0) },
+        )
+        fun receive(id: String) = checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", id, id))
+        val first = receive("swap")
+        repo.recordTextAsync(HistoryDirection.OUTGOING, "dev", "PC", "sent", "swap")
+        val pinned = receive("pinned")
+        val file = checkNotNull(repo.recordFileTransferAsync(
+            HistoryDirection.INCOMING, "dev", "PC", listOf(HistoryFileItem("a")), 1L, diagnosticOpId = "file",
+        ))
+        val image = checkNotNull(repo.recordClipboardImageAsync(
+            HistoryDirection.INCOMING, "dev", "PC", "a.png", 4L, "image/png", "content://a",
+            HistoryUriAccess.PERSISTENT, "image",
+        ))
+        val firstId = checkNotNull(repo.incomingResult("swap")).id
+        repo.setPinned(checkNotNull(repo.incomingResult("pinned")).id, true)
+        assertTrue(runCatching { repo.deleteEntry(firstId) }.exceptionOrNull() is IOException)
+        assertFalse(first.deleted)
+        store.fail = false
+        val sent = repo.queryPage(HistoryQuery(direction = HistoryDirectionFilter.OUTGOING)).items.single()
+        assertTrue(repo.deleteEntry(sent.id))
+        assertFalse(first.deleted)
+        assertTrue(repo.deleteEntry(firstId))
+        assertTrue(first.deleted)
+        assertFalse(file.deleted)
+        assertEquals(2, repo.clearHistory(includePinned = false))
+        assertTrue(file.deleted)
+        assertTrue(image.deleted)
+        assertFalse(pinned.deleted)
+        assertEquals(1, repo.clearHistory(includePinned = true))
+        assertTrue(pinned.deleted)
+        val retained = receive("retention")
+        receive("newer")
+        assertEquals(1, repo.runCleanup(HistoryRetentionPolicy(0, 1)).deletedByCount)
+        assertFalse(retained.deleted)
+    }
+
+    @Test
     fun incomingTextDistinguishesCompleteTruncatedAndClearedRecords() = runBlocking {
         val repo = TransferHistoryRepository(
             store = InMemoryHistoryStore(),
@@ -167,12 +214,15 @@ class TransferHistoryRepositoryTest {
         val receipt = withContext(DiagnosticOperationContext(failedOpId)) {
             receiver.text(ClipboardRequest("dev"), "PC", text)
         }
-        assertEquals(ClipboardReceipt.Received(RemoteClip.Text(text), ClipboardWriteResult.WRITTEN), receipt)
+        val link = checkNotNull((receipt as ClipboardReceipt.Received).history)
+        assertEquals(failedOpId, link.opId)
+        assertEquals(ClipboardReceipt.Received(RemoteClip.Text(text), ClipboardWriteResult.WRITTEN, link), receipt)
         assertEquals(listOf(RemoteClip.Text(text)), writes)
         assertNull(spilledTextAtInsert)
 
         // Incoming lookups share the write queue, so a missing result here cannot be a pending insert.
         assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText(failedOpId))
+        assertFalse(link.deleted)
         assertEquals(text, spilledTextAtInsert)
         assertTrue(checkNotNull(spillDir.listFiles()).isEmpty())
         assertEquals(0L, repo.changeVersion.value)
@@ -736,6 +786,7 @@ class TransferHistoryRepositoryTest {
             rows.removeAll(removed)
             return HistoryDeletionBatch(
                 deletedRows = removed.size,
+                removedIds = removed.mapTo(mutableSetOf()) { it.entry.id },
                 removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
             )
         }
@@ -745,6 +796,7 @@ class TransferHistoryRepositoryTest {
             rows.removeAll(removed)
             return HistoryDeletionBatch(
                 deletedRows = removed.size,
+                removedIds = removed.mapTo(mutableSetOf()) { it.entry.id },
                 removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
             )
         }
@@ -755,6 +807,7 @@ class TransferHistoryRepositoryTest {
             rows.removeAll(removed)
             return HistoryDeletionBatch(
                 deletedRows = removed.size,
+                removedIds = removed.mapTo(mutableSetOf()) { it.entry.id },
                 removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
             )
         }
@@ -768,6 +821,7 @@ class TransferHistoryRepositoryTest {
             rows.removeAll(removed)
             return HistoryDeletionBatch(
                 deletedRows = removed.size,
+                removedIds = removed.mapTo(mutableSetOf()) { it.entry.id },
                 removedPayloadFiles = removed.mapNotNull { it.entry.payloadFileName },
             )
         }

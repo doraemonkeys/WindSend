@@ -4,6 +4,7 @@ import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.clipboardPreview
+import com.doraemon.windsend.feedback.ClipboardOrigin
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.feedback.summaryMessageId
 import com.doraemon.windsend.platform.ClipboardWriteResult

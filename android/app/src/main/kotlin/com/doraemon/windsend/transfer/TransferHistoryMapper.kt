@@ -72,6 +72,7 @@ internal object TransferHistoryMapper {
                     mimeType = saved.mimeType,
                     locationUri = saved.locationUri,
                     uriAccess = HistoryUriAccess.PERSISTENT,
+                    standaloneDownloadBucket = saved.bucket.takeIf { plan.isStandaloneFile && result.fileCount == 1 },
                 ),
             )
         }

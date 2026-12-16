@@ -2,12 +2,13 @@ package com.doraemon.windsend.ui.home
 
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.feedback.ClipboardOrigin
+import com.doraemon.windsend.feedback.CopyTarget
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.FeedbackContent
-import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,7 +42,7 @@ class ActionFeedbackTest {
                     ClipboardReceipt.Received(clip, write), "op", ClipboardOrigin.Copy("Desktop"),
                 ).copyTarget
                 val skipped = write != ClipboardWriteResult.WRITTEN
-                assertEquals(if (skipped) FeedbackCopyTarget("op", CopySource.ReceivedClip(clip)) else null, recovery)
+                assertEquals(if (skipped) CopyTarget("op", CopySource.ReceivedClip(clip)) else null, recovery)
                 assertEquals(skipped, ActionFeedback(1, "result", copyTarget = recovery).hasVisibleActions(false))
             }
         }
@@ -51,7 +52,7 @@ class ActionFeedbackTest {
     fun narrowFeedbackReservesSpaceForEveryAvailableAction() {
         val feedback = ActionFeedback(
             id = 1, message = "saved", isError = true, diagnosticOpId = "latest",
-            copyTarget = FeedbackCopyTarget("latest", CopySource.ReceivedClip(image)),
+            copyTarget = CopyTarget("latest", CopySource.ReceivedClip(image)),
             content = FeedbackContent.Files(FileActions.forImage(image)),
         )
         assertEquals(4, feedback.actionCount(canOpenDiagnostics = true))

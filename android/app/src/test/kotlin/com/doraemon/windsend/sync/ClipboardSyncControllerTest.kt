@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.PreparedClipboardImage
@@ -83,8 +84,9 @@ class ClipboardSyncControllerTest {
             peerDeviceName: String,
             text: String,
             diagnosticOpId: String?,
-        ) {
+        ): IncomingRecord? {
             textRecords.add(direction to text)
+            return null
         }
 
         override fun recordClipboardImageAsync(
@@ -97,8 +99,9 @@ class ClipboardSyncControllerTest {
             locationUri: String?,
             uriAccess: HistoryUriAccess,
             diagnosticOpId: String?,
-        ) {
+        ): IncomingRecord? {
             imageRecords.add(locationUri)
+            return null
         }
 
         override fun recordFileTransferAsync(
@@ -110,7 +113,7 @@ class ClipboardSyncControllerTest {
             totalFileCount: Int,
             totalDirectoryCount: Int,
             diagnosticOpId: String?,
-        ) = Unit
+        ): IncomingRecord? = null
     }
 
     private val testDevice = DeviceProfile(

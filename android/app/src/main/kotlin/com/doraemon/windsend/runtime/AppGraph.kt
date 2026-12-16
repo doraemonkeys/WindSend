@@ -24,6 +24,8 @@ import com.doraemon.windsend.diagnostics.RollingJsonlSink
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.CompletionNotificationPublisher
 import com.doraemon.windsend.feedback.CompletionRouter
+import com.doraemon.windsend.feedback.CopyRecovery
+import com.doraemon.windsend.feedback.copyOffer
 import com.doraemon.windsend.feedback.NotificationTarget
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.history.HistoryTextSpillStore
@@ -210,6 +212,9 @@ class AppGraph internal constructor(
     internal val completions = CompletionRouter(
         diagnostics = diagnostics,
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
+        onBackgroundCopy = { completion ->
+            copyRecovery.defer(completion.copyOffer(settings.value.saveDirectories), "background")
+        },
         postBackgroundNotification = { completion ->
             val current = settings.value
             completionNotifications.post(completion, current.saveDirectories, current.appLanguage)
@@ -225,6 +230,8 @@ class AppGraph internal constructor(
         downloads = { item, at -> clipboardBridge.publish(item, at) },
         diagnostics = diagnostics,
     )
+
+    internal val copyRecovery = CopyRecovery(diagnostics, localCopy, { transferHistory.loadIncomingText(it) })
 
     val clipboardBridge: AndroidClipboardBridge by lazy {
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
@@ -300,6 +307,10 @@ class AppGraph internal constructor(
         get() = applicationContext.getDatabasePath(SqliteTransferHistoryStore.DATABASE_NAME)
     private val transferHistoryDelegate = lazy {
         TransferHistoryRepository(
+            onIncomingDeleted = { record ->
+                copyRecovery.discard(record)
+                completions.discard(record)
+            },
             store = SqliteTransferHistoryStore(
                 context = applicationContext,
                 diagnostics = diagnostics,

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.clipboardPreview
+import com.doraemon.windsend.feedback.CopyOffer
 import com.doraemon.windsend.platform.RemoteClip
 
 @Composable
@@ -35,7 +36,8 @@ internal fun FeedbackReviewDialog(
     onOpenHistory: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val mixed = review.failures.isNotEmpty() && review.copies.isNotEmpty()
+    val copies = review.copies.filterNot { it.isDeleted }
+    val mixed = review.failures.isNotEmpty() && copies.isNotEmpty()
     val title = when {
         mixed -> R.string.feedback_earlier_results
         review.failures.isNotEmpty() -> R.string.feedback_earlier_failures
@@ -66,7 +68,7 @@ internal fun FeedbackReviewDialog(
                     }
                 }
                 if (mixed) SectionTitle(stringResource(R.string.feedback_earlier_copies))
-                review.copies.forEachIndexed { index, item ->
+                copies.forEachIndexed { index, item ->
                     if (index != 0) HorizontalDivider()
                     val target = item.target
                     val preview = when (val source = target.source) {

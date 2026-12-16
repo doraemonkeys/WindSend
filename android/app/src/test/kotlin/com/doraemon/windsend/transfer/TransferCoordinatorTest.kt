@@ -9,6 +9,7 @@ import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
@@ -688,7 +689,7 @@ class TransferCoordinatorTest {
                 peerDeviceName: String,
                 text: String,
                 diagnosticOpId: String?,
-            ) = Unit
+            ): IncomingRecord? = null
 
             override fun recordClipboardImageAsync(
                 direction: HistoryDirection,
@@ -700,7 +701,7 @@ class TransferCoordinatorTest {
                 locationUri: String?,
                 uriAccess: HistoryUriAccess,
                 diagnosticOpId: String?,
-            ) = Unit
+            ): IncomingRecord? = null
 
             override fun recordFileTransferAsync(
                 direction: HistoryDirection,
@@ -711,10 +712,11 @@ class TransferCoordinatorTest {
                 totalFileCount: Int,
                 totalDirectoryCount: Int,
                 diagnosticOpId: String?,
-            ) {
+            ): IncomingRecord? {
                 synchronized(recordedTransfers) {
                     recordedTransfers.add(Triple(direction, items, diagnosticOpId))
                 }
+                return null
             }
         }
 

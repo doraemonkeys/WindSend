@@ -53,7 +53,7 @@ internal sealed interface ShortcutState {
         val result: ClipboardOutcome,
         val retry: ShortcutRetry? = null,
     ) : ShortcutState {
-        val copySource = result.localCopySource
+        val copySource get() = result.localCopySource?.takeUnless { it.history?.deleted == true }
         val canSendCurrent: Boolean
             get() = result is ClipboardOutcome.Failure && result.direction == TransferDirection.UPLOAD
     }

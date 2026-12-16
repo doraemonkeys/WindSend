@@ -90,6 +90,8 @@ internal fun HomeScreen(
     backgroundRequests: Collection<ActiveTransferState>,
     nextDiagnosticOpId: () -> String,
     actions: MainActionSession,
+    onPostFeedback: (ActionFeedback) -> Unit,
+    pendingCopyCount: Int,
     onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
     onToggleBrightness: () -> Unit,
     onSelectColorSeed: (AppColorSeed) -> Unit,
@@ -131,7 +133,7 @@ internal fun HomeScreen(
     val filePickers = rememberHomeFilePickers(
         onUploadFilesToDevice = onUploadFilesToDevice,
         onUploadFolderToDevice = onUploadFolderToDevice,
-        onPostFeedback = actions::postFeedback,
+        onPostFeedback = onPostFeedback,
         nextDiagnosticOpId = nextDiagnosticOpId,
         onRecordPickerDiagnostic = onRecordPickerDiagnostic,
     )
@@ -280,7 +282,7 @@ internal fun HomeScreen(
                                     onOpenHistory()
                                 },
                             )
-                            val count = actions.interruptedCopies.size
+                            val count = pendingCopyCount
                             if (count > 0) {
                                 DropdownMenuItem(
                                     text = { Text(pluralStringResource(R.plurals.feedback_review_copies, count, count)) },
@@ -457,7 +459,7 @@ internal fun HomeScreen(
         AboutDialog(
             onOpenUrl = { url ->
                 if (!FileActionLauncher.openUrl(context, url)) {
-                    actions.postFeedback(
+                    onPostFeedback(
                         ActionFeedback(
                             id = 0L,
                             message = resources.getString(R.string.about_open_url_failed),

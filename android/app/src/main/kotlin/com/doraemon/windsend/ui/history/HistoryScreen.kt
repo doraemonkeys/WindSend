@@ -57,7 +57,9 @@ import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
 import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -78,6 +80,7 @@ internal fun HistoryScreen(
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
     onRecordLoadFailure: (err: Throwable) -> Unit,
     onIncomingCopied: (String) -> Unit,
+    onCopyDownload: suspend (String, SavedDownloadItem) -> DownloadClipboardResult?,
     onCopyText: (String) -> Boolean,
     onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
@@ -142,6 +145,7 @@ internal fun HistoryScreen(
         nextDiagnosticOpId = diagnostics::nextOperationId,
         onRecordActionFailure = onRecordActionFailure,
         onIncomingCopied = onIncomingCopied,
+        onCopyDownload = onCopyDownload,
         onCopyText = onCopyText,
         onCopyImage = onCopyImage,
         onSendTextToDevice = onSendTextToDevice,
@@ -477,8 +481,18 @@ internal fun HistoryScreen(
                 if (interactions.current === detail) action(detail.entry)
             }
 
+            val detailScope = rememberCoroutineScope()
             HistoryDetailSheet(
                 entry = entry,
+                onCopyDownload = {
+                    withActiveDetail { target ->
+                        detailScope.launch {
+                            actions.copyDownload(target) { message, error ->
+                                if (interactions.current === detail) detailFeedback.post(message, error)
+                            }
+                        }
+                    }
+                },
                 peerDisplayName = entry.resolvePeerDisplayName(devicesById),
                 inlineFeedback = detailFeedback.current,
                 onDismissInlineFeedback = detailFeedback::dismiss,

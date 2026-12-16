@@ -84,6 +84,7 @@ internal fun HistoryDetailSheet(
     inlineFeedback: InlineModalFeedback?,
     onDismissInlineFeedback: () -> Unit,
     onLoadTextContent: suspend (TransferHistoryEntry) -> HistoryTextContent,
+    onCopyDownload: () -> Unit,
     onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
     onPrimaryAction: () -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
@@ -308,6 +309,13 @@ internal fun HistoryDetailSheet(
                     },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (entry.standaloneDownload != null) {
+                        OutlinedButton(onClick = onCopyDownload, modifier = Modifier.weight(1f)) {
+                            Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     if (actionPlan.showSeparateResendButton) {
                         OutlinedButton(
                             onClick = onResend,

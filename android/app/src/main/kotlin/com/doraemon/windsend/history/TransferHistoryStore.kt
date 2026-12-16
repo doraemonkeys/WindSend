@@ -3,6 +3,7 @@ package com.doraemon.windsend.history
 data class HistoryDeletionBatch(
     val deletedRows: Int,
     val removedPayloadFiles: List<String>,
+    val removedIds: Set<Long> = emptySet(),
 )
 
 /**

@@ -6,6 +6,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
@@ -29,14 +30,23 @@ sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
     data object Empty : ClipboardReceipt
     data class Echo(val text: String) : ClipboardReceipt
     sealed interface Delivery : ClipboardReceipt {
+        val history: IncomingRecord?
         val write: ClipboardWriteResult
         val copied: Boolean get() = write == ClipboardWriteResult.WRITTEN
     }
 
-    data class Received(val clip: RemoteClip, override val write: ClipboardWriteResult) : Delivery
+    data class Received(
+        val clip: RemoteClip,
+        override val write: ClipboardWriteResult,
+        override val history: IncomingRecord? = null,
+    ) : Delivery
 
     // Recording is asynchronous. A preview identifies the reply but never proves a full body exists.
-    data class TextReference(override val write: ClipboardWriteResult, val preview: String) : Delivery
+    data class TextReference(
+        override val write: ClipboardWriteResult,
+        val preview: String,
+        override val history: IncomingRecord? = null,
+    ) : Delivery
 }
 
 // Bound the UTF-16 payload of each deferred receipt to 64 KiB. A large reply
@@ -61,7 +71,7 @@ internal fun RemoteClip.deferredTextPreview(): String? =
 internal fun ClipboardReceipt.forRetention(): ClipboardReceipt {
     if (this !is ClipboardReceipt.Received) return this
     val preview = clip.deferredTextPreview() ?: return this
-    return ClipboardReceipt.TextReference(write, preview)
+    return ClipboardReceipt.TextReference(write, preview, history)
 }
 
 class ClipboardReceiver(
@@ -82,14 +92,14 @@ class ClipboardReceiver(
         if (text == sentText) return unchanged(request, ClipboardReceipt.Echo(text))
 
         // A denied write or Binder size limit must not lose the remote content.
-        history.recordTextAsync(
+        val record = history.recordTextAsync(
             direction = HistoryDirection.INCOMING,
             peerDeviceId = request.deviceId,
             peerDeviceName = peerName,
             text = text,
             diagnosticOpId = currentDiagnosticOpId(),
         )
-        return receive(request, RemoteClip.Text(text))
+        return receive(request, RemoteClip.Text(text), record)
     }
 
     suspend fun image(
@@ -100,7 +110,7 @@ class ClipboardReceiver(
     ): ClipboardReceipt {
         if (bytes.isEmpty()) return unchanged(request, ClipboardReceipt.Empty)
         val saved = saveImage(fileName, bytes)
-        history.recordClipboardImageAsync(
+        val record = history.recordClipboardImageAsync(
             direction = HistoryDirection.INCOMING,
             peerDeviceId = request.deviceId,
             peerDeviceName = peerName,
@@ -111,7 +121,7 @@ class ClipboardReceiver(
             uriAccess = HistoryUriAccess.PERSISTENT,
             diagnosticOpId = currentDiagnosticOpId(),
         )
-        return receive(request, saved)
+        return receive(request, saved, record)
     }
 
     private suspend fun unchanged(request: ClipboardRequest, receipt: ClipboardReceipt): ClipboardReceipt {
@@ -126,6 +136,6 @@ class ClipboardReceiver(
         return receipt
     }
 
-    private suspend fun receive(request: ClipboardRequest, clip: RemoteClip): ClipboardReceipt.Received =
-        ClipboardReceipt.Received(clip, clipboard.publish(clip, request.requestedAtMillis))
+    private suspend fun receive(request: ClipboardRequest, clip: RemoteClip, record: IncomingRecord?): ClipboardReceipt.Received =
+        ClipboardReceipt.Received(clip, clipboard.publish(clip, request.requestedAtMillis), record)
 }

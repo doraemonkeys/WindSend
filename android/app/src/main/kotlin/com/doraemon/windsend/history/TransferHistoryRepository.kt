@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,7 +30,7 @@ interface TransferHistoryRecorder {
         peerDeviceName: String,
         text: String,
         diagnosticOpId: String? = null,
-    )
+    ): IncomingRecord?
 
     fun recordClipboardImageAsync(
         direction: HistoryDirection,
@@ -41,7 +42,7 @@ interface TransferHistoryRecorder {
         locationUri: String?,
         uriAccess: HistoryUriAccess,
         diagnosticOpId: String? = null,
-    )
+    ): IncomingRecord?
 
     fun recordFileTransferAsync(
         direction: HistoryDirection,
@@ -52,7 +53,7 @@ interface TransferHistoryRecorder {
         totalFileCount: Int = items.count { !it.isDirectory },
         totalDirectoryCount: Int = items.count { it.isDirectory },
         diagnosticOpId: String? = null,
-    )
+    ): IncomingRecord?
 
     companion object {
         val NoOp: TransferHistoryRecorder = object : TransferHistoryRecorder {
@@ -62,7 +63,7 @@ interface TransferHistoryRecorder {
                 peerDeviceName: String,
                 text: String,
                 diagnosticOpId: String?,
-            ) = Unit
+            ): IncomingRecord? = null
 
             override fun recordClipboardImageAsync(
                 direction: HistoryDirection,
@@ -74,7 +75,7 @@ interface TransferHistoryRecorder {
                 locationUri: String?,
                 uriAccess: HistoryUriAccess,
                 diagnosticOpId: String?,
-            ) = Unit
+            ): IncomingRecord? = null
 
             override fun recordFileTransferAsync(
                 direction: HistoryDirection,
@@ -85,7 +86,7 @@ interface TransferHistoryRecorder {
                 totalFileCount: Int,
                 totalDirectoryCount: Int,
                 diagnosticOpId: String?,
-            ) = Unit
+            ): IncomingRecord? = null
         }
     }
 }
@@ -114,11 +115,14 @@ class TransferHistoryRepository(
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
     private val autoCleanupWriteInterval: Int = DEFAULT_AUTO_CLEANUP_WRITE_INTERVAL,
     private val autoCleanupTimeIntervalMs: Long = DEFAULT_AUTO_CLEANUP_TIME_INTERVAL_MS,
+    private val onIncomingDeleted: (IncomingRecord) -> Unit = {},
 ) : TransferHistoryRecorder {
     private val _changeVersion = MutableStateFlow(0L)
     val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
 
     // Owned exclusively by the single-lane [writeDispatcher].
+    // Receipts are owned by live results. Never retain clipboard bodies or a permanent set of deleted ids.
+    private val incomingRows = WeakHashMap<IncomingRecord, Long>()
     private var writesSinceAutoCleanup: Int = 0
     private var lastAutoCleanupEpochMs: Long = 0L
 
@@ -128,11 +132,13 @@ class TransferHistoryRepository(
         peerDeviceName: String,
         text: String,
         diagnosticOpId: String?,
-    ) {
-        if (text.isEmpty() || peerDeviceId.isBlank()) return
+    ): IncomingRecord? {
+        if (text.isEmpty() || peerDeviceId.isBlank()) return null
+        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordTextInternal(
+                receipt = receipt,
                 timestampMs = timestampMs,
                 direction = direction,
                 peerDeviceId = peerDeviceId,
@@ -141,6 +147,7 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
         }
+        return receipt
     }
 
     override fun recordClipboardImageAsync(
@@ -153,8 +160,8 @@ class TransferHistoryRepository(
         locationUri: String?,
         uriAccess: HistoryUriAccess,
         diagnosticOpId: String?,
-    ) {
-        if (peerDeviceId.isBlank()) return
+    ): IncomingRecord? {
+        if (peerDeviceId.isBlank()) return null
         val safeName = fileName.ifBlank { DEFAULT_IMAGE_NAME }
         val safeSize = sizeBytes.coerceAtLeast(0L)
         val item = HistoryFileItem(
@@ -166,9 +173,11 @@ class TransferHistoryRepository(
             locationUri = locationUri,
             uriAccess = if (locationUri.isNullOrBlank()) HistoryUriAccess.UNAVAILABLE else uriAccess,
         )
+        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordFilesInternal(
+                receipt = receipt,
                 timestampMs = timestampMs,
                 direction = direction,
                 peerDeviceId = peerDeviceId,
@@ -181,6 +190,7 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
         }
+        return receipt
     }
 
     override fun recordFileTransferAsync(
@@ -192,11 +202,13 @@ class TransferHistoryRepository(
         totalFileCount: Int,
         totalDirectoryCount: Int,
         diagnosticOpId: String?,
-    ) {
-        if ((items.isEmpty() && totalFileCount <= 0 && totalDirectoryCount <= 0) || peerDeviceId.isBlank()) return
+    ): IncomingRecord? {
+        if ((items.isEmpty() && totalFileCount <= 0 && totalDirectoryCount <= 0) || peerDeviceId.isBlank()) return null
+        val receipt = if (direction == HistoryDirection.INCOMING) IncomingRecord(diagnosticOpId) else null
         val timestampMs = nowEpochMs()
         scope.launch(writeDispatcher) {
             recordFilesInternal(
+                receipt = receipt,
                 timestampMs = timestampMs,
                 direction = direction,
                 peerDeviceId = peerDeviceId,
@@ -209,6 +221,7 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
         }
+        return receipt
     }
 
     suspend fun queryPage(query: HistoryQuery): HistoryPageResult = withContext(ioDispatcher) {
@@ -301,8 +314,26 @@ class TransferHistoryRepository(
         updated
     }
 
+    private fun revokeDeleted(batch: HistoryDeletionBatch) {
+        if (batch.deletedRows == 0 || batch.removedIds.isEmpty()) return
+        val entries = incomingRows.entries.iterator()
+        while (entries.hasNext()) {
+            val (receipt, row) = entries.next()
+            if (row !in batch.removedIds) continue
+            receipt.deleted = true
+            entries.remove()
+            onIncomingDeleted(receipt)
+            diagnostics.record(
+                level = DiagnosticLevel.INFO, stage = DiagnosticStage.STORAGE,
+                event = "history.incoming.deleted", opId = receipt.opId,
+                fields = mapOf("entryId" to row.toString()),
+            )
+        }
+    }
+
     suspend fun deleteEntry(id: Long): Boolean = withContext(writeDispatcher) {
         val batch = store.deleteById(id)
+        revokeDeleted(batch)
         if (batch.removedPayloadFiles.isNotEmpty()) {
             spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
         }
@@ -314,6 +345,7 @@ class TransferHistoryRepository(
 
     suspend fun clearHistory(includePinned: Boolean): Int = withContext(writeDispatcher) {
         val batch = store.deleteAll(includePinned = includePinned)
+        revokeDeleted(batch)
         if (batch.removedPayloadFiles.isNotEmpty()) {
             spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
         }
@@ -370,6 +402,7 @@ class TransferHistoryRepository(
     }
 
     private fun recordTextInternal(
+        receipt: IncomingRecord?,
         timestampMs: Long,
         direction: HistoryDirection,
         peerDeviceId: String,
@@ -396,7 +429,8 @@ class TransferHistoryRepository(
                 searchText = prepared.searchText,
                 diagnosticOpId = diagnosticOpId,
             )
-            store.insert(record)
+            val rowId = store.insert(record)
+            if (receipt != null) incomingRows[receipt] = rowId
             spilledFile = null
             bumpChangeVersion()
             diagnostics.record(
@@ -422,6 +456,7 @@ class TransferHistoryRepository(
     }
 
     private fun recordFilesInternal(
+        receipt: IncomingRecord?,
         timestampMs: Long,
         direction: HistoryDirection,
         peerDeviceId: String,
@@ -457,7 +492,8 @@ class TransferHistoryRepository(
                 searchText = searchText,
                 diagnosticOpId = diagnosticOpId,
             )
-            store.insert(record)
+            val rowId = store.insert(record)
+            if (receipt != null) incomingRows[receipt] = rowId
             bumpChangeVersion()
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,

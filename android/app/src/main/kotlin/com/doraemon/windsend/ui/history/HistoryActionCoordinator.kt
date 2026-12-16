@@ -17,7 +17,9 @@ import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.toActionFeedback
 import kotlinx.coroutines.CancellationException
@@ -38,6 +40,7 @@ internal class HistoryActionCoordinator(
     private val settings: AppUiSettings,
     private val nextDiagnosticOpId: () -> String,
     private val onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
+    private val onCopyDownload: suspend (String, SavedDownloadItem) -> DownloadClipboardResult?,
     private val onCopyText: (String) -> Boolean,
     private val onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     private val onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
@@ -73,6 +76,26 @@ internal class HistoryActionCoordinator(
                 reportFeedback(resources.getString(R.string.feedback_open_failed), true)
             }
         }
+    }
+
+    suspend fun copyDownload(
+        entry: TransferHistoryEntry,
+        reportFeedback: (message: String, isError: Boolean) -> Unit,
+    ) {
+        val item = entry.standaloneDownload ?: return
+        val opId = entry.incomingOpId ?: nextDiagnosticOpId()
+        val result = onCopyDownload(opId, item) ?: return
+        if (result.copied) onIncomingCopied(opId)
+        // Probe the URI only after a failure. Reading it before the attempt would delay the
+        // clipboard timestamp and risk replacing content copied while the provider was busy.
+        val message = when {
+            result.copied -> R.string.clipboard_copied
+            result == DownloadClipboardResult.NEWER_CLIP -> R.string.history_kept_newer_clipboard
+            result == DownloadClipboardResult.FAILED &&
+                !HistoryThumbnailLoader.isUriReadable(context, item.locationUri) -> R.string.history_file_unavailable
+            else -> R.string.sync_clipboard_write_failed
+        }
+        reportFeedback(resources.getString(message), !result.copied)
     }
 
     fun copyPreviewImage(

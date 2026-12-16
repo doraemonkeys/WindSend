@@ -1,12 +1,10 @@
 package com.doraemon.windsend.ui.feedback
 
 import android.content.res.Resources
-import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.feedback.CopyTarget
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-
-internal data class FeedbackCopyTarget(val opId: String, val source: CopySource)
 
 internal sealed interface FeedbackContent {
     data class History(val opId: String) : FeedbackContent
@@ -20,7 +18,7 @@ internal data class ActionFeedback(
     val isError: Boolean = false,
     val content: FeedbackContent? = null,
     val diagnosticOpId: String? = null,
-    val copyTarget: FeedbackCopyTarget? = null,
+    val copyTarget: CopyTarget? = null,
 ) {
     fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean = actionCount(canOpenDiagnostics) > 0
 

@@ -66,6 +66,7 @@ import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackReview
 import com.doraemon.windsend.ui.home.FeedbackReviewAction
 import com.doraemon.windsend.ui.home.FeedbackReviewDialog
+import com.doraemon.windsend.ui.home.FeedbackSession
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
@@ -115,6 +116,8 @@ internal fun MainAppContent(
     }
     // Keep only app-scoped dependencies across windows. Device and clipboard services stay
     // lazy so taking ownership of actions doesn't move initialization onto the first frame.
+    val results = retain { FeedbackSession(graph.diagnostics, graph.copyRecovery) }
+    RetainedEffect(results) { onRetire { results.close() } }
     val actions = retain {
         MainActionSession(
             diagnostics = graph.diagnostics,
@@ -122,12 +125,11 @@ internal fun MainAppContent(
             push = { graph.deviceOperations.pushCurrentClipboard(it) },
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
-            localCopy = graph.localCopy,
-            readIncomingText = { opId -> graph.transferHistory.loadIncomingText(opId) },
+            onResult = results::post,
         )
     }
     RetainedEffect(actions) { onRetire { actions.close() } }
-    val entry = actions.feedback
+    val entry = results.feedback
     val activeFeedback = remember(entry, localizedResources) {
         entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) }
     }
@@ -136,14 +138,14 @@ internal fun MainAppContent(
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(pending, lifecycle) {
         if (pending.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
-        actions.showCompletions(graph.completions.drain(), settings.saveDirectories)
+        results.showCompletions(graph.completions.drain(), settings.saveDirectories)
     }
 
     // A crash notice must not shift Home cards or block immediate Copy/Push taps.
     LaunchedEffect(pendingCrashNotice, route, localizedResources) {
         if (pendingCrashNotice == null) return@LaunchedEffect
         if (route !is AppRoute.Diagnostics) {
-            actions.postFeedback(
+            results.postFeedback(
                 ActionFeedback(
                     id = 0L,
                     message = localizedResources.getString(R.string.diagnostics_previous_crash_notice),
@@ -166,33 +168,33 @@ internal fun MainAppContent(
     reviewing?.let { selection ->
         FeedbackReviewDialog(
             review = selection,
-            availableCopies = actions.interruptedCopies,
+            availableCopies = results.interruptedCopies,
             onOpenDiagnostics = openDiagnostics,
-            onCopy = actions::copyInterrupted,
+            onCopy = results::copyInterrupted,
             onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
             onDismiss = { reviewing = null },
         )
     }
     val feedbackActions = FeedbackActions(
-        onCopy = actions::copyReceived,
+        onCopy = results::copyReceived,
         onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
         launchers = FeedbackLaunchers(
             context = activityContext,
             resources = localizedResources,
-            onLaunched = { actions.dismiss(entry) },
+            onLaunched = { results.dismiss(entry) },
             onFailure = { message ->
-                actions.postFeedback(
+                results.postFeedback(
                     ActionFeedback(id = 0L, message = localizedResources.getString(message), isError = true),
                 )
             },
         ),
         onOpenDiagnostics = openDiagnostics,
-        onDismiss = { actions.dismiss(entry) },
-        review = actions.review?.let { selection ->
-            FeedbackReviewAction(selection) { if (actions.feedback === entry) reviewing = selection }
+        onDismiss = { results.dismiss(entry) },
+        review = results.review?.let { selection ->
+            FeedbackReviewAction(selection) { if (results.feedback === entry) reviewing = selection }
         },
     )
-    FeedbackTimeout(activeFeedback, feedbackActions) { actions.expire(entry) }
+    FeedbackTimeout(activeFeedback, feedbackActions) { results.expire(entry) }
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val composerDrafts = rememberComposerDrafts { deviceId, characterCount ->
@@ -248,6 +250,8 @@ internal fun MainAppContent(
                         activeTransfers = activeTransfers,
                         backgroundRequests = graph.transferRegistry.backgroundRequests.collectAsState().value.values,
                         actions = actions,
+                        onPostFeedback = results::postFeedback,
+                        pendingCopyCount = results.interruptedCopies.size,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordPickerDiagnostic = { event -> recordPickerDiagnostic(graph, event) },
                         onToggleBrightness = {
@@ -256,7 +260,7 @@ internal fun MainAppContent(
                         },
                         onSelectColorSeed = settingsStore::updateColorSeed,
                         onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
-                        onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), actions.interruptedCopies) },
+                        onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), results.interruptedCopies) },
                         onOpenHistory = { onRouteChange(current.openHistory()) },
                         onOpenSettings = { onRouteChange(AppRoute.Settings) },
                         onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
@@ -326,7 +330,7 @@ internal fun MainAppContent(
                         onOpenHistory = { onRouteChange(current.openHistory()) },
                         onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
                         onOpenDiagnostics = { onRouteChange(current.openDiagnostics()) },
-                        onPostFeedback = actions::postFeedback,
+                        onPostFeedback = results::postFeedback,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordPickerFailure = { purpose, opId, err ->
                             recordPickerDiagnostic(
@@ -384,7 +388,8 @@ internal fun MainAppContent(
                         onRecordLoadFailure = { err ->
                             recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = null, err = err)
                         },
-                        onIncomingCopied = actions::onHistoryCopied,
+                        onIncomingCopied = results::onHistoryCopied,
+                        onCopyDownload = graph.copyRecovery::copyDownload,
                         onCopyText = { text ->
                             graph.clipboardBridge.writeText("WindSend", text)
                         },
@@ -401,7 +406,7 @@ internal fun MainAppContent(
                                 uriAccess = uriAccess,
                             )
                         },
-                        onPostFeedback = actions::postFeedback,
+                        onPostFeedback = results::postFeedback,
                         onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onBack = { onRouteChange(current.parent()) },
                     )
@@ -445,7 +450,7 @@ internal fun MainAppContent(
                         feedback = activeFeedback.takeIf { route == current },
                         feedbackActions = feedbackActions,
                         onNoClipboardText = {
-                            actions.postFeedback(
+                            results.postFeedback(
                                 ActionFeedback(
                                     id = 0L,
                                     message = localizedResources.getString(R.string.text_composer_no_clipboard_text),
@@ -474,7 +479,7 @@ internal fun MainAppContent(
                             controller = controller,
                             onBack = { onRouteChange(current.parent()) },
                             onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
-                            onPostFeedback = actions::postFeedback,
+                            onPostFeedback = results::postFeedback,
                         )
                     }
                 }

@@ -7,11 +7,13 @@ import com.doraemon.windsend.clipboard.forRetention
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 internal sealed interface AppCompletion {
     val opId: String?
@@ -19,6 +21,7 @@ internal sealed interface AppCompletion {
 
     data class Files(val event: TransferCompletionEvent) : AppCompletion {
         override val opId get() = event.outcome.diagnosticOpId
+        val recoveryId get() = opId?.takeIf(String::isNotBlank) ?: event.transferId.value
         override val copySource get() = CopySource.SavedFile.from(event.outcome)
     }
 
@@ -43,6 +46,7 @@ internal class CompletionRouter(
     private val postBackgroundNotification: (AppCompletion) -> NotificationPostResult,
     private val diagnostics: DiagnosticRecorder,
     private val maxPendingEvents: Int = DEFAULT_MAX_PENDING_EVENTS,
+    private val onBackgroundCopy: (AppCompletion) -> Unit = {},
 ) {
     init { require(maxPendingEvents > 0) }
 
@@ -55,6 +59,8 @@ internal class CompletionRouter(
         if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) {
             return completion.recordRoute("suppressed", "background_cancelled")
         }
+        // Announcing a result never consumes the user's opportunity to copy it.
+        if (completion.copySource != null) onBackgroundCopy(completion)
         val result = postBackgroundNotification(completion)
         val reason = result.name.lowercase()
         if (result == NotificationPostResult.POSTED) {
@@ -63,6 +69,10 @@ internal class CompletionRouter(
             // A transient toast can be suppressed along with notifications.
             enqueue(completion, reason)
         }
+    }
+
+    fun discard(record: IncomingRecord) {
+        pending.update { batch -> batch.filterNot { it.copySource?.history === record } }
     }
 
     private fun enqueue(completion: AppCompletion, reason: String) {
@@ -79,6 +89,7 @@ internal class CompletionRouter(
     private fun addPending(deferred: AppCompletion): AppCompletion? {
         while (true) {
             val queued = pending.value
+            if (deferred.copySource?.history?.deleted == true) return null
             val next = ArrayList<AppCompletion>(queued.size + 1)
             next.addAll(queued)
             val evicted = if (next.size == maxPendingEvents) {

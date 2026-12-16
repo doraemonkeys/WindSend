@@ -474,6 +474,7 @@
         <item quantity="other">View all %1$d items</item>
     </plurals>
     <string name="history_empty_text">Empty text</string>
+    <string name="history_kept_newer_clipboard">Kept newer clipboard contents</string>
     <string name="history_copied_text">Copied to clipboard</string>
     <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>

@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryUriAccess
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.PrimaryClipMetadata
@@ -29,9 +30,10 @@ class ClipboardReceiverTest {
             peerDeviceName: String,
             text: String,
             diagnosticOpId: String?,
-        ) {
+        ): IncomingRecord? {
             assertPeer(direction, peerDeviceId, peerDeviceName, diagnosticOpId)
             events += "history:$text"
+            return null
         }
 
         override fun recordClipboardImageAsync(
@@ -44,11 +46,12 @@ class ClipboardReceiverTest {
             locationUri: String?,
             uriAccess: HistoryUriAccess,
             diagnosticOpId: String?,
-        ) {
+        ): IncomingRecord? {
             assertPeer(direction, peerDeviceId, peerDeviceName, diagnosticOpId)
             assertEquals(HistoryUriAccess.PERSISTENT, uriAccess)
             assertEquals(image, RemoteClip.File(checkNotNull(locationUri), mimeType, fileName, sizeBytes))
             events += "history:image"
+            return null
         }
     }
 

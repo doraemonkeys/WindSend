@@ -489,7 +489,7 @@ class TransferCoordinator(
             }
 
             val mappedDownloadHistory = TransferHistoryMapper.fromDownloadResult(plan, result)
-            historyRecorder.recordFileTransferAsync(
+            val record = historyRecorder.recordFileTransferAsync(
                 direction = HistoryDirection.INCOMING,
                 peerDeviceId = deviceId,
                 peerDeviceName = deviceName,
@@ -506,6 +506,7 @@ class TransferCoordinator(
                 direction = TransferDirection.DOWNLOAD,
                 completed = CompletedTransfer.Downloaded(
                     result = result,
+                    history = record,
                     clipboard = downloadClipboard.publishIfStandalone(
                         plan, result, requestedAtMillis, diagnostics, diagnosticOpId, deviceId,
                     ),

@@ -1,6 +1,7 @@
 package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.UploadResult
@@ -53,6 +54,7 @@ sealed interface CompletedTransfer {
     data class Downloaded(
         val result: DownloadResult,
         val clipboard: DownloadClipboardResult,
+        val history: IncomingRecord? = null,
     ) : CompletedTransfer
 }
 

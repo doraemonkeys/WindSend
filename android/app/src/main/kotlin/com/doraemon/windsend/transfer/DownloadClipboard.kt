@@ -16,6 +16,8 @@ enum class DownloadClipboardResult {
     UNVERIFIED_CLIP,
     FAILED;
 
+    val copied get() = this == TEXT || this == FILE
+
     val copySkippedOrFailed: Boolean
         get() = when (this) {
             NEWER_CLIP, UNVERIFIED_CLIP, FAILED -> true
@@ -27,6 +29,10 @@ fun interface DownloadClipboard {
     suspend fun publish(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult
 }
 
+// A folder containing one file is still a folder, even if no empty directories were created.
+internal val DownloadPlan.isStandaloneFile: Boolean
+    get() = directories.isEmpty() && files.singleOrNull()?.relativeParentDir?.isEmpty() == true
+
 internal suspend fun DownloadClipboard.publishIfStandalone(
     plan: DownloadPlan,
     result: DownloadResult,
@@ -35,10 +41,7 @@ internal suspend fun DownloadClipboard.publishIfStandalone(
     opId: String,
     deviceId: String,
 ): DownloadClipboardResult {
-    // A folder containing one file is still a folder. The bounded saved-item list alone
-    // cannot tell us what the user originally copied.
-    val standalone = plan.directories.isEmpty() && plan.files.singleOrNull()?.relativeParentDir?.isEmpty() == true
-    if (!standalone || result.fileCount != 1) return DownloadClipboardResult.NOT_APPLICABLE
+    if (!plan.isStandaloneFile || result.fileCount != 1) return DownloadClipboardResult.NOT_APPLICABLE
 
     val item = result.savedItems.singleOrNull()
     var failure: Exception? = null

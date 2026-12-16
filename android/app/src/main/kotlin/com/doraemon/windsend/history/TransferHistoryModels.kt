@@ -1,6 +1,8 @@
 package com.doraemon.windsend.history
 
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
 
 enum class HistoryDirection(val dbValue: Int) {
@@ -52,6 +54,8 @@ data class HistoryFileItem(
     val mimeType: String? = null,
     val locationUri: String? = null,
     val uriAccess: HistoryUriAccess = HistoryUriAccess.UNAVAILABLE,
+    // Only the original download plan can certify a standalone item. Counts alone lose folder semantics.
+    val standaloneDownloadBucket: DownloadTargetBucket? = null,
 ) {
     val extension: String
         get() {
@@ -122,6 +126,21 @@ data class TransferHistoryEntry(
         return devicesById[peerDeviceId]?.name?.takeIf { it.isNotBlank() }
             ?: peerDeviceName.ifBlank { peerDeviceId }
     }
+
+    internal val standaloneDownload: SavedDownloadItem?
+        get() {
+            if (direction != HistoryDirection.INCOMING) return null
+            if (contentType != HistoryContentType.FILE && contentType != HistoryContentType.IMAGE) return null
+            if (filesPayload.totalFileCount != 1 || filesPayload.totalDirectoryCount != 0) return null
+            val item = filesPayload.items.singleOrNull() ?: return null
+            if (item.isDirectory || item.uriAccess != HistoryUriAccess.PERSISTENT) return null
+            return SavedDownloadItem(
+                item.name, item.relativePath, item.sizeBytes,
+                item.standaloneDownloadBucket ?: return null,
+                item.locationUri?.takeIf(String::isNotBlank) ?: return null,
+                item.mimeType?.takeIf(String::isNotBlank) ?: return null,
+            )
+        }
 
     // List rows omit inlineText. A complete preview still allows one-tap copy without opening SQLite.
     internal val cachedFullText: HistoryTextContent.Complete?

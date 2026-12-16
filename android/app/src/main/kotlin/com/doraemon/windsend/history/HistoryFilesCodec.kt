@@ -1,5 +1,6 @@
 package com.doraemon.windsend.history
 
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -70,6 +71,7 @@ object HistoryFilesCodec {
                                 }
                                 item.mimeType?.takeIf { it.isNotBlank() }?.let { put("mimeType", it) }
                                 item.locationUri?.takeIf { it.isNotBlank() }?.let { put("locationUri", it) }
+                                item.standaloneDownloadBucket?.let { put("standaloneDownloadBucket", it.name) }
                                 if (item.uriAccess != HistoryUriAccess.UNAVAILABLE) {
                                     put("uriAccess", item.uriAccess.wireValue)
                                 }
@@ -106,6 +108,9 @@ object HistoryFilesCodec {
                         mimeType = mimeType,
                         locationUri = locationUri,
                         uriAccess = uriAccess,
+                        standaloneDownloadBucket = itemObj.stringOrNull("standaloneDownloadBucket")?.let { bucket ->
+                            DownloadTargetBucket.entries.find { it.name == bucket }
+                        },
                     ),
                 )
             }

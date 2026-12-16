@@ -201,6 +201,38 @@ class TransferHistoryModelsAndCodecTest {
     }
 
     @Test
+    fun onlyOriginalStandaloneDownloadsSurviveAsLocalCopyTargets() {
+        for ((name, mime) in listOf("note.txt" to "text/plain", "data.bin" to "application/octet-stream", "a.png" to "image/png")) {
+            val plan = DownloadPlan.fromServerItems(listOf(RouteTransferInfo("/desktop/$name", 10L, PathType.FILE)))
+            val item = SavedDownloadItem(name, name, 10L, plan.files.single().bucket, "content://saved/$name", mime)
+            val result = DownloadResult(
+                fileCount = 1, createdDirectoryCount = 0, totalBytes = 10L, elapsedMs = 1L,
+                averageBytesPerSecond = 10L, peakConnections = 1, reusedSessions = 0,
+                connectionMode = ConnectionMode.DIRECT, savedItems = listOf(item),
+            )
+            fun entry(request: DownloadPlan): TransferHistoryEntry {
+                val mapped = TransferHistoryMapper.fromDownloadResult(request, result)
+                val payload = HistoryFilesCodec.buildPayload(mapped.items, result.totalBytes)
+                return TransferHistoryEntry(
+                    1, 0, HistoryDirection.INCOMING, HistoryFilesCodec.classifyFileTransferType(payload),
+                    "dev", "Laptop", result.totalBytes, false,
+                    filesPayload = HistoryFilesCodec.decode(HistoryFilesCodec.encode(payload)),
+                )
+            }
+
+            val standalone = entry(plan)
+            assertEquals(item, standalone.standaloneDownload)
+            assertEquals(null, standalone.copy(direction = HistoryDirection.OUTGOING).standaloneDownload)
+            // MediaStore may omit every directory even though the original request was a folder.
+            assertEquals(null, entry(plan.copy(directories = listOf("folder"))).standaloneDownload)
+            val nested = plan.files.single().copy(relativeParentDir = "folder")
+            assertEquals(null, entry(DownloadPlan(listOf(nested))).standaloneDownload)
+            val unknown = standalone.filesPayload.items.single().copy(standaloneDownloadBucket = null)
+            assertEquals(null, standalone.copy(filesPayload = HistoryFilesPayload(listOf(unknown))).standaloneDownload)
+        }
+    }
+
+    @Test
     fun downloadHistoryMapperPreservesExactCountsAndOmittedItemsPastCapAndSkipsMediaStoreEmptyDirs() {
         // 1. Download of 260 files where FileDownloader tracked 200 savedItems -> exact 260 count, 60 omitted.
         val serverItems = (1..260).map { idx ->
