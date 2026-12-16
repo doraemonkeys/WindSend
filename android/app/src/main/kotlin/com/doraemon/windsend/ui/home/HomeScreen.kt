@@ -61,7 +61,6 @@ import com.doraemon.windsend.protocol.client.MatchOutcome
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
-import com.doraemon.windsend.shortcut.ShortcutTarget
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -95,7 +94,6 @@ internal fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onOpenDeviceSort: () -> Unit,
-    onOpenShortcuts: (ShortcutTarget) -> Unit,
     onOpenDeviceSettings: (String) -> Unit,
     onOpenTextComposer: (String) -> Unit,
     onOpenClipboardSync: (String) -> Unit,
@@ -277,14 +275,6 @@ internal fun HomeScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.shortcut_menu)) },
-                                leadingIcon = { Icon(painterResource(R.drawable.ic_push_pin_outlined), null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onOpenShortcuts(ShortcutTarget.Automatic)
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.home_menu_about)) },
                                 leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
                                 onClick = {
@@ -373,7 +363,6 @@ internal fun HomeScreen(
                                         onPing = { actions.start(device, HomeAction.PING) },
                                         onSyncClipboard = { actions.start(device, HomeAction.SWAP) },
                                         onOpenClipboardSync = { onOpenClipboardSync(device.id) },
-                                        onOpenShortcuts = { onOpenShortcuts(ShortcutTarget.Device(device.id)) },
                                         onEdit = { onOpenDeviceSettings(device.id) },
                                         onDelete = { deletingDevice = device },
                                     )

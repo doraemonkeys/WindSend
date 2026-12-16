@@ -69,6 +69,8 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.StartupMetrics
+import com.doraemon.windsend.shortcut.LauncherShortcuts
+import com.doraemon.windsend.shortcut.ShortcutSettingsRow
 import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
@@ -82,7 +84,8 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
+    shortcuts: LauncherShortcuts,
     settings: AppUiSettings,
     devices: List<DeviceProfile>,
     startupMetrics: StartupMetrics,
@@ -237,6 +240,8 @@ fun SettingsScreen(
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
+                    HorizontalDivider()
+                    ShortcutSettingsRow(shortcuts, device = null)
                     HorizontalDivider()
                     ListItem(
                         modifier = Modifier.clickable {

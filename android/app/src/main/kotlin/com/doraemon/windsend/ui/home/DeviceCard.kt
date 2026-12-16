@@ -79,7 +79,6 @@ fun DeviceCard(
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
     onOpenClipboardSync: () -> Unit,
-    onOpenShortcuts: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -259,7 +258,6 @@ fun DeviceCard(
             onPing = onPing,
             onSyncClipboard = onSyncClipboard,
             onOpenClipboardSync = onOpenClipboardSync,
-            onOpenShortcuts = onOpenShortcuts,
             onEdit = onEdit,
             onDelete = onDelete,
             onDismiss = { showContextMenu = false },

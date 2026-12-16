@@ -46,9 +46,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
-import com.doraemon.windsend.shortcut.PinShortcutDialog
-import com.doraemon.windsend.shortcut.ShortcutTarget
-import com.doraemon.windsend.shortcut.refreshShortcutLabels
+import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
@@ -102,14 +100,9 @@ internal fun MainAppContent(
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
     val localizedContext = LocalContext.current
+    val shortcuts = remember(localizedContext, graph) { LauncherShortcuts(localizedContext, graph.diagnostics) }
     val shortcutNames = remember(devices) { devices.associate { it.id to it.name } }
-    LaunchedEffect(shortcutNames, localizedContext) {
-        refreshShortcutLabels(localizedContext, shortcutNames, graph.diagnostics)
-    }
-    var pinTarget by remember { mutableStateOf<ShortcutTarget?>(null) }
-    pinTarget?.let { target ->
-        PinShortcutDialog(target, devices, graph.diagnostics, onDismiss = { pinTarget = null })
-    }
+    LaunchedEffect(shortcutNames, shortcuts) { shortcuts.refreshLabels(shortcutNames) }
     // Keep only app-scoped dependencies across windows. Device and clipboard services stay
     // lazy so taking ownership of actions doesn't move initialization onto the first frame.
     val actions = retain {
@@ -324,7 +317,6 @@ internal fun MainAppContent(
                             )
                         },
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
-                        onOpenShortcuts = { pinTarget = it },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
                         onOpenTextComposer = { deviceId -> onRouteChange(AppRoute.TextComposer(deviceId)) },
                         onOpenClipboardSync = { deviceId -> onRouteChange(AppRoute.ClipboardSync(deviceId)) },
@@ -353,6 +345,7 @@ internal fun MainAppContent(
                     )
 
                     AppRoute.Settings -> SettingsScreen(
+                        shortcuts = shortcuts,
                         settings = settings,
                         devices = devices,
                         startupMetrics = startupMetrics,
@@ -476,6 +469,7 @@ internal fun MainAppContent(
                     )
 
                     is AppRoute.DeviceSettings -> DeviceSettingsScreen(
+                        shortcuts = shortcuts,
                         device = devices.firstOrNull { it.id == current.deviceId },
                         existingDevices = devices,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,

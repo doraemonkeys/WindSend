@@ -12,7 +12,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.platform.shortcutIcon
+import com.doraemon.windsend.platform.shortcutSymbolBitmap
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -235,11 +235,12 @@ class AndroidShareShortcutPublisher(
      * Direct Share badges stay legible on both light and dark OEM Sharesheet themes.
      */
     private fun renderDeviceShortcutIcon(isRelayOnly: Boolean): IconCompat {
-        return context.shortcutIcon(
+        val bitmap = context.shortcutSymbolBitmap(
             glyph = if (isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
             background = if (isRelayOnly) RELAY_BADGE_BG_COLOR else DIRECT_BADGE_BG_COLOR,
             foreground = if (isRelayOnly) RELAY_BADGE_FG_COLOR else DIRECT_BADGE_FG_COLOR,
         )
+        return IconCompat.createWithAdaptiveBitmap(bitmap)
     }
 
     companion object {

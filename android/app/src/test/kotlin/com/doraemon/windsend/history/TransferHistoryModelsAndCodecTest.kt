@@ -10,7 +10,7 @@ import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.transfer.TransferHistoryMapper
-import com.doraemon.windsend.ui.history.HistoryThumbnailLoader
+import com.doraemon.windsend.platform.SampledImageDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -140,24 +140,24 @@ class TransferHistoryModelsAndCodecTest {
     @Test
     fun escapesSqlLikeWildcardsAndComputesThumbnailSampleSizes() {
         assertEquals("""100\%\_a\\b""", SqliteTransferHistoryStore.escapeLikePattern("""100%_a\b"""))
-        assertEquals(1, HistoryThumbnailLoader.computeInSampleSize(192, 192, 192))
-        assertEquals(2, HistoryThumbnailLoader.computeInSampleSize(400, 400, 192))
-        assertEquals(16, HistoryThumbnailLoader.computeInSampleSize(4000, 3000, 200))
+        assertEquals(1, SampledImageDecoder.computeInSampleSize(192, 192, 192))
+        assertEquals(2, SampledImageDecoder.computeInSampleSize(400, 400, 192))
+        assertEquals(16, SampledImageDecoder.computeInSampleSize(4000, 3000, 200))
     }
 
     @Test
     fun computesScaledPreviewDimensionsWithoutUpscaling() {
-        assertEquals(2048 to 1536, HistoryThumbnailLoader.computeScaledTargetSize(4000, 3000, 2048))
-        assertEquals(1536 to 2048, HistoryThumbnailLoader.computeScaledTargetSize(3000, 4000, 2048))
-        assertEquals(800 to 600, HistoryThumbnailLoader.computeScaledTargetSize(800, 600, 2048))
-        assertEquals(100 to 1, HistoryThumbnailLoader.computeScaledTargetSize(10_000, 10, 100))
-        assertEquals(0 to 0, HistoryThumbnailLoader.computeScaledTargetSize(0, 0, 2048))
+        assertEquals(2048 to 1536, SampledImageDecoder.computeScaledTargetSize(4000, 3000, 2048))
+        assertEquals(1536 to 2048, SampledImageDecoder.computeScaledTargetSize(3000, 4000, 2048))
+        assertEquals(800 to 600, SampledImageDecoder.computeScaledTargetSize(800, 600, 2048))
+        assertEquals(100 to 1, SampledImageDecoder.computeScaledTargetSize(10_000, 10, 100))
+        assertEquals(0 to 0, SampledImageDecoder.computeScaledTargetSize(0, 0, 2048))
     }
 
     @Test
     fun mapsAllEightExifOrientationsToExact2DTransforms() {
         fun applyTransform(orientation: Int, x: Int, y: Int): Pair<Int, Int> {
-            val t = HistoryThumbnailLoader.resolveExifTransform(orientation)
+            val t = SampledImageDecoder.resolveExifTransform(orientation)
             val fx = if (t.flipHorizontal) -x else x
             val fy = y
             return when (t.rotationDegrees.toInt()) {
@@ -170,7 +170,7 @@ class TransferHistoryModelsAndCodecTest {
         }
 
         // Verify all 8 standard EXIF orientations on an asymmetric test point (2, 3).
-        assertTrue(HistoryThumbnailLoader.resolveExifTransform(ExifInterface.ORIENTATION_UNDEFINED).isIdentity)
+        assertTrue(SampledImageDecoder.resolveExifTransform(ExifInterface.ORIENTATION_UNDEFINED).isIdentity)
         assertEquals(2 to 3, applyTransform(ExifInterface.ORIENTATION_NORMAL, 2, 3))
         assertEquals(-2 to 3, applyTransform(ExifInterface.ORIENTATION_FLIP_HORIZONTAL, 2, 3))
         assertEquals(-2 to -3, applyTransform(ExifInterface.ORIENTATION_ROTATE_180, 2, 3))

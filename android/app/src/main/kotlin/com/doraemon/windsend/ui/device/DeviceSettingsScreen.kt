@@ -64,6 +64,8 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.protocol.tls.CertificateInspector
+import com.doraemon.windsend.shortcut.LauncherShortcuts
+import com.doraemon.windsend.shortcut.ShortcutSettingsRow
 import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
@@ -95,7 +97,8 @@ private enum class InlineFieldEdit {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DeviceSettingsScreen(
+internal fun DeviceSettingsScreen(
+    shortcuts: LauncherShortcuts,
     device: DeviceProfile?,
     existingDevices: List<DeviceProfile>,
     nextDiagnosticOpId: () -> String,
@@ -201,6 +204,8 @@ fun DeviceSettingsScreen(
                         supportingContent = { DeviceName(device) },
                         trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                     )
+                    HorizontalDivider()
+                    ShortcutSettingsRow(shortcuts, device = device)
                     HorizontalDivider()
                     ListItem(
                         modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.HOST },

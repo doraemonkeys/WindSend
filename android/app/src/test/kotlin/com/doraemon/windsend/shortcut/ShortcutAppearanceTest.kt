@@ -1,0 +1,61 @@
+package com.doraemon.windsend.shortcut
+
+import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
+import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.util.UUID
+
+class ShortcutAppearanceTest {
+    @Test
+    fun uncustomizedShortcutsUseDirectionDefaultsAndFollowDeviceRenames() {
+        val upload = ShortcutAppearance.restore(UPLOAD, null, null, null)
+        val download = ShortcutAppearance.restore(DOWNLOAD, "  ", null, null)
+        assertEquals(ShortcutArtwork.Symbol.UP, upload.artwork)
+        assertEquals(ShortcutArtwork.Symbol.DOWN, download.artwork)
+        assertNotEquals(upload.background, download.background)
+        assertEquals("Download · Home", download.label("Download · Home"))
+        assertEquals("下载 · 书房", download.label("下载 · 书房"))
+    }
+
+    @Test
+    fun explicitNameIsPreservedAcrossDeviceRenameAndLocaleChanges() {
+        val style = ShortcutAppearance.restore(UPLOAD, "  办公室 📋 ", "#0044fe", "star")
+        assertEquals("办公室 📋", style.label("Upload · Office"))
+        assertEquals("办公室 📋", style.label("上传 · 电脑"))
+        assertEquals(0xff0044fe.toInt(), style.background)
+        assertEquals(ShortcutArtwork.Symbol.STAR, style.artwork)
+    }
+
+    @Test
+    fun colorKeepsLeadingZerosAndIsAlwaysOpaque() {
+        assertEquals("00000A", parseShortcutColor("  #00000a ")?.rgbHex())
+        assertEquals(0xff000000.toInt(), parseShortcutColor("000000"))
+        assertEquals(-1, parseShortcutColor("FFFFFF"))
+        listOf("", "abc", "FF112233", "##aabbcc", "z12345", "+12345").forEach {
+            assertNull(parseShortcutColor(it))
+        }
+    }
+
+    @Test
+    fun launcherMetadataRoundTripsSymbolsAndPhotoWithoutResourceIds() {
+        val icons = ShortcutArtwork.Symbol.entries + ShortcutArtwork.Photo(UUID.randomUUID())
+        for (icon in icons) {
+            val style = ShortcutAppearance("Home", 0xff000080.toInt(), icon)
+            assertEquals(style, ShortcutAppearance.restore(DOWNLOAD, style.customName, style.background.rgbHex(), icon.key))
+        }
+    }
+
+    @Test
+    fun unknownMetadataFallsBackIndependentlyForEachField() {
+        val defaults = ShortcutAppearance.default(DOWNLOAD)
+        val style = ShortcutAppearance.restore(DOWNLOAD, "Desk", "???", "unknown")
+        assertEquals(defaults.copy(customName = "Desk"), style)
+        assertEquals(ShortcutArtwork.Symbol.CLOUD, ShortcutAppearance.restore(DOWNLOAD, null, null, "cloud").artwork)
+        for (key in listOf("photo:", "photo:../test", "photo:1-2-3-4-5")) {
+            assertNull(ShortcutArtwork.parse(key))
+        }
+    }
+}

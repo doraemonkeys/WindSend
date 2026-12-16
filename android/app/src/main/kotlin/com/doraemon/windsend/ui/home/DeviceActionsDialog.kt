@@ -54,7 +54,6 @@ internal fun DeviceActionsDialog(
     onPing: () -> Unit,
     onSyncClipboard: () -> Unit,
     onOpenClipboardSync: () -> Unit,
-    onOpenShortcuts: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -131,15 +130,6 @@ internal fun DeviceActionsDialog(
                     onClick = {
                         onDismiss()
                         onOpenClipboardSync()
-                    },
-                )
-                DeviceActionDialogRow(
-                    iconRes = R.drawable.ic_push_pin_outlined,
-                    label = stringResource(R.string.shortcut_menu),
-                    enabled = true,
-                    onClick = {
-                        onDismiss()
-                        onOpenShortcuts()
                     },
                 )
                 DeviceActionDialogVectorRow(
