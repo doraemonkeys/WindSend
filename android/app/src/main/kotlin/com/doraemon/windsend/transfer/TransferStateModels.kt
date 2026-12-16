@@ -75,20 +75,21 @@ sealed interface TransferOutcome {
     val deviceId: String
     val deviceName: String?
     val direction: TransferDirection
+    val diagnosticOpId: String?
 
     data class Success(
         override val deviceId: String,
         override val deviceName: String,
         override val direction: TransferDirection,
         val completed: CompletedTransfer,
-        val diagnosticOpId: String? = null,
+        override val diagnosticOpId: String? = null,
     ) : TransferOutcome
 
     data class Cancelled(
         override val deviceId: String,
         override val deviceName: String?,
         override val direction: TransferDirection,
-        val diagnosticOpId: String? = null,
+        override val diagnosticOpId: String? = null,
     ) : TransferOutcome
 
     data class Failed(
@@ -97,7 +98,7 @@ sealed interface TransferOutcome {
         override val direction: TransferDirection,
         val failureKind: TransferFailureKind = TransferFailureKind.PROTOCOL_OR_IO,
         val errorKind: DiagnosticErrorKind = DiagnosticErrorKind.UNKNOWN,
-        val diagnosticOpId: String? = null,
+        override val diagnosticOpId: String? = null,
         val detailMessage: String? = null,
         val serverStatusCode: Int? = null,
     ) : TransferOutcome

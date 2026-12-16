@@ -52,7 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.runtime.ClipboardOutcome
+import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.device.DeviceIdentity

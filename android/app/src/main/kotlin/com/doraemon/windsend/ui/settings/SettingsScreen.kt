@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
+import com.doraemon.windsend.feedback.hasNotificationPermission
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.FilePickerAppDiscovery
@@ -71,7 +72,6 @@ import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.shortcut.ShortcutSettingsRow
-import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
@@ -126,13 +126,13 @@ internal fun SettingsScreen(
     var showHistoryDaysDialog by remember { mutableStateOf(false) }
     var showHistoryCountDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember {
-        mutableStateOf(TransferNotificationManager.hasNotificationPermission(context))
+        mutableStateOf(hasNotificationPermission(context))
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                notificationsEnabled = TransferNotificationManager.hasNotificationPermission(context)
+                notificationsEnabled = hasNotificationPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

@@ -1,5 +1,9 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.clipboard.ClipboardOutcome
+import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.LocalCopy
+import com.doraemon.windsend.clipboard.localCopySource
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.feedback.FileOpenTarget
 import com.doraemon.windsend.feedback.FileShareTarget
@@ -12,10 +16,6 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
-import com.doraemon.windsend.runtime.ClipboardOutcome
-import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.LocalCopy
-import com.doraemon.windsend.runtime.localCopySource
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult

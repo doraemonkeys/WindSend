@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 
@@ -15,9 +14,9 @@ class TransferCancelReceiver : BroadcastReceiver() {
         val data = intent.data ?: return
         if (data.scheme != CANCEL_SCHEME || data.authority != TRANSFERS_AUTHORITY) return
         val target = NotificationCancelTarget.fromPathSegments(data.pathSegments) ?: return
-        val graph = (context.applicationContext as WindSendApplication).appGraph
-        val matched = graph.transferRegistry.cancelTransfers(target.transferIds)
-        graph.diagnostics.record(
+        val host = context.applicationContext as TransferServiceHost
+        val matched = host.transferRegistry.cancelTransfers(target.transferIds)
+        host.diagnostics.record(
             level = if (matched > 0) DiagnosticLevel.INFO else DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.TRANSFER,
             event = if (matched > 0) {

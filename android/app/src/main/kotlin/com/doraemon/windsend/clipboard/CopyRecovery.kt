@@ -1,4 +1,4 @@
-package com.doraemon.windsend.runtime
+package com.doraemon.windsend.clipboard
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder

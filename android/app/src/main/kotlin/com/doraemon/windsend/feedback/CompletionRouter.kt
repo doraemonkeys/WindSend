@@ -1,5 +1,9 @@
-package com.doraemon.windsend.runtime
+package com.doraemon.windsend.feedback
 
+import com.doraemon.windsend.clipboard.ClipboardOutcome
+import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.clipboard.copySource
+import com.doraemon.windsend.clipboard.forRetention
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,8 +42,9 @@ internal class CompletionRouter(
 
     fun route(completion: AppCompletion) {
         if (!isMainActivityResumed()) {
-            if (postBackgroundNotification(completion)) return
+            // Cancellation already has immediate feedback from the progress UI.
             if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) return
+            if (postBackgroundNotification(completion)) return
         }
         // Deferring until RESUMED is also necessary when the main composition survives
         // behind another task. A transient toast can be suppressed along with notifications.

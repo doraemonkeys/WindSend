@@ -22,9 +22,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.clipboard.clipboardPreview
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.runtime.CopySource
-import com.doraemon.windsend.runtime.clipboardPreview
 
 @Composable
 internal fun FeedbackReviewDialog(

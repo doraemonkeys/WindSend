@@ -3,12 +3,12 @@ package com.doraemon.windsend.ui.home
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.clipboard.deferredTextPreview
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.io.SaveDirectoryConfig
-import com.doraemon.windsend.runtime.CopySource
-import com.doraemon.windsend.runtime.deferredTextPreview
 import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 
 // Identity also protects against stale clicks after a retry of the same operation.

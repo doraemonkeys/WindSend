@@ -1,10 +1,10 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.CopySource
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.FeedbackContent
 import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget

@@ -1,9 +1,12 @@
 package com.doraemon.windsend.runtime
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import com.doraemon.windsend.BuildConfig
+import com.doraemon.windsend.clipboard.ClipboardReceiver
+import com.doraemon.windsend.clipboard.LocalCopy
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.data.awaitSettled
@@ -18,6 +21,10 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticRedactor
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
+import com.doraemon.windsend.feedback.AppCompletion
+import com.doraemon.windsend.feedback.CompletionNotificationPublisher
+import com.doraemon.windsend.feedback.CompletionRouter
+import com.doraemon.windsend.feedback.NotificationTarget
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.history.HistoryTextSpillStore
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -27,8 +34,6 @@ import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
-import com.doraemon.windsend.platform.AppLanguage
-import com.doraemon.windsend.platform.AppLocaleManager
 import com.doraemon.windsend.platform.NetworkRouting
 import com.doraemon.windsend.platform.ProcessForegroundTracker
 import com.doraemon.windsend.platform.RemoteClip
@@ -57,7 +62,6 @@ import com.doraemon.windsend.transfer.TransferForegroundController
 import com.doraemon.windsend.transfer.TransferForegroundService
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
-import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.transfer.TransferPhase
 import com.doraemon.windsend.transfer.TransferStartKind
 import java.io.File
@@ -83,10 +87,11 @@ import kotlinx.coroutines.launch
  * - Heavy protocol, TLS, crypto, storage, and transfer engines initialize lazily off the
  *   cold-start critical path so Frame 1 never pays unnecessary classloading or `SecureRandom` setup.
  */
-class AppGraph(
+class AppGraph internal constructor(
     private val applicationContext: Context,
     appCreateMonotonicMs: Long,
     val foregroundTracker: ProcessForegroundTracker,
+    notificationIntent: (NotificationTarget) -> Intent,
 ) {
     private val firstFrameRecorded = AtomicBoolean(false)
     private val startupReady = CompletableDeferred<Unit>()
@@ -199,33 +204,14 @@ class AppGraph(
             }
         }
 
+    private val completionNotifications by lazy {
+        CompletionNotificationPublisher(applicationContext, diagnostics, notificationIntent)
+    }
     internal val completions = CompletionRouter(
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
         postBackgroundNotification = { completion ->
             val current = settings.value
-            try {
-                // The Application can still have system resources when the Activity uses an app locale.
-                val context = if (current.appLanguage == AppLanguage.FOLLOW_SYSTEM) applicationContext else {
-                    applicationContext.createConfigurationContext(
-                        AppLocaleManager.localizedConfiguration(applicationContext.resources.configuration, current.appLanguage),
-                    )
-                }
-                when (completion) {
-                    is AppCompletion.Files -> TransferNotificationManager.postCompletionNotification(
-                        context, completion.event.outcome, current.saveDirectories,
-                    )
-                    is AppCompletion.Clipboard -> TransferNotificationManager.postClipboardNotification(context, completion)
-                }
-            } catch (error: RuntimeException) {
-                diagnostics.record(
-                    level = DiagnosticLevel.WARN,
-                    stage = DiagnosticStage.UI,
-                    event = "completion.notification.failed",
-                    opId = (completion as? AppCompletion.Clipboard)?.opId,
-                    fields = mapOf("errorType" to error.javaClass.simpleName),
-                )
-                false
-            }
+            completionNotifications.post(completion, current.saveDirectories, current.appLanguage)
         },
     )
 
@@ -602,7 +588,12 @@ class AppGraph(
             applicationContext = applicationContext,
             scope = backgroundScope,
             diagnostics = diagnostics,
-            settingsProvider = { settings.value },
+            postNotification = { event, companionFailure ->
+                val current = settings.value
+                completionNotifications.postTransfer(
+                    event, current.saveDirectories, current.appLanguage, companionFailure,
+                )
+            },
             sendCompanionText = { deviceId, text -> deviceOperations.sendTextToDevice(deviceId, text) },
         )
     }

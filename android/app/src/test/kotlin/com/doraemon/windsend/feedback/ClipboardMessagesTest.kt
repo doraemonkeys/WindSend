@@ -1,9 +1,9 @@
 package com.doraemon.windsend.feedback
 
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.runtime.ClipboardReceipt
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

@@ -31,17 +31,19 @@ object FileActionLauncher {
     fun openFile(context: Context, uri: Uri, mimeType: String): Boolean {
         val candidates = buildOpenMimeCandidates(mimeType)
         for (candidate in candidates) {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, candidate)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val intent = fileIntent(uri, candidate)
             if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
                 return true
             }
         }
         return false
     }
+
+    internal fun fileIntent(uri: Uri, mimeType: String): Intent =
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
     internal fun buildOpenMimeCandidates(mimeType: String): List<String> {
         val effectiveMime = mimeType.trim().ifBlank { "*/*" }
@@ -64,42 +66,26 @@ object FileActionLauncher {
         context: Context,
         customTreeUriString: String?,
         isImagesBucket: Boolean,
-    ): Boolean {
+    ): Boolean = directoryIntents(customTreeUriString, isImagesBucket).any { intent ->
+        runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    // A PendingIntent can only carry the preferred target. Foreground callers can try fallbacks.
+    internal fun directoryIntents(customTreeUriString: String?, isImagesBucket: Boolean): Sequence<Intent> = sequence {
         if (!customTreeUriString.isNullOrBlank()) {
             val treeUri = customTreeUriString.toUri()
             val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-            val targetUri = if (docId != null) {
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-            } else {
-                treeUri
-            }
-            val safIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(targetUri, DocumentsContract.Document.MIME_TYPE_DIR)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (runCatching { context.startActivity(safIntent); true }.getOrDefault(false)) {
-                return true
-            }
+            val targetUri = if (docId != null) DocumentsContract.buildDocumentUriUsingTree(treeUri, docId) else treeUri
+            yield(fileIntent(targetUri, DocumentsContract.Document.MIME_TYPE_DIR))
         }
 
         if (isImagesBucket) {
-            val galleryIntent = Intent(Intent.ACTION_VIEW).apply {
+            yield(Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (runCatching { context.startActivity(galleryIntent); true }.getOrDefault(false)) {
-                return true
-            }
+            })
         }
-
-        val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(downloadsIntent)
-            true
-        }.getOrDefault(false)
+        yield(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun shareFiles(

@@ -1,4 +1,4 @@
-package com.doraemon.windsend.runtime
+package com.doraemon.windsend.clipboard
 
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.transfer.TransferDirection

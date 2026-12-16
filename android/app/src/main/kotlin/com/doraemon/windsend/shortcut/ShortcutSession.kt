@@ -1,5 +1,11 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.clipboard.ClipboardActionResult
+import com.doraemon.windsend.clipboard.ClipboardOutcome
+import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.ClipboardRequest
+import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.clipboard.localCopySource
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.data.awaitSettled
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
@@ -7,17 +13,11 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
+import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.runtime.AppCompletion
-import com.doraemon.windsend.runtime.ClipboardActionResult
-import com.doraemon.windsend.runtime.ClipboardOutcome
-import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.runtime.CopySource
-import com.doraemon.windsend.runtime.localCopySource
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.OwnedTransfer

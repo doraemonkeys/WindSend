@@ -2,13 +2,13 @@ package com.doraemon.windsend.ui.home
 
 import android.content.res.Resources
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.clipboardPreview
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.feedback.summaryMessageId
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.clipboardPreview
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection

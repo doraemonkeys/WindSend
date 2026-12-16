@@ -1,6 +1,6 @@
 package com.doraemon.windsend.ui.home
 
-import com.doraemon.windsend.runtime.ClipboardOutcome
+import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
 

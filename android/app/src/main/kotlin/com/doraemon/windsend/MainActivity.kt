@@ -31,6 +31,7 @@ import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.feedback.hasNotificationPermission
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.platform.ProvideAppLocale
@@ -38,7 +39,6 @@ import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.runtime.HomeCards
 import com.doraemon.windsend.runtime.StartupSplashGate
-import com.doraemon.windsend.transfer.TransferNotificationManager
 import com.doraemon.windsend.ui.theme.ThemePreference
 import com.doraemon.windsend.ui.theme.WindSendTheme
 import java.io.File
@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(graph.transferForegroundController) {
                 graph.transferForegroundController.notificationPromptEvents.collect {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        !TransferNotificationManager.hasNotificationPermission(this@MainActivity) &&
+                        !hasNotificationPermission(this@MainActivity) &&
                         !settingsStore.settings.value.notificationPermissionPrompted
                     ) {
                         settingsStore.markNotificationPermissionPrompted()
@@ -382,6 +382,10 @@ class MainActivity : ComponentActivity() {
         private const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
 
         private const val EXTRA_INCOMING_OPERATION = "com.doraemon.windsend.extra.INCOMING_OPERATION"
+
+        internal fun createOpenIntent(context: Context) =
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
         internal fun createHistoryIntent(context: Context, opId: String) =
             Intent(context, MainActivity::class.java)

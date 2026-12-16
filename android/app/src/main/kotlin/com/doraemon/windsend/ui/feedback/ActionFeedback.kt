@@ -1,10 +1,10 @@
 package com.doraemon.windsend.ui.feedback
 
 import android.content.res.Resources
+import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.runtime.CopySource
 
 internal data class FeedbackCopyTarget(val opId: String, val source: CopySource)
 

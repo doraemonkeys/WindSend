@@ -3,11 +3,11 @@ package com.doraemon.windsend.feedback
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.ClipboardOutcome
+import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.runtime.ClipboardOutcome
-import com.doraemon.windsend.runtime.ClipboardReceipt
 
 // Launcher and notification surfaces can be visible outside the app. A receipt may
 // select a label here, but its text, preview, and image name are never format arguments.
