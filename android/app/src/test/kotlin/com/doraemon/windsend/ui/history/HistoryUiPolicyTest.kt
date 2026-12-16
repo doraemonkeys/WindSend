@@ -151,9 +151,29 @@ class HistoryUiPolicyTest {
     }
 
     @Test
+    fun ordinaryLongDocumentsStayInOneSelectableRange() {
+        val line = "x".repeat(31) + "\n"
+        val document = line.repeat(4_096).dropLast(1) + "!"
+        for (text in listOf(document.take(32_769), document.take(88_000), document)) {
+            val blocks = HistoryTextBlocks(text)
+            assertEquals(1, blocks.count)
+            assertEquals(text, blocks[0])
+        }
+    }
+
+    @Test
+    fun expensiveDocumentsUseBoundedLayoutsEvenBelowTheTotalSizeLimit() {
+        val line = "x".repeat(63) + "\n"
+        assertEquals(1, HistoryTextBlocks("x".repeat(32_768)).count)
+        assertTrue(HistoryTextBlocks("x".repeat(32_769)).count > 1)
+        assertTrue(HistoryTextBlocks("x\n".repeat(4_096)).count > 1)
+        assertTrue(HistoryTextBlocks(line.repeat(2_048) + "!").count > 1)
+    }
+
+    @Test
     fun textBlocksPreserveAllCharactersAndKeepSurrogatePairsAndLineEndingsIntact() {
         val line = "x".repeat(2_047)
-        val original = line + "\uD83D\uDC4B" + "y".repeat(2_046) + "\r\n" + (line + "\n").repeat(20)
+        val original = line + "\uD83D\uDC4B" + "y".repeat(2_046) + "\r\n" + (line + "\n").repeat(64)
         val blocks = HistoryTextBlocks(original)
         val slices = (0 until blocks.count).map { blocks[it] }
         assertTrue(slices.size > 1)

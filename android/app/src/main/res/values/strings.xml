@@ -469,6 +469,7 @@
     <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>
     <string name="history_copy_image_failed">Could not copy image to clipboard</string>
+    <string name="history_action_copy_all">Copy full text</string>
     <string name="history_action_copy_partial">Copy available text</string>
     <string name="history_text_partial_action">Only part of the text is available. Open details to copy it.</string>
     <string name="history_text_partial_detail">Only part of the original text is available. You can select or copy the text below.</string>

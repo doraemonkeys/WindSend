@@ -453,9 +453,10 @@
     <string name="history_copy_text_failed">无法写入系统剪贴板（可能超过系统剪贴板大小限制）</string>
     <string name="history_copied_image">图片已复制到剪贴板</string>
     <string name="history_copy_image_failed">无法将图片复制到剪贴板</string>
+    <string name="history_action_copy_all">复制全文</string>
     <string name="history_action_copy_partial">复制现有片段</string>
-    <string name="history_text_partial_action">原文不完整，可在详情中复制现有片段。</string>
-    <string name="history_text_partial_detail">原文不完整。你可以选取下方文字，或复制整个片段。</string>
+    <string name="history_text_partial_action">当前只能读取部分原文，可在详情中复制现有片段。</string>
+    <string name="history_text_partial_detail">当前只能读取部分原文。你可以选取下方文字，或复制整个片段。</string>
     <string name="history_text_unavailable">文本内容已不可用</string>
     <string name="history_file_unavailable">原始文件已无法访问（已删除或临时授权已失效）</string>
     <string name="history_source_expired_badge">临时来源</string>

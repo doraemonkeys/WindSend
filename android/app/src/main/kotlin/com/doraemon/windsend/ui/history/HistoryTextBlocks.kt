@@ -6,8 +6,22 @@ package com.doraemon.windsend.ui.history
  * out on the UI thread nor allocates a second copy of the body.
  */
 internal class HistoryTextBlocks(private val text: String) {
-    // Keep ordinary documents in one selectable range, including off-screen lines.
-    val count = if (text.length <= SINGLE_LAYOUT_CHARS) 1 else (text.length + BLOCK_CHARS - 1) / BLOCK_CHARS
+    val count = if (fitsSingleLayout()) 1 else (text.length + BLOCK_CHARS - 1) / BLOCK_CHARS
+
+    // Long unbroken lines are expensive to wrap, and thousands of short lines are expensive
+    // to lay out and draw. Bound both costs without splitting ordinary multi-line documents.
+    private fun fitsSingleLayout(): Boolean {
+        if (text.length > MAX_DOCUMENT_CHARS) return false
+        if (text.length < MAX_LINES) return true
+        var start = 0
+        repeat(MAX_LINES) {
+            val end = text.indexOf('\n', start)
+            if (end < 0) return text.length - start <= MAX_LINE_CHARS
+            if (end - start > MAX_LINE_CHARS) return false
+            start = end + 1
+        }
+        return false
+    }
 
     operator fun get(index: Int): String = text.substring(boundary(index), boundary(index + 1))
 
@@ -24,7 +38,9 @@ internal class HistoryTextBlocks(private val text: String) {
     }
 
     private companion object {
-        const val SINGLE_LAYOUT_CHARS = 32 * 1_024
+        const val MAX_DOCUMENT_CHARS = 128 * 1_024
+        const val MAX_LINE_CHARS = 32 * 1_024
+        const val MAX_LINES = 4_096
         const val BLOCK_CHARS = 2_048
         const val LINE_LOOKBACK = BLOCK_CHARS / 4
     }

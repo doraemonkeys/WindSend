@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -256,7 +260,7 @@ internal fun HistoryDetailSheet(
                         )
                         when (entry.contentType) {
                             HistoryContentType.TEXT -> key(entry.id) {
-                                DetailTextBody(textContent, entry.textPreview)
+                                DetailTextBody(textContent, entry.textPreview, onCopyDisplayedText)
                             }
 
                             HistoryContentType.IMAGE -> DetailImageBody(
@@ -421,7 +425,9 @@ private fun DetailMetaLine(
 private fun DetailTextBody(
     content: HistoryTextContent?,
     preview: String?,
+    onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
 ) {
+    val viewport = Modifier.fillMaxWidth().heightIn(max = 260.dp)
     if (content == null) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -434,8 +440,13 @@ private fun DetailTextBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // While loading, a selectable preview would make Select all silently copy a prefix.
+        if (preview != null) {
+            Box(modifier = viewport.verticalScroll(rememberScrollState())) { TextBlock(preview) }
+        }
+        return
     }
-    if (content == HistoryTextContent.Unavailable) {
+    if (content !is HistoryTextContent.Readable) {
         Text(stringResource(R.string.history_text_unavailable), color = MaterialTheme.colorScheme.error)
         return
     }
@@ -446,23 +457,47 @@ private fun DetailTextBody(
             color = MaterialTheme.colorScheme.error,
         )
     }
-    val text = (content as? HistoryTextContent.Readable)?.text ?: preview ?: return
-    val blocks = remember(text) { HistoryTextBlocks(text) }
-    val viewport = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+    val blocks = remember(content.text) { HistoryTextBlocks(content.text) }
     if (blocks.count == 1) {
         Box(modifier = viewport.verticalScroll(rememberScrollState())) {
-            SelectionContainer { TextBlock(text) }
+            SelectionContainer { TextBlock(content.text) }
         }
-    } else {
-        SelectionContainer {
-            LazyColumn(modifier = viewport) {
-                items(blocks.count) { index ->
-                    TextBlock(remember(blocks, index) { blocks[index] })
-                }
+        return
+    }
+
+    SelectionContainer(modifier = Modifier.withHistoryCopyAction(content, onCopyDisplayedText)) {
+        LazyColumn(modifier = viewport) {
+            items(blocks.count) { index ->
+                TextBlock(remember(blocks, index) { blocks[index] })
             }
         }
     }
 }
+
+// Select all only covers composed lazy items. Keep range selection, but route whole-document
+// requests through the same snapshot and clipboard failure handling as the detail button.
+@Composable
+private fun Modifier.withHistoryCopyAction(
+    content: HistoryTextContent.Readable,
+    onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
+): Modifier {
+    val label = stringResource(
+        when (content) {
+            is HistoryTextContent.Complete -> R.string.history_action_copy_all
+            is HistoryTextContent.Partial -> R.string.history_action_copy_partial
+        },
+    )
+    return this
+        .filterTextContextMenuComponents { it.key != TextContextMenuKeys.SelectAllKey }
+        .appendTextContextMenuComponents {
+            item(key = CopyDisplayedTextKey, label = label) {
+                close()
+                onCopyDisplayedText(content)
+            }
+        }
+}
+
+private object CopyDisplayedTextKey
 
 @Composable
 private fun TextBlock(text: String) {
