@@ -61,6 +61,7 @@ android {
         // while still supporting Android 10+ devices. X25519 is handled cross-version in :core:protocol.
         minSdk = 26
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = resolvedVersion.versionCode
         versionName = resolvedVersion.versionName
     }
@@ -172,4 +173,8 @@ dependencies {
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.junit4)
 }

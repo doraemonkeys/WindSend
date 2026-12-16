@@ -10,6 +10,7 @@ androidxActivityCompose = "1.12.4"
 androidxLifecycle = "2.10.0"
 composeBom = "2026.06.01"
 
+androidxTest = "1.7.0"
 junit4 = "4.13.2"
 junitJupiter = "5.12.2"
 
@@ -34,6 +35,8 @@ androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling
 androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 androidx-compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTest" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTest" }
 junit4 = { module = "junit:junit", version.ref = "junit4" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junitJupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
