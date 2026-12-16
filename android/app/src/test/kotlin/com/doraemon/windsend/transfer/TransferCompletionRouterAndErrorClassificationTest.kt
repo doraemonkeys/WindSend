@@ -7,9 +7,11 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessage
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteResponseHead
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
@@ -146,7 +148,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(
             ClipboardDestination.DIAGNOSTICS,
             small.copy(
-                result = ClipboardOutcome.Error(TransferDirection.DOWNLOAD, UserErrorMessageMapper.describeThrowable(IOException())),
+                result = ClipboardOutcome.Error(TransferDirection.DOWNLOAD, OperationFailure.from(IOException())),
             ).tapDestination(),
         )
         router.route(large)
@@ -166,17 +168,19 @@ class TransferCompletionRouterAndErrorClassificationTest {
         )
         assertEquals(
             UserErrorMessage(R.string.err_text_delivery_unconfirmed),
-            UserErrorMessageMapper.describeThrowable(unconfirmed),
+            UserErrorMessageMapper.describeFailure(OperationFailure.from(unconfirmed)),
         )
         assertEquals(
             UserErrorMessage(R.string.err_auth_unauthorized),
-            UserErrorMessageMapper.describeThrowable(
-                ProtocolException.RequestRejected(RouteResponseHead.HTTP_UNAUTHORIZED, "internal detail"),
+            UserErrorMessageMapper.describeFailure(
+                OperationFailure.from(ProtocolException.RequestRejected(RouteResponseHead.HTTP_UNAUTHORIZED, "internal detail")),
             ),
         )
         assertEquals(
             UserErrorMessage(R.string.err_clipboard_image_too_large, 64),
-            UserErrorMessageMapper.describeThrowable(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
+            UserErrorMessageMapper.describeFailure(
+                OperationFailure.from(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
+            ),
         )
     }
 
@@ -184,67 +188,67 @@ class TransferCompletionRouterAndErrorClassificationTest {
     fun classifiesProtocolStorageAndPlatformThrowablesIntoDiagnosticErrorKinds() {
         assertEquals(
             DiagnosticErrorKind.STORAGE_PERMISSION,
-            UserErrorMessageMapper.classifyErrorKind(ProtocolException.StoragePermission("SAF revoked")),
+            classifyErrorKind(ProtocolException.StoragePermission("SAF revoked")),
         )
         assertEquals(
             DiagnosticErrorKind.STORAGE_PERMISSION,
-            UserErrorMessageMapper.classifyErrorKind(SecurityException("denied")),
+            classifyErrorKind(SecurityException("denied")),
         )
         assertEquals(
             DiagnosticErrorKind.RELAY_AUTH_FAILED,
-            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayAuthFailed("bad key")),
+            classifyErrorKind(ProtocolException.RelayAuthFailed("bad key")),
         )
         assertEquals(
             DiagnosticErrorKind.RELAY_DEVICE_OFFLINE,
-            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayDeviceOffline("offline")),
+            classifyErrorKind(ProtocolException.RelayDeviceOffline("offline")),
         )
         assertEquals(
             DiagnosticErrorKind.RELAY_DEVICE_BUSY,
-            UserErrorMessageMapper.classifyErrorKind(ProtocolException.RelayDeviceBusy("busy")),
+            classifyErrorKind(ProtocolException.RelayDeviceBusy("busy")),
         )
         assertEquals(
             DiagnosticErrorKind.AUTH_UNAUTHORIZED,
-            UserErrorMessageMapper.classifyErrorKind(
+            classifyErrorKind(
                 ProtocolException.RequestRejected(RouteResponseHead.HTTP_UNAUTHORIZED, "401"),
             ),
         )
         assertEquals(
             DiagnosticErrorKind.TIMEOUT,
-            UserErrorMessageMapper.classifyErrorKind(SocketTimeoutException("read timed out")),
+            classifyErrorKind(SocketTimeoutException("read timed out")),
         )
         assertEquals(
             DiagnosticErrorKind.TLS_HANDSHAKE,
-            UserErrorMessageMapper.classifyErrorKind(SSLHandshakeException("cert mismatch")),
+            classifyErrorKind(SSLHandshakeException("cert mismatch")),
         )
         assertEquals(
             DiagnosticErrorKind.TLS_HANDSHAKE,
-            UserErrorMessageMapper.classifyErrorKind(SSLPeerUnverifiedException("unverified peer")),
+            classifyErrorKind(SSLPeerUnverifiedException("unverified peer")),
         )
         assertEquals(
             DiagnosticErrorKind.NETWORK_UNREACHABLE,
-            UserErrorMessageMapper.classifyErrorKind(SSLException("Read error: Connection reset by peer")),
+            classifyErrorKind(SSLException("Read error: Connection reset by peer")),
         )
         assertEquals(
             DiagnosticErrorKind.IO_SOURCE,
-            UserErrorMessageMapper.classifyErrorKind(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
+            classifyErrorKind(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
         )
         assertEquals(
             DiagnosticErrorKind.IO_SOURCE,
-            UserErrorMessageMapper.classifyErrorKind(IOException("disk full")),
+            classifyErrorKind(IOException("disk full")),
         )
         assertEquals(
             DiagnosticErrorKind.PAIRING_REJECTED,
-            UserErrorMessageMapper.classifyErrorKind(
+            classifyErrorKind(
                 DiscoveryException.PairingRejected(DeviceEndpoint("192.168.1.2", 6779), 401, "disabled"),
             ),
         )
         assertEquals(
             DiagnosticErrorKind.CANCELLED,
-            UserErrorMessageMapper.classifyErrorKind(CancellationException("cancelled")),
+            classifyErrorKind(CancellationException("cancelled")),
         )
         assertEquals(
             DiagnosticErrorKind.UNKNOWN,
-            UserErrorMessageMapper.classifyErrorKind(IllegalStateException("boom")),
+            classifyErrorKind(IllegalStateException("boom")),
         )
     }
 

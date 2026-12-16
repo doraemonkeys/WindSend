@@ -86,10 +86,10 @@
     <string name="shortcut_choose_download">Get clipboard from…</string>
     <string name="shortcut_uploading">Sending clipboard…</string>
     <string name="shortcut_downloading">Getting clipboard…</string>
-    <string name="shortcut_pushed">Clipboard sent</string>
-    <string name="shortcut_copied">Copied to clipboard</string>
-    <string name="shortcut_saved_image">Image saved and copied</string>
-    <string name="shortcut_unchanged">Clipboard unchanged</string>
+    <string name="clipboard_pushed">Clipboard sent</string>
+    <string name="clipboard_copied">Copied to clipboard</string>
+    <string name="clipboard_saved_image">Image saved and copied</string>
+    <string name="clipboard_unchanged">Clipboard unchanged</string>
     <string name="shortcut_upload_failed">Couldn’t send clipboard</string>
     <string name="shortcut_download_failed">Couldn’t get clipboard</string>
     <string name="shortcut_notice">Clipboard and files</string>

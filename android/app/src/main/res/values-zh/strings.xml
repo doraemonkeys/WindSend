@@ -83,10 +83,10 @@
     <string name="shortcut_choose_download">从哪台设备获取剪贴板？</string>
     <string name="shortcut_uploading">正在推送剪贴板…</string>
     <string name="shortcut_downloading">正在获取剪贴板…</string>
-    <string name="shortcut_pushed">已推送剪贴板</string>
-    <string name="shortcut_copied">已复制到剪贴板</string>
-    <string name="shortcut_saved_image">图片已保存并复制</string>
-    <string name="shortcut_unchanged">剪贴板内容未改变</string>
+    <string name="clipboard_pushed">已推送剪贴板</string>
+    <string name="clipboard_copied">已复制到剪贴板</string>
+    <string name="clipboard_saved_image">图片已保存并复制</string>
+    <string name="clipboard_unchanged">剪贴板内容未改变</string>
     <string name="shortcut_upload_failed">推送失败</string>
     <string name="shortcut_download_failed">获取失败</string>
     <string name="shortcut_notice">接收结果</string>

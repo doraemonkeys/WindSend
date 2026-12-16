@@ -29,7 +29,6 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
-import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
 import com.doraemon.windsend.ui.theme.WindSendTheme
@@ -82,12 +81,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                             ShortcutPresentation.SYSTEM_CLIPBOARD -> Unit
                             ShortcutPresentation.TOAST -> {
                                 val completed = state as ShortcutState.Finished
-                                val message = completed.result.message(resources)
-                                val text = if (completed.result is ClipboardOutcome.Files) {
-                                    message
-                                } else {
-                                    resources.getString(R.string.clipboard_peer_result, completed.device.name, message)
-                                }
+                                val text = feedback.toast(resources, completed.device.name)
                                 Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
                             }
                             ShortcutPresentation.FILE_ACTIONS -> delay(accessibility?.calculateRecommendedTimeoutMillis(
@@ -125,7 +119,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                         onSelect = session::select,
                         onRetry = session::retry,
                         onSendCurrent = session::sendCurrent,
-                        fileActions = feedback?.fileActions,
+                        feedback = feedback,
                         launchers = FeedbackLaunchers(
                             context = this,
                             resources = resources,

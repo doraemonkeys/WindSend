@@ -8,7 +8,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferOutcome
@@ -331,7 +331,7 @@ internal class ShareSession(
             event = "share.send.partial",
             opId = opId,
             deviceId = device.id,
-            errorKind = UserErrorMessageMapper.classifyErrorKind(error),
+            errorKind = classifyErrorKind(error),
         )
         mutableState.value = ShareSheetState.CompanionTextFailed(device, ShareFailure.Error(error), opId)
     }
@@ -344,7 +344,7 @@ internal class ShareSession(
             opId = opId,
             deviceId = device.id,
             errorKind = when (failure) {
-                is ShareFailure.Error -> UserErrorMessageMapper.classifyErrorKind(failure.throwable)
+                is ShareFailure.Error -> classifyErrorKind(failure.throwable)
                 is ShareFailure.Transfer -> failure.outcome.errorKind
             },
             fields = when (failure) {

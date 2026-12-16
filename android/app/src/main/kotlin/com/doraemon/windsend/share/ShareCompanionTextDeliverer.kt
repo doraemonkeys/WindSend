@@ -5,7 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
@@ -57,7 +57,7 @@ internal object ShareCompanionTextDeliverer {
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
-            val errorKind = UserErrorMessageMapper.classifyErrorKind(err)
+            val errorKind = classifyErrorKind(err)
             diagnostics.record(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.SHARE,

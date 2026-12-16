@@ -8,17 +8,18 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.platform.LocalClipboardContent
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.OperationFailure
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
-import com.doraemon.windsend.transfer.TransferDirection
+import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.OwnedTransfer
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CancellationException
@@ -44,7 +45,16 @@ internal sealed interface ShortcutState {
     data class Resolved(val device: DeviceProfile) : Resolution
     data class Running(val device: DeviceProfile, val registration: ClipboardRequestRegistration) : ShortcutState
     data class Transferring(val device: DeviceProfile, val owner: OwnedTransfer) : ShortcutState
-    data class Finished(val device: DeviceProfile, val result: ClipboardOutcome, val original: PushSource? = null) : ShortcutState
+    data class Finished(
+        val device: DeviceProfile,
+        val result: ClipboardOutcome,
+        val original: PushSource? = null,
+    ) : ShortcutState {
+        val canRetry: Boolean
+            get() = result is ClipboardOutcome.Failure && (result.direction == TransferDirection.DOWNLOAD || original != null)
+        val canSendCurrent: Boolean
+            get() = result is ClipboardOutcome.Failure && result.direction == TransferDirection.UPLOAD
+    }
     data object Background : ShortcutState
     data object Closed : ShortcutState
 }
@@ -74,6 +84,31 @@ internal enum class PushSource { TEXT, URI }
 internal sealed interface ShortcutAction {
     data object Fetch : ShortcutAction
     data class Push(val content: LocalClipboardContent) : ShortcutAction
+}
+
+private fun ClipboardOutcome.completionFields(background: Boolean): Map<String, String> = buildMap {
+    put("destination", if (background) "application" else "shortcut")
+    val outcome = when (val result = this@completionFields) {
+        ClipboardOutcome.Pushed -> "pushed"
+        ClipboardOutcome.EmptyLocal -> "empty_local"
+        is ClipboardOutcome.Failure -> "failed"
+        is ClipboardOutcome.Received -> when (val reply = result.receipt) {
+            ClipboardReceipt.Empty -> "empty_remote"
+            is ClipboardReceipt.Echo -> "unchanged"
+            is ClipboardReceipt.Delivery -> {
+                put("localWriteResult", reply.write.name)
+                "received"
+            }
+        }
+        is ClipboardOutcome.Files -> when (val transfer = result.outcome.completed) {
+            is CompletedTransfer.Uploaded -> "uploaded"
+            is CompletedTransfer.Downloaded -> {
+                put("localWriteResult", transfer.clipboard.name)
+                "downloaded"
+            }
+        }
+    }
+    put("outcome", outcome)
 }
 
 /** Main-thread state transitions. The scope belongs to the application, never to an Activity. */
@@ -125,8 +160,7 @@ internal class ShortcutSession(
     fun retry() {
         when (val previous = current.value) {
             is ShortcutState.LoadFailed -> begin(previous.target, "reload")
-            is ShortcutState.Finished -> if (previous.result.status == ClipboardStatus.FAILURE) {
-                if (shortcut.direction == TransferDirection.UPLOAD && previous.original == null) return
+            is ShortcutState.Finished -> if (previous.canRetry) {
                 begin(ShortcutTarget.Device(previous.device.id), "retry")
             }
             else -> Unit
@@ -135,7 +169,7 @@ internal class ShortcutSession(
 
     fun sendCurrent() {
         val previous = current.value as? ShortcutState.Finished ?: return
-        if (shortcut.direction != TransferDirection.UPLOAD || previous.result.status != ClipboardStatus.FAILURE) return
+        if (!previous.canSendCurrent) return
         original = null
         begin(ShortcutTarget.Device(previous.device.id), "send_current")
     }
@@ -230,7 +264,7 @@ internal class ShortcutSession(
                         }
                     }
                 }
-                trace.complete("shortcut.finished", mapOf("status" to result.status.name))
+                trace.complete("shortcut.finished", result.completionFields(current.value == ShortcutState.Background))
                 finish(device, result)
             } catch (cancel: CancellationException) {
                 trace.milestone("shortcut.cancelled", DiagnosticLevel.INFO)
@@ -239,11 +273,11 @@ internal class ShortcutSession(
             } catch (error: Exception) {
                 ensureActive()
                 trace.fail(
-                    UserErrorMessageMapper.classifyErrorKind(error), "shortcut.failed",
+                    classifyErrorKind(error), "shortcut.failed",
                     fields = mapOf("errorType" to error.javaClass.simpleName),
                 )
                 if (device != null) {
-                    finish(device, ClipboardOutcome.Error(shortcut.direction, UserErrorMessageMapper.describeThrowable(error)))
+                    finish(device, ClipboardOutcome.Error(shortcut.direction, OperationFailure.from(error)))
                 } else if (current.value != ShortcutState.Closed) {
                     current.value = ShortcutState.LoadFailed(target)
                 }
@@ -259,7 +293,7 @@ internal class ShortcutSession(
             reportBackground(AppCompletion.Clipboard(operationId, device.name, result))
             return
         }
-        if (result.status != ClipboardStatus.FAILURE) original = null
+        if (result !is ClipboardOutcome.Failure) original = null
         val source = when (original?.content) {
             is LocalClipboardContent.Text -> PushSource.TEXT
             is LocalClipboardContent.Image, is LocalClipboardContent.Files -> PushSource.URI

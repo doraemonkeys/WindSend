@@ -1,7 +1,10 @@
 package com.doraemon.windsend.ui.feedback
 
+import android.content.res.Resources
 import com.doraemon.windsend.feedback.FileActions
+import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 
 internal sealed interface FeedbackCopyTarget {
     val opId: String
@@ -37,3 +40,10 @@ internal data class ActionFeedback(
         return count
     }
 }
+
+internal fun OperationFailure.toActionFeedback(resources: Resources, diagnosticOpId: String?) = ActionFeedback(
+    id = 0L,
+    message = UserErrorMessageMapper.describeFailure(this).resolve(resources),
+    isError = true,
+    diagnosticOpId = diagnosticOpId,
+)

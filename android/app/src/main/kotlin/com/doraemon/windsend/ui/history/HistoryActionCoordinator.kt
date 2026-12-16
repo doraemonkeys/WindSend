@@ -14,11 +14,12 @@ import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
 import com.doraemon.windsend.platform.FileActionLauncher
+import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.ui.feedback.ActionFeedback
-import com.doraemon.windsend.ui.home.HomeFeedbackMapper
+import com.doraemon.windsend.ui.feedback.toActionFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -234,7 +235,7 @@ internal class HistoryActionCoordinator(
                     if (err !is ProtocolException) {
                         onRecordActionFailure(targetDevice.id, opId, err)
                     }
-                    onPostFeedback(HomeFeedbackMapper.fromError(resources, err, diagnosticOpId = opId))
+                    onPostFeedback(OperationFailure.from(err).toActionFeedback(resources, opId))
                 }
             }
             return

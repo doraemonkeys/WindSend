@@ -7,13 +7,13 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
+import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
-import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
@@ -53,7 +53,12 @@ class ShortcutFeedbackTest {
         assertNull(copied.feedback().fileActions)
         assertNull(deferred.feedback().fileActions)
         assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.feedback().presentation)
-        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.EmptyLocal.feedback().presentation)
+        for (empty in listOf(ClipboardOutcome.EmptyLocal, ClipboardOutcome.Received(ClipboardReceipt.Empty))) {
+            assertEquals(ShortcutStatus.EMPTY, empty.feedback().status)
+            assertEquals(ShortcutPresentation.TOAST, empty.feedback().presentation)
+        }
+        assertEquals(ShortcutStatus.SUCCESS, copied.feedback().status)
+        assertEquals(ShortcutStatus.NOTICE, deferred.feedback().status)
         assertEquals(ShortcutPresentation.SYSTEM_CLIPBOARD, copied.feedback().presentation)
         assertEquals(ShortcutPresentation.TOAST, copied.feedback(systemConfirmsCopy = false).presentation)
         assertEquals(ShortcutPresentation.INTERACTIVE, deferred.feedback().presentation)
@@ -82,6 +87,28 @@ class ShortcutFeedbackTest {
     }
 
     @Test
+    fun failedLocalWriteAllowsCopyButNeverAuthorizesANewDownload() {
+        val peer = DeviceProfile("id", "Home", "127.0.0.1", secretKeyHex = "key", trustedCertificatePem = "cert")
+        val incompleteWrites = listOf(
+            DownloadClipboardResult.NEWER_CLIP, DownloadClipboardResult.UNVERIFIED_CLIP, DownloadClipboardResult.FAILED,
+        )
+        for (write in incompleteWrites) {
+            val received = files(write)
+            val completed = ShortcutState.Finished(peer, received)
+            assertFalse(completed.canRetry)
+            assertFalse(completed.canSendCurrent)
+            assertTrue(received.canCopy)
+            assertEquals(ShortcutStatus.NOTICE, received.feedback().status)
+            assertEquals(ShortcutPresentation.INTERACTIVE, received.feedback().presentation)
+        }
+        val failed = ClipboardOutcome.TransferFailed(TransferOutcome.Failed(peer.id, peer.name, TransferDirection.DOWNLOAD))
+        assertTrue(ShortcutState.Finished(peer, failed).canRetry)
+        assertFalse(failed.canCopy)
+        assertEquals(ShortcutStatus.FAILURE, failed.feedback().status)
+        assertEquals(ShortcutPresentation.INTERACTIVE, failed.feedback().presentation)
+    }
+
+    @Test
     fun skippedEmptyFoldersKeepTheNoticeWithoutFileButtons() {
         val empty = result.copy(fileCount = 0, totalBytes = 0, skippedEmptyDirectoryCount = 1, savedItems = emptyList())
         val skipped = files(DownloadClipboardResult.NOT_APPLICABLE, empty)
@@ -96,7 +123,7 @@ class ShortcutFeedbackTest {
         val denied = DownloadClipboard { _, _ -> throw SecurityException("permission revoked") }
         val blocked = files(DownloadClipboardResult.UNVERIFIED_CLIP).copySaved(clip, denied, 10L, diagnostics, "test")
         assertEquals(files(DownloadClipboardResult.FAILED), blocked)
-        assertEquals(ClipboardStatus.NOTICE, blocked.status)
+        assertEquals(ShortcutStatus.NOTICE, blocked.feedback().status)
         assertTrue(blocked.canCopy)
         val recovered = blocked.copySaved(clip, DownloadClipboard { item, at ->
             assertEquals(saved, item)

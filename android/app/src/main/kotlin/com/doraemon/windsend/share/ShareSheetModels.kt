@@ -1,7 +1,7 @@
 package com.doraemon.windsend.share
 
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.ProtocolException.UnconfirmedClipboardWrite
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.TransferHandle
@@ -30,7 +30,7 @@ sealed interface ShareFailure {
         is Error -> if (throwable is UnconfirmedClipboardWrite) {
             Summary.Unconfirmed
         } else {
-            Summary.Known(UserErrorMessageMapper.classifyErrorKind(throwable))
+            Summary.Known(classifyErrorKind(throwable))
         }
     }
 }

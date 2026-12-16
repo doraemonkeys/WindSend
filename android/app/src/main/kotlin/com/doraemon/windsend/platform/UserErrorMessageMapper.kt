@@ -4,20 +4,10 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
-import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.protocol.ProtocolException
-import com.doraemon.windsend.protocol.discovery.DiscoveryException
 import com.doraemon.windsend.transfer.TransferFailureKind
 import com.doraemon.windsend.transfer.TransferOutcome
-import kotlinx.coroutines.CancellationException
-import java.io.IOException
-import java.net.SocketTimeoutException
-import javax.net.ssl.SSLException
-import javax.net.ssl.SSLHandshakeException
-import javax.net.ssl.SSLPeerUnverifiedException
 
-// Feedback may outlive the window that produced the error. Keep only the display arguments,
-// so resolving it in the next window needs neither the old locale nor the exception graph.
 internal data class UserErrorMessage(@param:StringRes val resourceId: Int, private val argument: Any? = null) {
     fun resolve(resources: Resources): String = if (argument == null) {
         resources.getString(resourceId)
@@ -26,34 +16,9 @@ internal data class UserErrorMessage(@param:StringRes val resourceId: Int, priva
     }
 }
 
-/**
- * Single source of truth for classifying failures into [DiagnosticErrorKind] and formatting
- * actionable, localized user-facing error messages across Home, Share, Notifications, Text
- * Composer, and Device Settings without leaking raw English exception strings into localized UIs.
- */
 object UserErrorMessageMapper {
     private const val GENERIC_SERVER_REJECTED_PREFIX = "Server rejected request with code "
     private const val BYTES_PER_MIB = 1024 * 1024
-
-    fun classifyErrorKind(err: Throwable): DiagnosticErrorKind {
-        return when (err) {
-            is CancellationException -> DiagnosticErrorKind.CANCELLED
-            is ProtocolException -> err.errorKind
-            is DiscoveryException -> err.errorKind
-            is FolderScanException -> if (err.reason == FolderScanException.Reason.PERMISSION_DENIED) {
-                DiagnosticErrorKind.STORAGE_PERMISSION
-            } else {
-                DiagnosticErrorKind.IO_SOURCE
-            }
-            is SecurityException -> DiagnosticErrorKind.STORAGE_PERMISSION
-            is SocketTimeoutException -> DiagnosticErrorKind.TIMEOUT
-            is SSLHandshakeException, is SSLPeerUnverifiedException -> DiagnosticErrorKind.TLS_HANDSHAKE
-            is SSLException -> DiagnosticErrorKind.NETWORK_UNREACHABLE
-            is ClipboardImageTooLargeException -> DiagnosticErrorKind.IO_SOURCE
-            is IOException -> DiagnosticErrorKind.IO_SOURCE
-            else -> DiagnosticErrorKind.UNKNOWN
-        }
-    }
 
     fun formatTransferFailure(
         resources: Resources,
@@ -86,53 +51,26 @@ object UserErrorMessageMapper {
         }
     }
 
-    fun formatThrowable(resources: Resources, err: Throwable): String = describeThrowable(err).resolve(resources)
+    fun formatThrowable(resources: Resources, err: Throwable): String =
+        describeFailure(OperationFailure.from(err)).resolve(resources)
 
-    internal fun describeThrowable(err: Throwable): UserErrorMessage {
-        return when (err) {
-            is ClipboardImageTooLargeException -> {
-                val maxMiB = (err.maxBytes / BYTES_PER_MIB).coerceAtLeast(1)
-                UserErrorMessage(R.string.err_clipboard_image_too_large, maxMiB)
-            }
-
-            is DiscoveryException.NoLocalNetwork -> UserErrorMessage(R.string.pairing_err_no_network)
-            is DiscoveryException.NoPairableDevice -> if (err.sawPairingRejectedPeer) {
-                UserErrorMessage(R.string.pairing_err_found_but_disabled)
-            } else {
-                UserErrorMessage(R.string.pairing_err_no_device)
-            }
-
-            is DiscoveryException.PairingRejected -> UserErrorMessage(R.string.pairing_err_rejected)
-            is DiscoveryException.ConnectionFailed -> UserErrorMessage(
-                R.string.pairing_err_connection,
-                err.endpoint.authority,
-            )
-
-            is DiscoveryException.ProtocolFailed -> UserErrorMessage(
-                R.string.pairing_err_protocol,
-                err.endpoint.authority,
-            )
-
-            is ProtocolException.UnconfirmedClipboardWrite -> when (err.operation) {
-                ProtocolException.UnconfirmedClipboardWrite.Operation.SWAP ->
-                    UserErrorMessage(R.string.err_swap_unconfirmed)
-                ProtocolException.UnconfirmedClipboardWrite.Operation.PUSH_TEXT ->
-                    UserErrorMessage(R.string.err_text_delivery_unconfirmed)
-            }
-
-            is ProtocolException.RequestRejected -> {
-                if (err.errorKind == DiagnosticErrorKind.AUTH_UNAUTHORIZED) {
-                    describeErrorKind(DiagnosticErrorKind.AUTH_UNAUTHORIZED)
-                } else {
-                    serverRejection(
-                        statusCode = err.statusCode,
-                        rawMessage = err.message,
-                    )
-                }
-            }
-
-            else -> describeErrorKind(classifyErrorKind(err))
+    internal fun describeFailure(failure: OperationFailure): UserErrorMessage = when (failure) {
+        is OperationFailure.Classified -> describeErrorKind(failure.kind)
+        is OperationFailure.ImageTooLarge -> UserErrorMessage(
+            R.string.err_clipboard_image_too_large, (failure.maxBytes / BYTES_PER_MIB).coerceAtLeast(1),
+        )
+        OperationFailure.NoLocalNetwork -> UserErrorMessage(R.string.pairing_err_no_network)
+        is OperationFailure.NoPairableDevice -> UserErrorMessage(
+            if (failure.pairingDisabled) R.string.pairing_err_found_but_disabled else R.string.pairing_err_no_device,
+        )
+        OperationFailure.PairingRejected -> UserErrorMessage(R.string.pairing_err_rejected)
+        is OperationFailure.PairingConnection -> UserErrorMessage(R.string.pairing_err_connection, failure.authority)
+        is OperationFailure.PairingProtocol -> UserErrorMessage(R.string.pairing_err_protocol, failure.authority)
+        is OperationFailure.UnconfirmedWrite -> when (failure.operation) {
+            ProtocolException.UnconfirmedClipboardWrite.Operation.SWAP -> UserErrorMessage(R.string.err_swap_unconfirmed)
+            ProtocolException.UnconfirmedClipboardWrite.Operation.PUSH_TEXT -> UserErrorMessage(R.string.err_text_delivery_unconfirmed)
         }
+        is OperationFailure.Rejected -> serverRejection(failure.statusCode, failure.reason)
     }
 
     fun formatErrorKind(resources: Resources, errorKind: DiagnosticErrorKind): String =

@@ -9,10 +9,12 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
@@ -54,6 +56,8 @@ internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCop
 // A reply can arrive between windows. Resolve strings only in the composition displaying it.
 internal sealed interface FeedbackMessage {
     data object TextUnavailable : FeedbackMessage
+    // A change of language should reformat the result without retargeting the Open button.
+    data class Transfer(val outcome: TransferOutcome, val directories: SaveDirectoryConfig) : FeedbackMessage
     data class Ready(val feedback: ActionFeedback) : FeedbackMessage
     data class Clipboard(
         val receipt: ClipboardReceipt,
@@ -66,7 +70,7 @@ internal sealed interface FeedbackMessage {
     data class Pushed(val peer: String) : FeedbackMessage
     data object EmptyClipboard : FeedbackMessage
     data class Ping(val peer: String) : FeedbackMessage
-    data class Failed(val error: Throwable, val opId: String) : FeedbackMessage
+    data class Failed(val reason: OperationFailure, val opId: String) : FeedbackMessage
 }
 
 internal data class FeedbackEntry(
@@ -112,12 +116,12 @@ internal class MainActionSession(
 
     fun postFeedback(value: ActionFeedback) = post(FeedbackMessage.Ready(value))
 
-    fun showCompletions(batch: List<AppCompletion>, fileFeedback: (TransferOutcome) -> ActionFeedback) {
+    fun showCompletions(batch: List<AppCompletion>, directories: SaveDirectoryConfig) {
         val latest = batch.lastOrNull() ?: return
         // An earlier result in a drained batch may never have been visible, even for a frame.
         val earlier = batch.dropLast(1)
         val message = when (latest) {
-            is AppCompletion.Files -> FeedbackMessage.Ready(fileFeedback(latest.event.outcome))
+            is AppCompletion.Files -> FeedbackMessage.Transfer(latest.event.outcome, directories)
             is AppCompletion.Clipboard -> latest.toMessage()
         }
         post(message, earlier)
@@ -224,11 +228,11 @@ internal class MainActionSession(
                 throw err
             } catch (err: Throwable) {
                 trace.fail(
-                    errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+                    errorKind = classifyErrorKind(err),
                     event = "ui.device_action.failed",
                     fields = mapOf("errorType" to err::class.java.simpleName),
                 )
-                post(FeedbackMessage.Failed(err, trace.opId))
+                post(FeedbackMessage.Failed(OperationFailure.from(err), trace.opId))
             } finally {
                 running.remove(id)
             }
@@ -310,7 +314,7 @@ internal class MainActionSession(
                     level = DiagnosticLevel.WARN, stage = DiagnosticStage.UI, opId = target.opId,
                     event = "ui.clipboard.copy_received.failed", fields = mapOf("errorType" to error.javaClass.simpleName),
                 )
-                FeedbackMessage.Failed(error, target.opId)
+                FeedbackMessage.Failed(OperationFailure.from(error), target.opId)
             } finally {
                 copying.remove(target.opId)
             }

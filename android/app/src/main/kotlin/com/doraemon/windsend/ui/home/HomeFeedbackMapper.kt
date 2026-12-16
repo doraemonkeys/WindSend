@@ -3,13 +3,13 @@ package com.doraemon.windsend.ui.home
 import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.feedback.FileActions
+import com.doraemon.windsend.feedback.summaryMessageId
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.clipboardPreview
-import com.doraemon.windsend.runtime.messageId
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
@@ -17,6 +17,7 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.summary
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.FeedbackContent
+import com.doraemon.windsend.ui.feedback.toActionFeedback
 
 internal data class FailureDetails(val title: String, val reason: String)
 
@@ -25,7 +26,7 @@ internal data class FailureDetails(val title: String, val reason: String)
  * focused on layout and interaction orchestration.
  */
 internal object HomeFeedbackMapper {
-    fun fromTransferOutcome(
+    private fun fromTransferOutcome(
         resources: Resources,
         outcome: TransferOutcome,
         directories: SaveDirectoryConfig,
@@ -62,6 +63,7 @@ internal object HomeFeedbackMapper {
     fun resolve(resources: Resources, entry: FeedbackEntry): ActionFeedback {
         val feedback = when (val message = entry.message) {
             is FeedbackMessage.Ready -> message.feedback
+            is FeedbackMessage.Transfer -> fromTransferOutcome(resources, message.outcome, message.directories)
             is FeedbackMessage.Clipboard -> fromReceipt(resources, message)
             is FeedbackMessage.Ping -> ActionFeedback(
                 id = 0L,
@@ -79,7 +81,7 @@ internal object HomeFeedbackMapper {
                 message = resources.getString(R.string.device_push_empty_clipboard),
                 isError = true,
             )
-            is FeedbackMessage.Failed -> fromError(resources, message.error, message.opId)
+            is FeedbackMessage.Failed -> message.reason.toActionFeedback(resources, message.opId)
             is FailedCompletion -> fromFailure(resources, message)
         }
         val earlier = entry.earlier
@@ -107,7 +109,7 @@ internal object HomeFeedbackMapper {
                     R.string.clipboard_peer_result, peer,
                     resources.getString(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed),
                 ),
-                reason = failure.error.reason.resolve(resources),
+                reason = UserErrorMessageMapper.describeFailure(failure.error.reason).resolve(resources),
             )
         }
     }
@@ -141,7 +143,7 @@ internal object HomeFeedbackMapper {
             is ClipboardReceipt.Received -> receivedFeedback(resources, result, feedback)
             is ClipboardReceipt.TextReference -> ActionFeedback(
                 id = 0L,
-                message = resources.getString(result.write.messageId(image = false)),
+                message = resources.getString(result.summaryMessageId()),
                 content = FeedbackContent.History(feedback.opId),
                 copyTarget = feedback.copyTarget,
                 isError = result.write == ClipboardWriteResult.FAILED,
@@ -160,22 +162,18 @@ internal object HomeFeedbackMapper {
         val clip = result.clip
         val swapPeer = (feedback.origin as? ClipboardOrigin.Swap)?.peer
         val failed = feedback.failed
-        val message = when (clip) {
-            is RemoteClip.Text -> when (result.write) {
-                ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
-                    resources.getString(R.string.device_copy_text_success, clip.value.clipboardPreview())
-                } else {
-                    resources.getString(R.string.device_sync_success_with_text, swapPeer, clip.value.clipboardPreview())
-                }
-                else -> resources.getString(result.write.messageId(image = false))
+        val message = if (result.write != ClipboardWriteResult.WRITTEN) {
+            resources.getString(result.summaryMessageId())
+        } else when (clip) {
+            is RemoteClip.Text -> if (swapPeer == null) {
+                resources.getString(R.string.device_copy_text_success, clip.value.clipboardPreview())
+            } else {
+                resources.getString(R.string.device_sync_success_with_text, swapPeer, clip.value.clipboardPreview())
             }
-            is RemoteClip.File -> when (result.write) {
-                ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
-                    resources.getString(R.string.device_copy_image_saved, clip.displayName)
-                } else {
-                    resources.getString(R.string.device_sync_image_saved_copied, swapPeer, clip.displayName)
-                }
-                else -> resources.getString(result.write.messageId(image = true))
+            is RemoteClip.File -> if (swapPeer == null) {
+                resources.getString(R.string.device_copy_image_saved, clip.displayName)
+            } else {
+                resources.getString(R.string.device_sync_image_saved_copied, swapPeer, clip.displayName)
             }
         }
         return ActionFeedback(
@@ -189,19 +187,6 @@ internal object HomeFeedbackMapper {
                 is RemoteClip.Text -> if (failed) null else FeedbackContent.Text(clip.value)
             },
             copyTarget = feedback.copyTarget,
-        )
-    }
-
-    fun fromError(
-        resources: Resources,
-        err: Throwable,
-        diagnosticOpId: String? = null,
-    ): ActionFeedback {
-        return ActionFeedback(
-            id = 0L,
-            message = UserErrorMessageMapper.formatThrowable(resources, err),
-            isError = true,
-            diagnosticOpId = diagnosticOpId,
         )
     }
 }

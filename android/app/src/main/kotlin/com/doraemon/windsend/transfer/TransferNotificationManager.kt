@@ -21,6 +21,7 @@ import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.feedback.FileOpenTarget
 import com.doraemon.windsend.feedback.openTarget
+import com.doraemon.windsend.feedback.summaryWithoutPreview
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
@@ -276,7 +277,7 @@ object TransferNotificationManager {
                 ClipboardDestination.DIAGNOSTICS -> createFailureTapPendingIntent(context, code, clip.opId)
                 ClipboardDestination.HOME -> createOpenMainAppPendingIntent(context, code)
             }
-            Triple(clip.peer, clip.result.message(context.resources), target)
+            Triple(clip.peer, clip.result.summaryWithoutPreview(context.resources), target)
         }
 
     // hasNotificationPermission checks POST_NOTIFICATIONS for both paths. A revocation

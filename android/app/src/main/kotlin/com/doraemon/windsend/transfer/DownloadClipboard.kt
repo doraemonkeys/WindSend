@@ -14,7 +14,13 @@ enum class DownloadClipboardResult {
     FILE,
     NEWER_CLIP,
     UNVERIFIED_CLIP,
-    FAILED,
+    FAILED;
+
+    val needsCopy: Boolean
+        get() = when (this) {
+            NEWER_CLIP, UNVERIFIED_CLIP, FAILED -> true
+            NOT_APPLICABLE, TEXT, FILE -> false
+        }
 }
 
 fun interface DownloadClipboard {

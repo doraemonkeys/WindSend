@@ -52,9 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.runtime.ClipboardOutcome
-import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.device.DeviceIdentity
@@ -70,7 +68,7 @@ internal fun ShortcutOverlay(
     onSelect: (String, SelectionPolicy) -> Unit,
     onRetry: () -> Unit,
     onSendCurrent: () -> Unit,
-    fileActions: FileActions?,
+    feedback: ShortcutFeedback?,
     launchers: FeedbackLaunchers,
     onCopy: () -> Unit,
     onBackground: () -> Unit,
@@ -143,25 +141,25 @@ internal fun ShortcutOverlay(
                         TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
                     }
                     is ShortcutState.Finished -> {
-                        val status = state.result.status
-                        val canRetry = !upload || state.original != null
+                        val status = checkNotNull(feedback).status
+                        val fileActions = feedback.fileActions
                         ResultMark(status)
-                        val message = state.result.message(LocalResources.current)
+                        val message = feedback.message(LocalResources.current)
                         when (status) {
-                            ClipboardStatus.SUCCESS, ClipboardStatus.EMPTY -> {
+                            ShortcutStatus.SUCCESS, ShortcutStatus.EMPTY -> {
                                 Title(message)
                                 if (state.result !is ClipboardOutcome.Files) Detail(state.device.name)
                             }
-                            ClipboardStatus.NOTICE -> {
+                            ShortcutStatus.NOTICE -> {
                                 Title(stringResource(R.string.shortcut_notice))
                                 Detail(message)
                             }
-                            ClipboardStatus.FAILURE -> {
+                            ShortcutStatus.FAILURE -> {
                                 Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
                                 Detail(state.device.name)
                                 Detail(message)
                                 if (state.original == PushSource.URI) Detail(stringResource(R.string.shortcut_source_hint))
-                                if (canRetry) {
+                                if (state.canRetry) {
                                     val retry = when (state.original) {
                                         PushSource.TEXT -> R.string.shortcut_retry_original
                                         PushSource.URI -> R.string.shortcut_retry_files
@@ -169,7 +167,7 @@ internal fun ShortcutOverlay(
                                     }
                                     Actions(retry, onRetry, onDismiss)
                                 }
-                                if (upload) TextButton(onClick = onSendCurrent) {
+                                if (state.canSendCurrent) TextButton(onClick = onSendCurrent) {
                                     Text(stringResource(R.string.shortcut_send_current))
                                 }
                             }
@@ -182,14 +180,14 @@ internal fun ShortcutOverlay(
                         if (state.result.canCopy) Button(onClick = onCopy) {
                             Text(stringResource(R.string.history_action_copy))
                         }
-                        if (status == ClipboardStatus.NOTICE || fileActions != null ||
-                            (status == ClipboardStatus.FAILURE && !canRetry)
+                        if (status == ShortcutStatus.NOTICE || fileActions != null ||
+                            (status == ShortcutStatus.FAILURE && !state.canRetry)
                         ) {
                             TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
                         }
                     }
                     ShortcutState.NoDevices, ShortcutState.Removed, is ShortcutState.LoadFailed -> {
-                        ResultMark(ClipboardStatus.NOTICE)
+                        ResultMark(ShortcutStatus.NOTICE)
                         Title(stringResource(direction.label))
                         Detail(
                             stringResource(
@@ -249,11 +247,11 @@ private val SuccessGreen = Color(0xFF138452)
 private const val RESULT_ANIMATION_MS = 200
 
 @Composable
-private fun ResultMark(status: ClipboardStatus) {
+private fun ResultMark(status: ShortcutStatus) {
     val (background, glyph) = when (status) {
-        ClipboardStatus.SUCCESS -> SuccessGreen to Icons.Outlined.Check
-        ClipboardStatus.FAILURE -> MaterialTheme.colorScheme.error to Icons.Outlined.Close
-        ClipboardStatus.NOTICE, ClipboardStatus.EMPTY -> MaterialTheme.colorScheme.primary to Icons.Outlined.Info
+        ShortcutStatus.SUCCESS -> SuccessGreen to Icons.Outlined.Check
+        ShortcutStatus.FAILURE -> MaterialTheme.colorScheme.error to Icons.Outlined.Close
+        ShortcutStatus.NOTICE, ShortcutStatus.EMPTY -> MaterialTheme.colorScheme.primary to Icons.Outlined.Info
     }
     val scale = remember(status) { Animatable(0.6f) }
     LaunchedEffect(scale) { scale.animateTo(1f, tween(RESULT_ANIMATION_MS)) }

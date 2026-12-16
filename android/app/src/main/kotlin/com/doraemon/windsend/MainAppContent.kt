@@ -45,7 +45,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
@@ -136,9 +136,7 @@ internal fun MainAppContent(
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(pending, lifecycle) {
         if (pending.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
-        actions.showCompletions(graph.completions.drain()) { outcome ->
-            HomeFeedbackMapper.fromTransferOutcome(localizedResources, outcome, settings.saveDirectories)
-        }
+        actions.showCompletions(graph.completions.drain(), settings.saveDirectories)
     }
 
     // A crash notice must not shift Home cards or block immediate Copy/Push taps.
@@ -510,7 +508,7 @@ private fun recordUiFailure(
         event = event,
         opId = opId?.takeIf { it.isNotBlank() },
         deviceId = deviceId?.takeIf { it.isNotBlank() },
-        errorKind = UserErrorMessageMapper.classifyErrorKind(err),
+        errorKind = classifyErrorKind(err),
         fields = mapOf(
             "errorType" to err::class.java.simpleName,
             "errorMessage" to (err.message ?: "no message"),

@@ -11,7 +11,7 @@ import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.FolderScanException
 import com.doraemon.windsend.io.ResolvedUploadBatch
-import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.client.TransportRouter
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
@@ -541,7 +541,7 @@ class TransferCoordinator(
         logPreExecutorFailure: Boolean,
         prepareFailureEvent: String,
     ): TransferOutcome.Failed {
-        val errorKind = UserErrorMessageMapper.classifyErrorKind(err)
+        val errorKind = classifyErrorKind(err)
         if (logPreExecutorFailure) {
             diagnostics.record(
                 level = DiagnosticLevel.ERROR,
