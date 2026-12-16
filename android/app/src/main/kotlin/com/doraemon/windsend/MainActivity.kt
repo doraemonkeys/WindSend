@@ -50,15 +50,10 @@ internal fun extractDiagnosticsQuery(intent: Intent?): String? {
     return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
-private data class PendingDiagnosticsDeepLink(
-    val query: String,
-    val token: Long,
-)
-
 class MainActivity : ComponentActivity() {
     private lateinit var appGraph: AppGraph
     private var diagnosticsDeepLinkSeq: Long = 0L
-    private val pendingDiagnosticsDeepLink = mutableStateOf<PendingDiagnosticsDeepLink?>(null)
+    private val pendingRoute = mutableStateOf<AppRoute?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val startedMs = SystemClock.elapsedRealtime()
@@ -100,7 +95,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (savedInstanceState == null) {
-            consumeDiagnosticsIntent(intent)
+            consumeNotificationIntent(intent)
         }
 
         graph.diagnostics.record(
@@ -156,15 +151,10 @@ class MainActivity : ComponentActivity() {
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingCrashNotice by graph.pendingCrashNotice.collectAsState()
             var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
-            val deepLink = pendingDiagnosticsDeepLink.value
+            val deepLink = pendingRoute.value
             LaunchedEffect(deepLink) {
-                val target = deepLink ?: return@LaunchedEffect
-                route = AppRoute.Diagnostics(
-                    initialQuery = target.query,
-                    returnRoute = AppRoute.Home,
-                    deepLinkToken = target.token,
-                )
-                pendingDiagnosticsDeepLink.value = null
+                route = deepLink ?: return@LaunchedEffect
+                pendingRoute.value = null
             }
 
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -308,17 +298,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeDiagnosticsIntent(intent)
+        consumeNotificationIntent(intent)
     }
 
-    private fun consumeDiagnosticsIntent(sourceIntent: Intent?) {
-        val query = extractDiagnosticsQuery(sourceIntent) ?: return
-        diagnosticsDeepLinkSeq += 1L
-        pendingDiagnosticsDeepLink.value = PendingDiagnosticsDeepLink(
-            query = query,
-            token = diagnosticsDeepLinkSeq,
-        )
-        sourceIntent?.removeExtra(EXTRA_DIAGNOSTICS_QUERY)
+    private fun consumeNotificationIntent(source: Intent?) {
+        if (source == null) return
+        val received = source.getStringExtra(EXTRA_INCOMING_OPERATION)?.takeIf(String::isNotBlank)
+        val query = extractDiagnosticsQuery(source)
+        source.removeExtra(EXTRA_INCOMING_OPERATION)
+        source.removeExtra(EXTRA_DIAGNOSTICS_QUERY)
+        pendingRoute.value = when {
+            received != null -> AppRoute.TransferHistory(incomingOpId = received)
+            query != null -> AppRoute.Diagnostics(query, AppRoute.Home, ++diagnosticsDeepLinkSeq)
+            else -> return
+        }
     }
 
     override fun onResume() {
@@ -354,6 +347,13 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         internal const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
+
+        private const val EXTRA_INCOMING_OPERATION = "com.doraemon.windsend.extra.INCOMING_OPERATION"
+
+        internal fun createHistoryIntent(context: Context, opId: String) =
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(EXTRA_INCOMING_OPERATION, opId)
 
         fun createDiagnosticsIntent(context: Context, opId: String): Intent {
             return Intent(context, MainActivity::class.java).apply {

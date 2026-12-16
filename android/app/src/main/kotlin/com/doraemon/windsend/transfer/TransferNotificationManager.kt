@@ -21,6 +21,9 @@ import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.runtime.AppCompletion
+import com.doraemon.windsend.runtime.ClipboardOutcome
+import com.doraemon.windsend.runtime.ClipboardReceipt
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -31,6 +34,17 @@ internal sealed interface FailureNotificationTarget {
     data class Diagnostics(val opId: String) : FailureNotificationTarget
 
     data object MainApp : FailureNotificationTarget
+}
+
+internal enum class ClipboardDestination { RECEIVED, DIAGNOSTICS, HOME }
+
+internal fun AppCompletion.Clipboard.tapDestination(): ClipboardDestination = when (result) {
+    is ClipboardOutcome.Error -> ClipboardDestination.DIAGNOSTICS
+    is ClipboardOutcome.Received -> when (result.receipt) {
+        is ClipboardReceipt.Delivery -> ClipboardDestination.RECEIVED
+        ClipboardReceipt.Empty, is ClipboardReceipt.Echo -> ClipboardDestination.HOME
+    }
+    ClipboardOutcome.Pushed, ClipboardOutcome.EmptyLocal -> ClipboardDestination.HOME
 }
 
 /**
@@ -108,6 +122,7 @@ object TransferNotificationManager {
                 activeTransfers.size,
             )
 
+            primary?.startKind == TransferStartKind.CLIPBOARD_REQUEST && primary.deviceName != null -> primary.deviceName
             primary?.deviceName == null -> context.getString(R.string.transfer_notification_title_generic)
             primary.direction == TransferDirection.DOWNLOAD -> context.getString(
                 R.string.transfer_notification_downloading_from,
@@ -131,7 +146,8 @@ object TransferNotificationManager {
         }
 
         val contentText = when {
-            primary == null || allPreparing -> context.getString(R.string.transfer_preparing)
+            primary == null || allPreparing && multipleTransfers -> context.getString(R.string.transfer_preparing_generic)
+            allPreparing -> context.getString(primary.preparationLabel)
             else -> buildString {
                 if (primary.currentFileName.isNotBlank()) {
                     append(primary.currentFileName)
@@ -263,9 +279,17 @@ object TransferNotificationManager {
         }
     }
 
-    internal fun postClipboardNotification(context: Context, peer: String, message: String): Boolean =
+    internal fun postClipboardNotification(context: Context, clip: AppCompletion.Clipboard): Boolean =
         postResult(context) { code ->
-            Triple(peer, message, createOpenMainAppPendingIntent(context, code))
+            val target = when (clip.tapDestination()) {
+                ClipboardDestination.RECEIVED -> PendingIntent.getActivity(
+                    context, code, MainActivity.createHistoryIntent(context, clip.opId),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                ClipboardDestination.DIAGNOSTICS -> createFailureTapPendingIntent(context, code, clip.opId)
+                ClipboardDestination.HOME -> createOpenMainAppPendingIntent(context, code)
+            }
+            Triple(clip.peer, clip.result.message(context.resources), target)
         }
 
     // hasNotificationPermission checks POST_NOTIFICATIONS for both paths. A revocation

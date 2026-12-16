@@ -108,25 +108,27 @@ data class TransferCompletionEvent(
     val outcome: TransferOutcome,
 )
 
-enum class CompletionDestination { APPLICATION, CALLER }
-
 class TransferHandle internal constructor(
     val transferId: TransferId,
     private val cancelAction: () -> Unit,
     private val outcomeDeferred: Deferred<TransferOutcome>,
-    onRelease: (() -> Unit)? = null,
 ) {
     fun cancel() = cancelAction()
-
-    private val release = AtomicReference(onRelease)
-
     suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
+}
 
-    // Observing a result never consumes its delivery right. A window claims that right
-    // only when it can present the result, after its cancellable await has resumed.
+/** The right to decide where the result appears is independent of observing progress or cancelling. */
+internal class OwnedTransfer(
+    val handle: TransferHandle,
+    onRelease: () -> Unit,
+) {
+    private val release = AtomicReference<(() -> Unit)?>(onRelease)
+
+    // Awaiting alone must not consume the result if the window leaves before the continuation resumes.
     fun claimCompletion(): Boolean = release.getAndSet(null) != null
 
-    fun releaseToApplication() {
+    fun releaseToApplication(): TransferHandle {
         release.getAndSet(null)?.invoke()
+        return handle
     }
 }

@@ -2,6 +2,7 @@ package com.doraemon.windsend.shortcut
 
 import android.app.Application
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
@@ -12,9 +13,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -25,9 +29,8 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
-import com.doraemon.windsend.runtime.ClipboardStatus
+import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.EntryPoint
-import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.open
 import com.doraemon.windsend.ui.home.share
@@ -43,6 +46,8 @@ class ClipboardShortcutActivity : ComponentActivity() {
         val started = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val overlayDim = window.attributes.dimAmount
+        window.setDimAmount(0f)
         // A configuration change reuses the ViewModel. A restored task after process death
         // cannot know whether a push committed, so only a fresh launcher tap may send again.
         val factory = viewModelFactory {
@@ -64,22 +69,51 @@ class ClipboardShortcutActivity : ComponentActivity() {
                     val result = (state as? ShortcutState.Finished)?.result
                     val resources = LocalResources.current
                     val fileActions = remember(result, settings, resources) { result?.fileActions(resources, settings) }
-                    LaunchedEffect(state) {
+                    val presentation = result?.presentation(
+                        hasFileActions = fileActions != null,
+                        systemConfirmsCopy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                    )
+                    LaunchedEffect(state, presentation) {
                         if (state == ShortcutState.Closed || state == ShortcutState.Background) return@LaunchedEffect finish()
-                        val duration = when (result?.status) {
-                            ClipboardStatus.SUCCESS -> if (fileActions == null) SUCCESS_DURATION_MS else FILE_ACTION_DURATION_MS
-                            ClipboardStatus.EMPTY -> EMPTY_DURATION_MS
-                            else -> return@LaunchedEffect
+                        when (presentation) {
+                            null, ShortcutPresentation.INTERACTIVE -> return@LaunchedEffect
+                            ShortcutPresentation.SYSTEM_CLIPBOARD -> Unit
+                            ShortcutPresentation.TOAST -> {
+                                val completed = state as ShortcutState.Finished
+                                val message = completed.result.message(resources)
+                                val text = if (completed.result is ClipboardOutcome.Files) {
+                                    message
+                                } else {
+                                    resources.getString(R.string.clipboard_peer_result, completed.device.name, message)
+                                }
+                                Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
+                            }
+                            ShortcutPresentation.FILE_ACTIONS -> delay(accessibility?.calculateRecommendedTimeoutMillis(
+                                FILE_ACTION_DURATION_MS, containsText = true, containsIcons = true, containsControls = true,
+                            ) ?: FILE_ACTION_DURATION_MS)
                         }
-                        delay(accessibility?.calculateRecommendedTimeoutMillis(
-                            duration, containsText = true, containsIcons = true, containsControls = fileActions != null,
-                        ) ?: duration)
                         finish()
                     }
+                    // A fast text action needs focus but never needs a modal success screen.
+                    var showProgress by remember { mutableStateOf(false) }
+                    val waiting = state == ShortcutState.Opening || state is ShortcutState.Running
+                    val awaitingFocus = state == ShortcutState.Opening && !LocalWindowInfo.current.isWindowFocused
+                    LaunchedEffect(waiting, awaitingFocus) {
+                        showProgress = false
+                        if (waiting && !awaitingFocus) {
+                            delay(PROGRESS_DELAY_MS)
+                            showProgress = true
+                        }
+                    }
+                    val visible = (!waiting || showProgress) && presentation != ShortcutPresentation.TOAST &&
+                        presentation != ShortcutPresentation.SYSTEM_CLIPBOARD &&
+                        state != ShortcutState.Closed && state != ShortcutState.Background
+                    LaunchedEffect(visible) { window.setDimAmount(if (visible) overlayDim else 0f) }
+                    if (!visible) return@WindSendTheme
                     val transfer = state as? ShortcutState.Transferring
                     val active = if (transfer == null) null else {
                         graph.activeTransfers.collectAsState().value[transfer.device.id]?.takeIf {
-                            it.transferId == transfer.handle.transferId
+                            it.transferId == transfer.owner.handle.transferId
                         }
                     }
                     ShortcutOverlay(
@@ -103,7 +137,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                             onDismiss = ::dismiss,
                         ),
                         onCopy = ::copySaved,
-                        onBackground = { background(leaving = false) },
+                        onBackground = { handoff(HandoffTrigger.USER_REQUEST) },
                         onDismiss = ::dismiss,
                         onOpenApp = {
                             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -132,7 +166,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!::session.isInitialized) return
-        if (inFlight()) background(leaving = true)
+        if (inFlight()) handoff(HandoffTrigger.WINDOW_LEAVING)
         else {
             graph.transferForegroundController.onUserLeavingForeground()
             if (session.state.value == ShortcutState.Opening) dismiss()
@@ -143,7 +177,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
         super.onStop()
         // Locking the screen or covering the task need not produce a leave hint.
         if (::session.isInitialized && !isChangingConfigurations && !isFinishing && inFlight()) {
-            background(leaving = true)
+            handoff(HandoffTrigger.WINDOW_LEAVING)
         }
     }
 
@@ -159,21 +193,20 @@ class ClipboardShortcutActivity : ComponentActivity() {
 
     private fun toast(message: Int) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
-    private fun background(leaving: Boolean) {
-        val accepted = session.background(leaving)
-        when {
-            !accepted && leaving -> toast(R.string.shortcut_background_unavailable)
-            !accepted -> toast(R.string.share_background_handoff_failed)
-            !leaving -> toast(R.string.shortcut_background)
+    private fun handoff(trigger: HandoffTrigger) {
+        when (session.handoff(trigger)) {
+            HandoffResult.KEEP_OPEN -> return toast(R.string.share_background_handoff_failed)
+            HandoffResult.NOT_RUNNING -> return
+            HandoffResult.UNPROTECTED -> toast(R.string.shortcut_background_unavailable)
+            HandoffResult.PROTECTED -> if (trigger == HandoffTrigger.USER_REQUEST) toast(R.string.shortcut_background)
         }
-        if (accepted || leaving) finish()
+        finish()
     }
 
     private companion object {
         // The overlay blocks the launcher. Keep quick actions brief and honor TalkBack timeouts.
         const val FILE_ACTION_DURATION_MS = 3_000L
-        const val SUCCESS_DURATION_MS = 1_100L
-        const val EMPTY_DURATION_MS = 1_800L
+        const val PROGRESS_DELAY_MS = 140L
     }
 }
 
@@ -200,9 +233,9 @@ private class ShortcutViewModel(
             readClipboard = { graph.clipboardBridge.readContent() },
             execute = { request, action ->
                 when (action) {
-                    ShortcutAction.Fetch -> graph.deviceOperations.copyFromDevice(request, CompletionDestination.CALLER)
+                    ShortcutAction.Fetch -> graph.deviceOperations.copyFromDevice(request)
                     is ShortcutAction.Push -> graph.deviceOperations.pushClipboardToDevice(
-                        request.deviceId, action.content, CompletionDestination.CALLER,
+                        request.deviceId, action.content,
                     )
                 }
             },

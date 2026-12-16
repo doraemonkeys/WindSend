@@ -22,6 +22,10 @@ class ActiveTransferRegistry {
     private var session: ForegroundSessionId? = null
     private val states = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = states.asStateFlow()
+    // A window may be forced to leave even if Android rejects service promotion.
+    // Such work remains visible and cancellable without claiming a file slot.
+    private val background = MutableStateFlow<Map<TransferId, ActiveTransferState>>(emptyMap())
+    internal val backgroundRequests = background.asStateFlow()
     private val preparing = MutableStateFlow<Map<TransferId, ActiveTransferState>>(emptyMap())
     internal val serviceChanges = combine(activeTransfers, preparing) { _, _ -> Unit }
 
@@ -47,7 +51,10 @@ class ActiveTransferRegistry {
         synchronized(lock) { members[id] = Member(state.deviceId, job) }
         fun detach(remove: Boolean) {
             synchronized(lock) {
-                if (remove) members.remove(id)
+                if (remove) {
+                    members.remove(id)
+                    if (id in background.value) background.value -= id
+                }
                 if (id !in serviceGrants) return
                 leaveService(id)
                 preparing.value -= id
@@ -70,6 +77,11 @@ class ActiveTransferRegistry {
                 } finally {
                     // A rejected handoff stays cancellable by device even without a service.
                     if (!accepted) detach(false)
+                }
+            },
+            showInBackground = {
+                synchronized(lock) {
+                    if (id in members && job.isActive) background.value += id to state
                 }
             },
             release = {
@@ -159,6 +171,7 @@ class ActiveTransferRegistry {
 
 internal class ClipboardRequestRegistration(
     val protect: ((TransferId) -> Boolean) -> Boolean,
+    val showInBackground: () -> Unit,
     val release: () -> Unit,
 )
 

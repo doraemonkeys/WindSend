@@ -21,9 +21,7 @@ internal sealed class ClipboardOutcome(val status: ClipboardStatus) {
     data class Received(val receipt: ClipboardReceipt) : Immediate(
         when (receipt) {
             ClipboardReceipt.Empty -> ClipboardStatus.EMPTY
-            is ClipboardReceipt.Received -> if (receipt.write == ClipboardWriteResult.WRITTEN) {
-                ClipboardStatus.SUCCESS
-            } else ClipboardStatus.NOTICE
+            is ClipboardReceipt.Delivery -> if (receipt.needsCopy) ClipboardStatus.NOTICE else ClipboardStatus.SUCCESS
             is ClipboardReceipt.Echo -> ClipboardStatus.NOTICE
         },
     )
@@ -59,16 +57,16 @@ private fun TransferOutcome.Success.status(): ClipboardStatus {
 private fun ClipboardReceipt.messageId(): Int = when (this) {
     ClipboardReceipt.Empty -> R.string.device_copy_empty
     is ClipboardReceipt.Echo -> R.string.shortcut_unchanged
-    is ClipboardReceipt.Received -> {
-        val image = clip is RemoteClip.File
-        when (write) {
-            ClipboardWriteResult.WRITTEN -> if (image) R.string.shortcut_saved_image else R.string.shortcut_copied
-            ClipboardWriteResult.NEWER_CLIP ->
-                if (image) R.string.received_image_newer_clip else R.string.received_text_newer_clip
-            ClipboardWriteResult.UNVERIFIED_CLIP ->
-                if (image) R.string.received_image_unverified_clip else R.string.received_text_unverified_clip
-            ClipboardWriteResult.FAILED ->
-                if (image) R.string.received_image_clipboard_failed else R.string.device_copy_text_clipboard_failed
-        }
-    }
+    is ClipboardReceipt.StoredText -> write.messageId(image = false)
+    is ClipboardReceipt.Received -> write.messageId(clip is RemoteClip.File)
+}
+
+internal fun ClipboardWriteResult.messageId(image: Boolean): Int = when (this) {
+    ClipboardWriteResult.WRITTEN -> if (image) R.string.shortcut_saved_image else R.string.shortcut_copied
+    ClipboardWriteResult.NEWER_CLIP ->
+        if (image) R.string.received_image_newer_clip else R.string.received_text_newer_clip
+    ClipboardWriteResult.UNVERIFIED_CLIP ->
+        if (image) R.string.received_image_unverified_clip else R.string.received_text_unverified_clip
+    ClipboardWriteResult.FAILED ->
+        if (image) R.string.received_image_clipboard_failed else R.string.device_copy_text_clipboard_failed
 }

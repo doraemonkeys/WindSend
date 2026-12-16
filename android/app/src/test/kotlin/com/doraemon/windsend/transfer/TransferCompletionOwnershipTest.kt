@@ -20,28 +20,24 @@ class TransferCompletionOwnershipTest {
             scope = this, connector = SessionConnector { error("unexpected connection") },
             registry = registry, onCompletionEvent = { events += it },
         )
-        fun start(destination: CompletionDestination) = coordinator.startDownload(
-            "missing", singleDownloadPlan("document", 1L), completion = destination,
-        )
-
-        val app = start(CompletionDestination.APPLICATION)
-        app.releaseToApplication()
+        val plan = singleDownloadPlan("document", 1L)
+        val app = coordinator.startDownload("missing", plan)
         assertEquals(listOf(app.transferId), events.map { it.transferId })
 
-        val handled = start(CompletionDestination.CALLER)
-        assertTrue(handled.awaitOutcome() is TransferOutcome.Failed)
+        val handled = coordinator.startOwnedDownload("missing", plan)
+        assertTrue(handled.handle.awaitOutcome() is TransferOutcome.Failed)
         assertTrue(handled.claimCompletion())
         assertFalse(handled.claimCompletion())
         handled.releaseToApplication()
         yield()
         assertEquals(1, events.size)
 
-        val detached = start(CompletionDestination.CALLER)
-        assertTrue(detached.awaitOutcome() is TransferOutcome.Failed)
+        val detached = coordinator.startOwnedDownload("missing", plan)
+        assertTrue(detached.handle.awaitOutcome() is TransferOutcome.Failed)
         repeat(2) { detached.releaseToApplication() }
         assertFalse(detached.claimCompletion())
         yield()
-        assertEquals(listOf(app.transferId, detached.transferId), events.map { it.transferId })
+        assertEquals(listOf(app.transferId, detached.handle.transferId), events.map { it.transferId })
     }
 
     @Test
@@ -59,8 +55,31 @@ class TransferCompletionOwnershipTest {
         }
         assertTrue(job.isActive)
         assertTrue(handoff(true))
+        request.showInBackground()
+        assertEquals("id", registry.backgroundRequests.value.values.single().deviceId)
+        assertTrue(registry.activeTransfers.value.isEmpty())
         job.complete()
+        assertTrue(registry.backgroundRequests.value.isEmpty())
         assertNull(registry.foregroundSession())
+    }
+
+    @Test
+    fun leavingWithoutProtectionStillOffersExactCancellationOnHome() {
+        val requestJob = Job()
+        val state = pending("desktop", "clipboard")
+        val registration = registry.registerRequest(state, requestJob) {}
+        assertFalse(registration.protect { false })
+        assertTrue(registry.backgroundRequests.value.isEmpty())
+        registration.showInBackground()
+        assertNull(registry.foregroundSession())
+        val file = state.copy(transferId = TransferId("file"), startKind = TransferStartKind.FILE_UPLOAD)
+        val upload = checkNotNull(registry.claim(file, ReadGrantCandidates.None) { Job() })
+        registry.cancelTransfer(registry.backgroundRequests.value.keys.single())
+        assertTrue(requestJob.isCancelled)
+        assertTrue(upload.isActive)
+        assertTrue(registry.backgroundRequests.value.isEmpty())
+        upload.cancel()
+        registry.release(file.deviceId, file.transferId)
     }
 
     private fun pending(device: String, id: String) = ActiveTransferState(

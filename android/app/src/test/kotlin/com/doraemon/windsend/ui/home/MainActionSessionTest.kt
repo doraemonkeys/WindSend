@@ -17,6 +17,7 @@ import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardReceiver
 import com.doraemon.windsend.runtime.ClipboardRequest
+import com.doraemon.windsend.transfer.OwnedTransfer
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
 import java.io.IOException
@@ -41,8 +42,9 @@ class MainActionSessionTest {
         swap: suspend (ClipboardRequest) -> ClipboardReceipt = { error("unexpected swap") },
         ping: suspend (String) -> Unit = { error("unexpected ping") },
         clipboard: RemoteClipboard = RemoteClipboard { _, _ -> error("unexpected publish") },
+        readIncomingText: suspend (String) -> String? = { error("unexpected history read") },
     ) = MainActionSession(
-        diagnostics, copy, push, swap, ping, clipboard, Dispatchers.Unconfined,
+        diagnostics, copy, push, swap, ping, clipboard, readIncomingText, Dispatchers.Unconfined,
     ) { now }
 
     @Test
@@ -70,14 +72,65 @@ class MainActionSessionTest {
             assertEquals("home_tap", context?.requestTiming?.entry)
             assertEquals(listOf(ClipboardRequest(peer.id, started)), sent)
             assertNull(actions.runningAction(peer.id))
-            val swapPeer = peer.name.takeUnless { action == HomeAction.COPY }
-            assertEquals(FeedbackMessage.Clipboard(ClipboardReceipt.Empty, opId, swapPeer), actions.feedback?.message)
+            val origin = if (action == HomeAction.COPY) ClipboardOrigin.Copy else ClipboardOrigin.Swap(peer.name)
+            assertEquals(FeedbackMessage.Clipboard(ClipboardReceipt.Empty, opId, origin), actions.feedback?.message)
             assertEquals(
                 listOf("ui.device_action.complete", "ui.device_action.start"),
                 diagnostics.recentEvents(query = opId).map { it.event }.sorted(),
             )
             actions.close()
         }
+    }
+
+    private fun MainActionSession.showClipboardCompletion(completion: AppCompletion.Clipboard) {
+        showCompletions(listOf(completion)) { error("unexpected file") }
+    }
+
+    @Test
+    fun oneBatchReportsEarlierFailuresAndKeepsOnlyOutstandingCopiesBehindTheNewestResult() {
+        val actions = session()
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.NEWER_CLIP))
+        val batch = listOf(
+            AppCompletion.Clipboard("a", peer.name, archived),
+            AppCompletion.Clipboard("b", peer.name, ClipboardOutcome.Error(IOException("offline"))),
+            AppCompletion.Clipboard("c", peer.name, archived),
+            AppCompletion.Clipboard("d", peer.name, ClipboardOutcome.Pushed),
+        )
+        actions.showCompletions(batch) { error("unexpected file") }
+        assertEquals(FeedbackMessage.Pushed(peer.name), actions.feedback?.message)
+        assertEquals(EarlierResults(count = 3, failures = 1), actions.feedback?.earlier)
+        for (expected in listOf("c", "a")) {
+            actions.dismiss(actions.feedback)
+            assertEquals(expected, (actions.feedback?.message as FeedbackMessage.Clipboard).opId)
+            assertNull(actions.feedback?.earlier)
+        }
+        actions.dismiss(actions.feedback)
+        assertNull(actions.feedback)
+        actions.close()
+    }
+
+    @Test
+    fun inFlightRecoveryCannotDismissOrReplaceANewerResult() {
+        val read = CompletableDeferred<String>()
+        var reads = 0
+        val actions = session(
+            readIncomingText = { reads++; read.await() },
+            clipboard = RemoteClipboard { _, _ -> ClipboardWriteResult.NEWER_CLIP },
+        )
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.UNVERIFIED_CLIP))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, archived))
+        val target = checkNotNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
+        repeat(2) { actions.copyReceived(target) }
+        actions.postFeedback(ActionFeedback(0L, "newer"))
+        val latest = actions.feedback
+        read.complete("text")
+        assertEquals(1, reads)
+        assertSame(latest, actions.feedback)
+        actions.dismiss(latest)
+        assertEquals("a", (actions.feedback?.message as FeedbackMessage.Clipboard).opId)
+        actions.dismiss(actions.feedback)
+        assertNull(actions.feedback)
+        actions.close()
     }
 
     @Test
@@ -161,7 +214,8 @@ class MainActionSessionTest {
         val other = peer.copy(id = "other")
         val wait = CompletableDeferred<Unit>()
         val offline = IOException("offline")
-        val handle = TransferHandle(TransferId("file"), {}, CompletableDeferred())
+        var releases = 0
+        val handle = OwnedTransfer(TransferHandle(TransferId("file"), {}, CompletableDeferred())) { releases++ }
         val actions = session(
             ping = { wait.await() },
             copy = { throw offline },
@@ -180,7 +234,58 @@ class MainActionSessionTest {
         assertEquals(FeedbackMessage.Ping(other.name), ping?.message)
         actions.start(peer, HomeAction.PUSH)
         assertNull(actions.runningAction(peer.id))
+        assertEquals(1, releases)
         assertSame(ping, actions.feedback)
+        actions.close()
+    }
+
+    @Test
+    fun newestTransferReplacesOldHintAndRestoresOnlyInterruptedCopy() {
+        val actions = session()
+        actions.postFeedback(ActionFeedback(0L, "clipboard empty"))
+        actions.postFeedback(ActionFeedback(0L, "file failed", isError = true))
+        assertEquals("file failed", (actions.feedback?.message as FeedbackMessage.Ready).feedback.message)
+        actions.dismiss(actions.feedback)
+        assertNull(actions.feedback)
+
+        val receipt = ClipboardReceipt.Received(RemoteClip.Text("saved"), ClipboardWriteResult.NEWER_CLIP)
+        actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, ClipboardOutcome.Received(receipt)))
+        val skipped = checkNotNull(actions.feedback)
+        actions.postFeedback(ActionFeedback(0L, "latest download"))
+        val newest = actions.feedback
+        actions.dismiss(skipped)
+        assertSame(newest, actions.feedback)
+        actions.dismiss(newest)
+        val restored = checkNotNull(actions.feedback)
+        assertEquals(skipped.message, restored.message)
+        assertTrue(restored.id > skipped.id)
+        actions.dismiss(restored)
+        assertNull(actions.feedback)
+        actions.close()
+    }
+
+    @Test
+    fun recoveryReadsHistoryOnlyOnExplicitTapAndKeepsTapTimeAcrossDiskIo() {
+        val reads = mutableListOf<String>()
+        val writes = mutableListOf<Pair<RemoteClip, Long>>()
+        val actions = session(
+            readIncomingText = { id -> reads += id; now++; if (id == "saved") "exact text" else null },
+            clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
+        )
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.UNVERIFIED_CLIP))
+        fun request(id: String) {
+            actions.showClipboardCompletion(AppCompletion.Clipboard(id, "Laptop", archived))
+            val copy = (actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget
+            assertEquals(FeedbackCopyTarget.StoredText(id), copy)
+            assertTrue(id !in reads)
+            actions.copyReceived(checkNotNull(copy))
+        }
+        val gesture = now
+        request("saved")
+        request("expired")
+        assertEquals(listOf("saved", "expired"), reads)
+        assertEquals(listOf(RemoteClip.Text("exact text") to gesture), writes)
+        assertEquals(FeedbackMessage.TextUnavailable, actions.feedback?.message)
         actions.close()
     }
 

@@ -26,7 +26,6 @@ import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.share.ShareShortcutPublisher
-import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferStartKind
 import java.util.UUID
@@ -240,7 +239,6 @@ class DeviceOperations(
 
     internal suspend fun copyFromDevice(
         request: ClipboardRequest,
-        completion: CompletionDestination = CompletionDestination.APPLICATION,
     ): ClipboardActionResult.Copy {
         val (deviceId, requestedAtMillis) = request
         awaitEnvironmentForDevice(deviceId)
@@ -266,11 +264,10 @@ class DeviceOperations(
             is CopyPayload.Image -> clipboardReceiver.image(request, peerDeviceName, payload.fileName, payload.pngBytes)
             is CopyPayload.Files -> {
                 val plan = payload.plan
-                val handle = transferCoordinator.startDownload(
+                val handle = transferCoordinator.startOwnedDownload(
                     requestedAtMillis = requestedAtMillis,
                     deviceId = deviceId,
                     plan = plan,
-                    completion = completion,
                     operation = opId?.let { DiagnosticOperationContext(it) },
                 )
                 ClipboardActionResult.Transfer(handle)
@@ -311,7 +308,6 @@ class DeviceOperations(
     internal suspend fun pushClipboardToDevice(
         deviceId: String,
         content: LocalClipboardContent,
-        completion: CompletionDestination = CompletionDestination.APPLICATION,
     ): ClipboardActionResult.Push {
         return when (content) {
             LocalClipboardContent.Empty -> ClipboardActionResult.EmptyLocal
@@ -322,7 +318,7 @@ class DeviceOperations(
             }
 
             is LocalClipboardContent.Image -> {
-                val handle = transferCoordinator.startUpload(
+                val handle = transferCoordinator.startOwnedUpload(
                     deviceId = deviceId,
                     resolveBatch = {
                         uploadResolver.resolveClipboardImage(
@@ -334,7 +330,6 @@ class DeviceOperations(
                         )
                     },
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
-                    completion = completion,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = listOf(content.uri.toString()),
                 )
@@ -342,11 +337,10 @@ class DeviceOperations(
             }
 
             is LocalClipboardContent.Files -> {
-                val handle = transferCoordinator.startUpload(
+                val handle = transferCoordinator.startOwnedUpload(
                     deviceId = deviceId,
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
                     startKind = TransferStartKind.FILE_UPLOAD,
-                    completion = completion,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = content.uris.map { it.toString() },
                 )

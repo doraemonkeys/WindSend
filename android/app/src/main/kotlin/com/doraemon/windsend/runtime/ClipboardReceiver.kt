@@ -10,7 +10,7 @@ import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
-import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.OwnedTransfer
 
 // Capture wall time at the gesture, before scheduling, resolving a local URI or retrying a peer.
 // Android's ClipDescription timestamp is in the same clock domain.
@@ -22,13 +22,32 @@ sealed interface ClipboardActionResult {
     sealed interface Push : ClipboardActionResult
     data object EmptyLocal : Push
     data object Pushed : Push
-    data class Transfer(val handle: TransferHandle) : Copy, Push
+    class Transfer internal constructor(internal val owner: OwnedTransfer) : Copy, Push
 }
 
 sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
     data object Empty : ClipboardReceipt
     data class Echo(val text: String) : ClipboardReceipt
-    data class Received(val clip: RemoteClip, val write: ClipboardWriteResult) : ClipboardReceipt
+    sealed interface Delivery : ClipboardReceipt {
+        val write: ClipboardWriteResult
+        val needsCopy: Boolean get() = write != ClipboardWriteResult.WRITTEN
+    }
+
+    data class Received(val clip: RemoteClip, override val write: ClipboardWriteResult) : Delivery
+
+    // The original operation identifies the history entry, even after process death.
+    data class StoredText(override val write: ClipboardWriteResult) : Delivery
+}
+
+// Bound the UTF-16 payload of each deferred receipt to 64 KiB. A large reply
+// has already been submitted to history and must not be copied from a truncated preview.
+private const val MAX_DEFERRED_TEXT_CHARS = 32 * 1024
+
+internal fun ClipboardReceipt.forRetention(): ClipboardReceipt {
+    if (this is ClipboardReceipt.Received && clip is RemoteClip.Text && clip.value.length > MAX_DEFERRED_TEXT_CHARS) {
+        return ClipboardReceipt.StoredText(write)
+    }
+    return this
 }
 
 class ClipboardReceiver(

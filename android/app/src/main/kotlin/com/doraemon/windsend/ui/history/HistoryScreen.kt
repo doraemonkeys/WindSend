@@ -66,6 +66,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun HistoryScreen(
     repository: TransferHistoryRepository,
+    incomingOpId: String?,
+    onIncomingHandled: () -> Unit,
     settings: AppUiSettings,
     devices: List<DeviceProfile>,
     nextDiagnosticOpId: () -> String,
@@ -131,6 +133,25 @@ fun HistoryScreen(
 
     fun postToastMessage(message: String, isError: Boolean = false) {
         onPostFeedback(ActionFeedback(id = 0L, message = message, isError = isError))
+    }
+
+    // A notification identifies a specific incoming record. Never substitute a
+    // newer clipboard entry when retention or a manual deletion removed it.
+    LaunchedEffect(incomingOpId) {
+        val opId = incomingOpId ?: return@LaunchedEffect
+        previewImageItem = null
+        detailModalFeedback = null
+        detailEntry = null
+        try {
+            detailEntry = repository.incomingResult(opId)
+            if (detailEntry == null) postToastMessage(resources.getString(R.string.history_result_missing), true)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            onRecordLoadFailure(error)
+            postToastMessage(resources.getString(R.string.history_load_failed_toast), true)
+        }
+        onIncomingHandled()
     }
 
     fun postDetailFeedback(message: String, isError: Boolean = false) {

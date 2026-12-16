@@ -10,6 +10,17 @@
     <string name="common_clear">Clear</string>
     <string name="common_retry">Retry</string>
 
+    <string name="clipboard_peer_result">%1$s · %2$s</string>
+    <plurals name="feedback_batch_more">
+        <item quantity="one">%1$s · %2$d other result</item>
+        <item quantity="other">%1$s · %2$d other results</item>
+    </plurals>
+    <plurals name="feedback_batch_failures">
+        <item quantity="one">%1$s · %2$d other result (%3$d failed)</item>
+        <item quantity="other">%1$s · %2$d other results (%3$d failed)</item>
+    </plurals>
+    <string name="history_result_missing">This transfer record is no longer available</string>
+
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">Couldn’t keep the transfer active. Check transfer history for the result.</string>
     <string name="shortcut_source_hint">If the original file is no longer accessible, copy it again and send the current clipboard.</string>
@@ -141,6 +152,7 @@
     <string name="feedback_share_chooser">Share received content</string>
     <string name="feedback_open_failed">No app available to open this item</string>
     <string name="feedback_share_failed">No app available to share this item</string>
+    <string name="transfer_preparing_generic">Preparing transfers…</string>
     <string name="transfer_preparing">Preparing files…</string>
     <string name="transfer_preparing_download">Preparing download…</string>
     <string name="transfer_mode_relay">Relay</string>

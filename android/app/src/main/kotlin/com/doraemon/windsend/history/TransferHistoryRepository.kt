@@ -223,6 +223,19 @@ class TransferHistoryRepository(
         store.getById(id)
     }
 
+    // Notification taps can race the initial asynchronous insert. Queue this one
+    // lookup behind pending writes without making clipboard delivery wait on SQLite.
+    suspend fun incomingResult(opId: String): TransferHistoryEntry? = withContext(writeDispatcher) {
+        store.getIncomingByOperation(opId)
+    }
+
+    // History may retain only a prefix. A one-tap recovery must never publish
+    // partial content or silently fall back to a different record.
+    suspend fun recoverIncomingText(opId: String): String? {
+        val entry = incomingResult(opId) ?: return null
+        return loadFullText(entry)?.takeIf { it.length == entry.textCharCount }
+    }
+
     suspend fun loadFullText(entry: TransferHistoryEntry): String? {
         if (entry.contentType != HistoryContentType.TEXT) return null
         entry.inlineText?.let { return it }

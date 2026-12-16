@@ -4,11 +4,21 @@ import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 internal sealed interface AppCompletion {
     data class Files(val event: TransferCompletionEvent) : AppCompletion
-    data class Clipboard(val opId: String, val peer: String, val result: ClipboardOutcome.Immediate) : AppCompletion
+    data class Clipboard(val opId: String, val peer: String, val result: ClipboardOutcome.Immediate) : AppCompletion {
+        val needsCopy: Boolean
+            get() = ((result as? ClipboardOutcome.Received)?.receipt as? ClipboardReceipt.Delivery)?.needsCopy == true
+
+        fun forRetention(): Clipboard {
+            if (result !is ClipboardOutcome.Received) return this
+            val receipt = result.receipt.forRetention()
+            return if (receipt === result.receipt) this else copy(result = ClipboardOutcome.Received(receipt))
+        }
+    }
 }
 
 /** The foreground window and the notification drawer must not both announce the same result. */
@@ -29,12 +39,21 @@ internal class CompletionRouter(
         }
         // Deferring until RESUMED is also necessary when the main composition survives
         // behind another task. A transient toast can be suppressed along with notifications.
-        pending.update { (it + completion).takeLast(maxPendingEvents) }
+        val deferred = if (completion is AppCompletion.Clipboard) completion.forRetention() else completion
+        pending.update { queued ->
+            if (queued.size < maxPendingEvents) return@update queued + deferred
+            // Keep the newest result and evict a passive hint before a pending copy.
+            val oldestHint = queued.indexOfFirst { it !is AppCompletion.Clipboard || !it.needsCopy }
+            queued.toMutableList().apply {
+                removeAt(oldestHint.coerceAtLeast(0))
+                add(deferred)
+            }
+        }
     }
 
-    fun acknowledge(completion: AppCompletion) {
-        pending.update { queue -> queue.filterNot { it === completion } }
-    }
+    // A single resumed window consumes the batch. New arrivals cannot be lost
+    // between reading the snapshot and acknowledging the last element.
+    fun drain(): List<AppCompletion> = pending.getAndUpdate { emptyList() }
 
     private companion object {
         const val DEFAULT_MAX_PENDING_EVENTS = 8

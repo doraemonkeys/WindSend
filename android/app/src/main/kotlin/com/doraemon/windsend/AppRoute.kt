@@ -16,7 +16,7 @@ internal sealed interface AppRoute {
     ) : AppRoute
 
     data object DeviceSort : AppRoute
-    data class TransferHistory(val returnRoute: AppRoute = Home) : AppRoute
+    data class TransferHistory(val returnRoute: AppRoute = Home, val incomingOpId: String? = null) : AppRoute
     data class DeviceSettings(val deviceId: String) : AppRoute
     data class CertificateDetail(val deviceId: String) : AppRoute
     data class TextComposer(val deviceId: String) : AppRoute
@@ -55,7 +55,7 @@ internal sealed interface AppRoute {
             Home -> listOf("home")
             Settings -> listOf("settings")
             DeviceSort -> listOf("device_sort")
-            is TransferHistory -> listOf("transfer_history") + encodeSimpleRoute(route.returnRoute)
+            is TransferHistory -> listOf("transfer_history", route.incomingOpId.orEmpty()) + encodeSimpleRoute(route.returnRoute)
             is DeviceSettings -> listOf("device_settings", route.deviceId)
             is CertificateDetail -> listOf("cert_detail", route.deviceId)
             is TextComposer -> listOf("text_composer", route.deviceId)
@@ -67,8 +67,10 @@ internal sealed interface AppRoute {
             "settings" -> Settings
             "device_sort" -> DeviceSort
             "transfer_history" -> {
-                val returnTokens = if (tokens.size > 1) tokens.drop(1) else listOf("home")
-                TransferHistory(returnRoute = decodeSimpleRoute(returnTokens))
+                TransferHistory(
+                    returnRoute = decodeSimpleRoute(tokens.drop(2)),
+                    incomingOpId = tokens.getOrNull(1)?.takeIf(String::isNotBlank),
+                )
             }
             "device_settings" -> tokens.getOrNull(1)?.let(::DeviceSettings) ?: Home
             "cert_detail" -> tokens.getOrNull(1)?.let(::CertificateDetail) ?: Home

@@ -55,13 +55,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.R
-import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.delay
 
 sealed interface FeedbackOpenTarget {
+    data class History(val opId: String) : FeedbackOpenTarget
+
     data class SingleFile(val uri: Uri, val mimeType: String) : FeedbackOpenTarget
 
     data class SavedDirectory(
@@ -76,13 +77,17 @@ sealed interface FeedbackShareTarget {
     data class Files(val uris: List<Uri>, val mimeType: String) : FeedbackShareTarget
 }
 
-data class FeedbackCopyTarget(val clip: RemoteClip, val opId: String)
+sealed interface FeedbackCopyTarget {
+    val opId: String
+    data class Available(val clip: RemoteClip, override val opId: String) : FeedbackCopyTarget
+    data class StoredText(override val opId: String) : FeedbackCopyTarget
+}
 
-internal fun ClipboardReceipt.Received.recoveryTarget(opId: String): FeedbackCopyTarget? =
-    when (write) {
-        ClipboardWriteResult.NEWER_CLIP, ClipboardWriteResult.UNVERIFIED_CLIP -> FeedbackCopyTarget(clip, opId)
-        ClipboardWriteResult.WRITTEN, ClipboardWriteResult.FAILED -> null
-    }
+internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? = when {
+    !needsCopy -> null
+    this is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
+    else -> FeedbackCopyTarget.StoredText(opId)
+}
 
 data class ActionFeedback(
     val id: Long,
@@ -115,14 +120,8 @@ internal fun FeedbackTimeout(feedback: ActionFeedback?, actions: FeedbackActions
     val dismiss by rememberUpdatedState(actions.onDismiss)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(feedback.id, actionable, lifecycle) {
-        if (feedback.copyTarget != null) {
-            // The reply can arrive while another app owns the clipboard. Give the user
-            // the full recovery window on return without ever applying the reply silently.
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                delay(ACTIONABLE_DURATION_MS)
-                dismiss()
-            }
-        } else {
+        // Only time spent in a visible window counts toward the opportunity to act.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             delay(if (actionable) ACTIONABLE_DURATION_MS else SIMPLE_DURATION_MS)
             dismiss()
         }

@@ -5,6 +5,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
+import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteResponseHead
@@ -12,6 +14,7 @@ import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.discovery.DiscoveryException
 import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardOutcome
+import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.CompletionRouter
 import com.doraemon.windsend.ui.diagnostics.DiagnosticLogSource
 import com.doraemon.windsend.ui.diagnostics.resolveInitialDiagnosticSource
@@ -53,12 +56,12 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(1, postedBackground.size)
         assertEquals(listOf("t-1", "t-2"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
 
-        // Acknowledge consumes only the matching event.
-        router.acknowledge(fg1)
-        assertEquals(listOf("t-2"), router.pendingForegroundEvents.value.map { (it as AppCompletion.Files).event.transferId.value })
+        assertEquals(listOf(fg1, AppCompletion.Files(fg2)), router.drain())
+        assertTrue(router.drain().isEmpty())
 
         // Bounded queue drops oldest entries cleanly when exceeding capacity.
         isMainResumed = true
+        router.route(AppCompletion.Files(fg2))
         router.route(AppCompletion.Files(sampleFailureEvent("t-3")))
         router.route(AppCompletion.Files(sampleFailureEvent("t-4")))
         router.route(AppCompletion.Files(sampleFailureEvent("t-5")))
@@ -107,8 +110,46 @@ class TransferCompletionRouterAndErrorClassificationTest {
         allowed = true
         router.route(clip.copy(opId = "posted"))
         assertEquals(listOf(clip, file), router.pendingForegroundEvents.value)
-        router.acknowledge(clip)
-        assertEquals(listOf(file), router.pendingForegroundEvents.value)
+        assertEquals(listOf(clip, file), router.drain())
+        assertTrue(router.pendingForegroundEvents.value.isEmpty())
+    }
+
+    @Test
+    fun boundedQueuePrefersPendingCopiesAndAlwaysKeepsTheLatestResult() {
+        val router = CompletionRouter({ false }, { false }, maxPendingEvents = 2)
+        val pendingCopy = AppCompletion.Clipboard(
+            "a", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.NEWER_CLIP)),
+        )
+        val second = pendingCopy.copy(opId = "b")
+        val latest = AppCompletion.Files(sampleFailureEvent("latest"))
+        router.route(pendingCopy)
+        router.route(pendingCopy.copy(opId = "hint", result = ClipboardOutcome.Pushed))
+        router.route(second)
+        assertEquals(listOf(pendingCopy, second), router.pendingForegroundEvents.value)
+        router.route(latest)
+        assertEquals(listOf(second, latest), router.drain())
+    }
+
+    @Test
+    fun backgroundResultsKeepTheOperationButNeverQueueLargeBodies() {
+        val router = CompletionRouter({ false }, { false })
+        val write = ClipboardWriteResult.UNVERIFIED_CLIP
+        fun incoming(text: String) = AppCompletion.Clipboard(
+            "operation", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.Received(RemoteClip.Text(text), write)),
+        )
+        val large = incoming("?".repeat(100_000))
+        val small = incoming("hello")
+        assertEquals(ClipboardDestination.RECEIVED, large.tapDestination())
+        assertEquals(ClipboardDestination.HOME, small.copy(result = ClipboardOutcome.Pushed).tapDestination())
+        assertEquals(
+            ClipboardDestination.DIAGNOSTICS,
+            small.copy(result = ClipboardOutcome.Error(IOException("offline"))).tapDestination(),
+        )
+        router.route(large)
+        router.route(small)
+        val queued = router.drain()
+        assertEquals(large.copy(result = ClipboardOutcome.Received(ClipboardReceipt.StoredText(write))), queued.first())
+        assertEquals(small, queued.last())
     }
 
     @Test

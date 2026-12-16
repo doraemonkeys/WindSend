@@ -52,7 +52,6 @@ import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferRegistry
 import com.doraemon.windsend.transfer.ActiveTransferState
-import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferForegroundController
@@ -216,9 +215,7 @@ class AppGraph(
                     is AppCompletion.Files -> TransferNotificationManager.postCompletionNotification(
                         context, completion.event.outcome, current.fileSaveTreeUri, current.imageSaveTreeUri,
                     )
-                    is AppCompletion.Clipboard -> TransferNotificationManager.postClipboardNotification(
-                        context, completion.peer, completion.result.message(context.resources),
-                    )
+                    is AppCompletion.Clipboard -> TransferNotificationManager.postClipboardNotification(context, completion)
                 }
             } catch (error: RuntimeException) {
                 diagnostics.record(
@@ -568,7 +565,6 @@ class AppGraph(
     fun startFileUpload(
         deviceId: String,
         uris: List<Uri>,
-        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
         uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
@@ -576,10 +572,19 @@ class AppGraph(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
-            completion = completion,
             operation = operation,
             sourceUriStrings = uris.map(Uri::toString),
         )
+    }
+
+    internal fun startShareUpload(deviceId: String, uris: List<Uri>, operation: DiagnosticOperationContext): TransferHandle {
+        // ShareSession delivers the caption and its combined result, including after handoff.
+        val upload = transferCoordinator.startOwnedUpload(
+            deviceId, { uploadResolver.resolveFiles(uris) }, operation = operation,
+            sourceUriStrings = uris.map(Uri::toString),
+        )
+        check(upload.claimCompletion())
+        return upload.handle
     }
 
     fun startFolderUpload(

@@ -190,6 +190,19 @@ class SqliteTransferHistoryStore(
         }
     }
 
+    override fun getIncomingByOperation(opId: String): TransferHistoryEntry? = withReadableDatabase { db ->
+        val sql = """
+            SELECT $DETAIL_COLUMNS
+            FROM $TABLE_HISTORY
+            WHERE $COL_DIAGNOSTIC_OP_ID = ? AND $COL_DIRECTION = ?
+            ORDER BY $COL_ID DESC
+            LIMIT 1
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(opId, HistoryDirection.INCOMING.dbValue.toString())).use { cursor ->
+            if (cursor.moveToFirst()) readEntry(cursor, includeInlineText = true) else null
+        }
+    }
+
     override fun getDistinctPeers(): List<HistoryPeerOption> = withReadableDatabase { db ->
         val sql = """
             SELECT $COL_PEER_DEVICE_ID, $COL_PEER_DEVICE_NAME

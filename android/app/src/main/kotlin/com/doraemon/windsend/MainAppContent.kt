@@ -46,7 +46,6 @@ import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
@@ -117,6 +116,7 @@ internal fun MainAppContent(
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
             clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
+            readIncomingText = { opId -> graph.transferHistory.recoverIncomingText(opId) },
         )
     }
     RetainedEffect(actions) { onRetire { actions.close() } }
@@ -125,22 +125,15 @@ internal fun MainAppContent(
         entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) }
     }
 
-    // Retire one completion only when a visible bar is free. Consuming the entire
-    // queue in a stopped Activity can hide the only copy action for a received clip.
     val pending by graph.completions.pendingForegroundEvents.collectAsState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val next = pending.firstOrNull()
-    LaunchedEffect(next, entry, lifecycle) {
-        if (next == null || entry != null || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
-        when (next) {
-            is AppCompletion.Files -> actions.postFeedback(
-                HomeFeedbackMapper.fromTransferOutcome(
-                    localizedResources, next.event.outcome, settings.fileSaveTreeUri, settings.imageSaveTreeUri,
-                ),
+    LaunchedEffect(pending, lifecycle) {
+        if (pending.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        actions.showCompletions(graph.completions.drain()) { outcome ->
+            HomeFeedbackMapper.fromTransferOutcome(
+                localizedResources, outcome, settings.fileSaveTreeUri, settings.imageSaveTreeUri,
             )
-            is AppCompletion.Clipboard -> actions.showClipboardCompletion(next)
         }
-        graph.completions.acknowledge(next)
     }
 
     // A crash notice must not shift Home cards or block immediate Copy/Push taps.
@@ -248,6 +241,9 @@ internal fun MainAppContent(
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = route,
+            // A notification can target a different record in the already visible history.
+            // Keep a single owner of its scroll state and filters during that update.
+            contentKey = { if (it is AppRoute.TransferHistory) it.stateKey() else it },
             transitionSpec = {
                 val movingForward = targetState.depth() >= initialState.depth()
                 val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(
@@ -275,6 +271,7 @@ internal fun MainAppContent(
                         deviceStoreState = deviceStoreState,
                         onRetryDeviceLoad = { graph.retryDeviceLoad() },
                         activeTransfers = activeTransfers,
+                        backgroundRequests = graph.transferRegistry.backgroundRequests.collectAsState().value.values,
                         actions = actions,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordPickerDiagnostic = { event -> recordPickerDiagnostic(graph, event) },
@@ -411,6 +408,10 @@ internal fun MainAppContent(
 
                     is AppRoute.TransferHistory -> HistoryScreen(
                         repository = graph.transferHistory,
+                        // AnimatedContent retains outgoing screens. Cancel a pending lookup on exit
+                        // so completing it cannot navigate back to history after the user has left.
+                        incomingOpId = current.incomingOpId.takeIf { route == current },
+                        onIncomingHandled = { onRouteChange(current.copy(incomingOpId = null)) },
                         settings = settings,
                         devices = devices,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,

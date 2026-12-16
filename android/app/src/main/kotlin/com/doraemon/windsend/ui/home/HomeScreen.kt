@@ -85,6 +85,7 @@ internal fun HomeScreen(
     deviceStoreState: DeviceStoreState,
     onRetryDeviceLoad: () -> Unit,
     activeTransfers: Map<String, ActiveTransferState>,
+    backgroundRequests: Collection<ActiveTransferState>,
     nextDiagnosticOpId: () -> String,
     actions: MainActionSession,
     onRecordPickerDiagnostic: (PickerDiagnosticEvent) -> Unit,
@@ -113,6 +114,7 @@ internal fun HomeScreen(
     onUploadFolderToDevice: (String, Uri, DiagnosticOperationContext) -> Unit,
     onCancelTransfer: (TransferId) -> Unit,
 ) {
+    val requestsByDevice = remember(backgroundRequests) { backgroundRequests.groupBy { it.deviceId } }
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
@@ -344,6 +346,7 @@ internal fun HomeScreen(
                                         isBusy = running != null,
                                         showBusyIndicator = running != null && running != HomeAction.PULL_SWAP,
                                         activeTransfer = activeTransfers[device.id],
+                                        backgroundRequests = requestsByDevice[device.id].orEmpty(),
                                         onToggleExpanded = { expanded -> onToggleDeviceExpanded(device.id, expanded) },
                                         onCopy = { actions.start(device, HomeAction.COPY) },
                                         onPush = { actions.start(device, HomeAction.PUSH) },

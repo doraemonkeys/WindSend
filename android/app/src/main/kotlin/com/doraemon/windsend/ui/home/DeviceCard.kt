@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +70,7 @@ fun DeviceCard(
     isBusy: Boolean,
     showBusyIndicator: Boolean = isBusy,
     activeTransfer: ActiveTransferState?,
+    backgroundRequests: List<ActiveTransferState>,
     onToggleExpanded: (Boolean) -> Unit,
     onCopy: () -> Unit,
     onPush: () -> Unit,
@@ -170,6 +172,11 @@ fun DeviceCard(
                 }
             }
 
+            for (request in backgroundRequests) {
+                key(request.transferId) {
+                    TransferProgressStrip(request) { onCancelTransfer(request.transferId) }
+                }
+            }
             AnimatedVisibility(
                 visible = activeTransfer != null,
                 enter = expandVertically(

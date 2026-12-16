@@ -11,6 +11,7 @@ import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
@@ -19,6 +20,17 @@ import com.doraemon.windsend.ui.home.FeedbackOpenTarget
 import com.doraemon.windsend.ui.home.FeedbackShareTarget
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import kotlinx.coroutines.CancellationException
+
+internal enum class ShortcutPresentation { SYSTEM_CLIPBOARD, TOAST, FILE_ACTIONS, INTERACTIVE }
+
+internal fun ClipboardOutcome.presentation(hasFileActions: Boolean, systemConfirmsCopy: Boolean): ShortcutPresentation =
+    when {
+        status == ClipboardStatus.FAILURE || status == ClipboardStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
+        hasFileActions -> ShortcutPresentation.FILE_ACTIONS
+        systemConfirmsCopy && this is ClipboardOutcome.Received && receipt is ClipboardReceipt.Received &&
+            receipt.clip is RemoteClip.Text && !receipt.needsCopy -> ShortcutPresentation.SYSTEM_CLIPBOARD
+        else -> ShortcutPresentation.TOAST
+    }
 
 internal fun ClipboardOutcome.fileActions(resources: Resources, settings: AppUiSettings): ActionFeedback? {
     if (this is ClipboardOutcome.Files && outcome.completed is CompletedTransfer.Downloaded) {
@@ -39,7 +51,7 @@ internal fun ClipboardOutcome.fileActions(resources: Resources, settings: AppUiS
 
 internal val ClipboardOutcome.canCopy: Boolean
     get() = when (this) {
-        is ClipboardOutcome.Received -> receipt is ClipboardReceipt.Received && receipt.write != ClipboardWriteResult.WRITTEN
+        is ClipboardOutcome.Received -> receipt is ClipboardReceipt.Received && receipt.needsCopy
         is ClipboardOutcome.Files -> {
             val download = outcome.completed as? CompletedTransfer.Downloaded
             download != null && download.result.savedItems.size == 1 && when (download.clipboard) {

@@ -38,6 +38,20 @@ class ShortcutFeedbackTest {
     )
 
     @Test
+    fun onlyInteractiveResultsHoldTheLauncher() {
+        val text = RemoteClip.Text("test")
+        val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.WRITTEN))
+        val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP))
+        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.presentation(false, true))
+        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.EmptyLocal.presentation(false, true))
+        assertEquals(ShortcutPresentation.SYSTEM_CLIPBOARD, copied.presentation(false, true))
+        assertEquals(ShortcutPresentation.TOAST, copied.presentation(false, false))
+        assertEquals(ShortcutPresentation.INTERACTIVE, deferred.presentation(false, true))
+        assertEquals(ShortcutPresentation.FILE_ACTIONS, files(DownloadClipboardResult.FILE).presentation(true, true))
+        assertEquals(ShortcutPresentation.INTERACTIVE, files(DownloadClipboardResult.FAILED).presentation(true, true))
+    }
+
+    @Test
     fun deniedFileWriteKeepsTheSavedFileAndAllowsLocalRecoveryOnlyForAStandaloneFile() = runTest {
         val clip = RemoteClipboard { _, _ -> error("unexpected text or image") }
         val denied = DownloadClipboard { _, _ -> throw SecurityException("permission revoked") }

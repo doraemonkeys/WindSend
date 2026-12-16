@@ -24,6 +24,22 @@ class TransferHistoryRepositoryTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun deferredCopyNeverPublishesTruncatedOrExpiredContent() = runBlocking {
+        val repo = TransferHistoryRepository(
+            store = InMemoryHistoryStore(),
+            spillStore = HistoryTextSpillStore(tempFolder.newFolder("bounded-history"), inlineMaxBytes = 3, maxStoredBytes = 12),
+            scope = this,
+            retentionPolicyProvider = { HistoryRetentionPolicy(maxDays = 30, maxCount = 100) },
+        )
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "Laptop", "short", "whole")
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "Laptop", "way too long to store here", "partial")
+        assertEquals("short", repo.recoverIncomingText("whole"))
+        assertEquals(null, repo.recoverIncomingText("partial"))
+        repo.clearHistory(includePinned = true)
+        assertEquals(null, repo.recoverIncomingText("whole"))
+    }
+
+    @Test
     fun recordsFiltersPaginatesAndResolvesFullTextWithoutLeakingTextToDiagnostics() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val fakeStore = InMemoryHistoryStore()
@@ -63,6 +79,9 @@ class TransferHistoryRepositoryTest {
                 text = hugeText,
                 diagnosticOpId = "op-2",
             )
+            assertEquals("short-secret-clipboard", repo.recoverIncomingText("op-1"))
+            assertEquals(null, repo.incomingResult("op-2"))
+            assertEquals(null, repo.incomingResult("missing"))
             repo.recordClipboardImageAsync(
                 direction = HistoryDirection.INCOMING,
                 peerDeviceId = "dev-a",
@@ -534,6 +553,9 @@ class TransferHistoryRepositoryTest {
         }
 
         override fun getById(id: Long): TransferHistoryEntry? = rows.firstOrNull { it.entry.id == id }?.entry
+
+        override fun getIncomingByOperation(opId: String): TransferHistoryEntry? =
+            rows.lastOrNull { it.entry.diagnosticOpId == opId && it.entry.direction == HistoryDirection.INCOMING }?.entry
 
         override fun getDistinctPeers(): List<HistoryPeerOption> {
             return rows.groupBy { it.entry.peerDeviceId }

@@ -8,6 +8,7 @@ import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.messageId
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
@@ -116,6 +117,9 @@ internal object HomeFeedbackMapper {
                 id = 0L,
                 message = resources.getString(R.string.device_push_success, message.peer),
             )
+            FeedbackMessage.TextUnavailable -> ActionFeedback(
+                id = 0L, message = resources.getString(R.string.history_text_unavailable), isError = true,
+            )
             FeedbackMessage.EmptyClipboard -> ActionFeedback(
                 id = 0L,
                 message = resources.getString(R.string.device_push_empty_clipboard),
@@ -123,15 +127,23 @@ internal object HomeFeedbackMapper {
             )
             is FeedbackMessage.Failed -> fromError(resources, message.error, message.opId)
         }
-        return feedback.copy(id = entry.id)
+        val earlier = entry.earlier ?: return feedback.copy(id = entry.id)
+        val summary = if (earlier.failures == 0) {
+            resources.getQuantityString(R.plurals.feedback_batch_more, earlier.count, feedback.message, earlier.count)
+        } else {
+            resources.getQuantityString(
+                R.plurals.feedback_batch_failures, earlier.count, feedback.message, earlier.count, earlier.failures,
+            )
+        }
+        return feedback.copy(id = entry.id, message = summary)
     }
 
     private fun fromReceipt(
         resources: Resources,
         feedback: FeedbackMessage.Clipboard,
     ): ActionFeedback {
-        val swapPeer = feedback.swapPeer
-        return when (val result = feedback.receipt) {
+        val swapPeer = (feedback.origin as? ClipboardOrigin.Swap)?.peer
+        val mapped = when (val result = feedback.receipt) {
             ClipboardReceipt.Empty -> ActionFeedback(
                 id = 0L,
                 message = if (swapPeer == null) resources.getString(R.string.device_copy_empty)
@@ -143,7 +155,17 @@ internal object HomeFeedbackMapper {
                 shareTarget = FeedbackShareTarget.Text(result.text),
             )
             is ClipboardReceipt.Received -> receivedFeedback(resources, result, feedback)
+            is ClipboardReceipt.StoredText -> ActionFeedback(
+                id = 0L,
+                message = resources.getString(result.write.messageId(image = false)),
+                openTarget = FeedbackOpenTarget.History(feedback.opId),
+                copyTarget = feedback.copyTarget,
+                isError = result.write == ClipboardWriteResult.FAILED,
+            )
         }
+        return (feedback.origin as? ClipboardOrigin.Shortcut)?.peer?.let { peer ->
+            mapped.copy(message = resources.getString(R.string.clipboard_peer_result, peer, mapped.message))
+        } ?: mapped
     }
 
     private fun receivedFeedback(
@@ -152,7 +174,7 @@ internal object HomeFeedbackMapper {
         feedback: FeedbackMessage.Clipboard,
     ): ActionFeedback {
         val clip = result.clip
-        val swapPeer = feedback.swapPeer
+        val swapPeer = (feedback.origin as? ClipboardOrigin.Swap)?.peer
         val failed = feedback.failed
         val message = when (clip) {
             is RemoteClip.Text -> when (result.write) {
@@ -161,9 +183,7 @@ internal object HomeFeedbackMapper {
                 } else {
                     resources.getString(R.string.device_sync_success_with_text, swapPeer, previewText(clip.value))
                 }
-                ClipboardWriteResult.NEWER_CLIP -> resources.getString(R.string.received_text_newer_clip)
-                ClipboardWriteResult.UNVERIFIED_CLIP -> resources.getString(R.string.received_text_unverified_clip)
-                ClipboardWriteResult.FAILED -> resources.getString(R.string.device_copy_text_clipboard_failed)
+                else -> resources.getString(result.write.messageId(image = false))
             }
             is RemoteClip.File -> when (result.write) {
                 ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
@@ -171,9 +191,7 @@ internal object HomeFeedbackMapper {
                 } else {
                     resources.getString(R.string.device_sync_image_saved_copied, swapPeer, clip.displayName)
                 }
-                ClipboardWriteResult.NEWER_CLIP -> resources.getString(R.string.received_image_newer_clip)
-                ClipboardWriteResult.UNVERIFIED_CLIP -> resources.getString(R.string.received_image_unverified_clip)
-                ClipboardWriteResult.FAILED -> resources.getString(R.string.received_image_clipboard_failed)
+                else -> resources.getString(result.write.messageId(image = true))
             }
         }
         val image = (clip as? RemoteClip.File)?.let { FeedbackOpenTarget.SingleFile(it.uri.toUri(), it.mimeType) }

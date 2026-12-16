@@ -33,6 +33,7 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferPhase
+import com.doraemon.windsend.transfer.preparationLabel
 
 @Composable
 internal fun TransferProgressStrip(
@@ -52,13 +53,7 @@ internal fun TransferProgressStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val headline = if (transfer.phase == TransferPhase.PREPARING || transfer.currentFileName.isBlank()) {
-                stringResource(
-                    if (transfer.direction == TransferDirection.DOWNLOAD) {
-                        R.string.transfer_preparing_download
-                    } else {
-                        R.string.transfer_preparing
-                    },
-                )
+                stringResource(transfer.preparationLabel)
             } else {
                 val arrow = if (transfer.direction == TransferDirection.DOWNLOAD) "↓" else "↑"
                 "$arrow ${transfer.currentFileName}"

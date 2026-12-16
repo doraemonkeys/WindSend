@@ -13,6 +13,7 @@ import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
 import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
+import com.doraemon.windsend.transfer.OwnedTransfer
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
@@ -47,7 +48,9 @@ class ShortcutSessionTest {
     private var accepted = false
     private val outcome = CompletableDeferred<TransferOutcome>()
     private var cancelled = false
-    private val handle = TransferHandle(TransferId("files"), { cancelled = true }, outcome) { routed += TransferId("files") }
+    private val handle = TransferHandle(TransferId("files"), { cancelled = true }, outcome)
+    private val owner = OwnedTransfer(handle) { routed += handle.transferId }
+    private var backgroundVisible = false
 
     private fun CoroutineScope.session(
         shortcut: ClipboardShortcut = automatic,
@@ -73,7 +76,8 @@ class ShortcutSessionTest {
         registerRequest = { _, job, _ ->
             ClipboardRequestRegistration(
                 protect = { assertTrue(job.isActive); protected++; accepted },
-                release = {},
+                showInBackground = { backgroundVisible = true },
+                release = { backgroundVisible = false },
             )
         },
         reportBackground = { backgroundResults += it.result },
@@ -189,16 +193,16 @@ class ShortcutSessionTest {
 
     @Test
     fun rejectedBackgroundHandoffKeepsOwnershipAndAcceptedHandoffRoutesOnlyOnce() = runTest {
-        val session = session { ClipboardActionResult.Transfer(handle) }
+        val session = session { ClipboardActionResult.Transfer(owner) }
         session.focusChanged(true)
         yield()
-        assertFalse(session.background())
-        assertEquals(ShortcutState.Transferring(desktop, handle), session.state.value)
+        assertEquals(HandoffResult.KEEP_OPEN, session.handoff(HandoffTrigger.USER_REQUEST))
+        assertEquals(ShortcutState.Transferring(desktop, owner), session.state.value)
         assertTrue(routed.isEmpty())
         accepted = true
-        assertTrue(session.background())
+        assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.USER_REQUEST))
         session.close()
-        assertFalse(session.background())
+        assertEquals(HandoffResult.NOT_RUNNING, session.handoff(HandoffTrigger.USER_REQUEST))
         assertFalse(cancelled)
         assertEquals(listOf(handle.transferId), routed)
         assertEquals(ShortcutState.Background, session.state.value)
@@ -206,7 +210,7 @@ class ShortcutSessionTest {
 
     @Test
     fun cancellingStopsOnlyTheOwnedTransferAndDoesNotPostGlobalFeedback() = runTest {
-        val session = session { ClipboardActionResult.Transfer(handle) }
+        val session = session { ClipboardActionResult.Transfer(owner) }
         session.focusChanged(true)
         yield()
         session.close()
@@ -222,7 +226,7 @@ class ShortcutSessionTest {
         val failed = TransferOutcome.Failed(desktop.id, desktop.name, TransferDirection.UPLOAD)
         outcome.complete(failed)
         val session = session {
-            if (actions.size == 1) ClipboardActionResult.Transfer(handle) else ClipboardActionResult.Pushed
+            if (actions.size == 1) ClipboardActionResult.Transfer(owner) else ClipboardActionResult.Pushed
         }
         session.focusChanged(true)
         yield()
@@ -304,12 +308,14 @@ class ShortcutSessionTest {
         session.focusChanged(true)
         yield()
         accepted = true
-        assertTrue(session.background(leaving = true))
+        assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.WINDOW_LEAVING))
+        assertTrue(backgroundVisible)
         assertEquals(1, protected)
         session.close()
-        reply.complete(ClipboardActionResult.Transfer(handle))
+        reply.complete(ClipboardActionResult.Transfer(owner))
         yield()
-        handle.releaseToApplication()
+        assertFalse(backgroundVisible)
+        owner.releaseToApplication()
         assertEquals(listOf(handle.transferId), routed)
         assertTrue(backgroundResults.isEmpty())
         assertEquals(ShortcutState.Background, session.state.value)
@@ -320,7 +326,7 @@ class ShortcutSessionTest {
         lateinit var session: ShortcutSession
         session = session(direct) {
             session.close()
-            ClipboardActionResult.Transfer(handle)
+            ClipboardActionResult.Transfer(owner)
         }
         session.focusChanged(true)
         yield()
@@ -336,9 +342,11 @@ class ShortcutSessionTest {
         val session = session { reply.await() }
         session.focusChanged(true)
         yield()
-        assertFalse(session.background())
+        assertEquals(HandoffResult.KEEP_OPEN, session.handoff(HandoffTrigger.USER_REQUEST))
         assertTrue(session.state.value is ShortcutState.Running)
-        assertFalse(session.background(leaving = true))
+        assertFalse(backgroundVisible)
+        assertEquals(HandoffResult.UNPROTECTED, session.handoff(HandoffTrigger.WINDOW_LEAVING))
+        assertTrue(backgroundVisible)
         session.close()
         reply.complete(ClipboardActionResult.Pushed)
         yield()

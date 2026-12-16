@@ -4,6 +4,14 @@ import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 
+internal val ActiveTransferState.preparationLabel: Int
+    get() = when {
+        startKind == TransferStartKind.CLIPBOARD_REQUEST && direction == TransferDirection.UPLOAD -> R.string.shortcut_uploading
+        startKind == TransferStartKind.CLIPBOARD_REQUEST -> R.string.shortcut_downloading
+        direction == TransferDirection.DOWNLOAD -> R.string.transfer_preparing_download
+        else -> R.string.transfer_preparing
+    }
+
 internal fun CompletedTransfer.Uploaded.summary(resources: Resources, deviceName: String): String {
     if (result.fileCount == 0 && result.emptyDirCount > 0) {
         return resources.getString(R.string.transfer_sent_dirs, deviceName)

@@ -18,6 +18,8 @@ interface TransferHistoryStore {
 
     fun getById(id: Long): TransferHistoryEntry?
 
+    fun getIncomingByOperation(opId: String): TransferHistoryEntry?
+
     fun getDistinctPeers(): List<HistoryPeerOption>
 
     fun setPinned(id: Long, pinned: Boolean): Boolean

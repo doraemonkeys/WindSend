@@ -18,7 +18,7 @@ import com.doraemon.windsend.runtime.ClipboardRequest
 import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.OwnedTransfer
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CancellationException
@@ -43,7 +43,7 @@ internal sealed interface ShortcutState {
     data class Choose(val devices: List<DeviceProfile>) : Waiting("choose_device")
     data class Resolved(val device: DeviceProfile) : Resolution
     data class Running(val device: DeviceProfile, val registration: ClipboardRequestRegistration) : ShortcutState
-    data class Transferring(val device: DeviceProfile, val handle: TransferHandle) : ShortcutState
+    data class Transferring(val device: DeviceProfile, val owner: OwnedTransfer) : ShortcutState
     data class Finished(val device: DeviceProfile, val result: ClipboardOutcome, val original: PushSource? = null) : ShortcutState
     data object Background : ShortcutState
     data object Closed : ShortcutState
@@ -63,6 +63,9 @@ internal fun ShortcutTarget.resolve(snapshot: DeviceStoreState.Settled, confirme
     }
     return ShortcutState.Choose(snapshot.devices)
 }
+
+internal enum class HandoffTrigger { USER_REQUEST, WINDOW_LEAVING }
+internal enum class HandoffResult { PROTECTED, UNPROTECTED, KEEP_OPEN, NOT_RUNNING }
 
 internal enum class SelectionPolicy { ONCE, WHEN_SOLE }
 
@@ -196,25 +199,26 @@ internal class ShortcutSession(
                 ensureActive()
                 val response = execute(request, command)
                 // A non-cooperative caller can still return a fresh handle after explicit cancellation.
-                if (!isActive && response is ClipboardActionResult.Transfer) response.handle.cancel()
+                if (!isActive && response is ClipboardActionResult.Transfer) response.owner.handle.cancel()
                 ensureActive()
                 val result: ClipboardOutcome = when (response) {
                     ClipboardActionResult.EmptyLocal -> ClipboardOutcome.EmptyLocal
                     ClipboardActionResult.Pushed -> ClipboardOutcome.Pushed
                     is ClipboardReceipt -> ClipboardOutcome.Received(response)
                     is ClipboardActionResult.Transfer -> {
-                        val handle = response.handle
+                        val owner = response.owner
+                        val handle = owner.handle
                         trace.milestone("shortcut.transfer", fields = mapOf("transferId" to handle.transferId.value))
                         registration.release()
                         if (current.value == ShortcutState.Background) {
-                            handle.releaseToApplication()
+                            owner.releaseToApplication()
                             trace.complete("shortcut.handed_off")
                             return@launch
                         }
-                        current.value = ShortcutState.Transferring(device, handle)
+                        current.value = ShortcutState.Transferring(device, owner)
                         val outcome = handle.awaitOutcome()
                         ensureActive()
-                        if (!handle.claimCompletion()) return@launch
+                        check(owner.claimCompletion())
                         when (outcome) {
                             is TransferOutcome.Success -> ClipboardOutcome.Files(outcome)
                             is TransferOutcome.Failed -> ClipboardOutcome.TransferFailed(outcome)
@@ -261,32 +265,39 @@ internal class ShortcutSession(
         current.value = ShortcutState.Finished(device, result, source)
     }
 
-    // Home can take the window away even if Android refuses to start the service.
-    // A voluntary dismissal can instead keep the window open and show the failure.
-    fun background(leaving: Boolean = false): Boolean {
+    fun handoff(trigger: HandoffTrigger): HandoffResult {
         val state = current.value
         val accepted = when (state) {
             is ShortcutState.Running -> state.registration.protect(promote)
-            is ShortcutState.Transferring -> promote(state.handle.transferId)
-            else -> return false
+            is ShortcutState.Transferring -> promote(state.owner.handle.transferId)
+            else -> return HandoffResult.NOT_RUNNING
         }
-        if (accepted || leaving) {
-            diagnostics.record(
-                level = if (accepted) DiagnosticLevel.INFO else DiagnosticLevel.WARN,
-                stage = DiagnosticStage.UI,
-                event = "shortcut.background",
-                sessionId = sessionId,
-                opId = operationId,
-                fields = mapOf("accepted" to accepted.toString(), "phase" to state.javaClass.simpleName),
-            )
-            current.value = ShortcutState.Background
-            original = null
-            if (state is ShortcutState.Transferring) {
+        // A voluntary request can be refused. Home or a locked screen can take the
+        // window away regardless of whether the system accepted the service start.
+        val result = when {
+            accepted -> HandoffResult.PROTECTED
+            trigger == HandoffTrigger.WINDOW_LEAVING -> HandoffResult.UNPROTECTED
+            else -> HandoffResult.KEEP_OPEN
+        }
+        diagnostics.record(
+            level = if (accepted) DiagnosticLevel.INFO else DiagnosticLevel.WARN,
+            stage = DiagnosticStage.UI,
+            event = "shortcut.background",
+            sessionId = sessionId,
+            opId = operationId,
+            fields = mapOf("trigger" to trigger.name, "result" to result.name, "phase" to state.javaClass.simpleName),
+        )
+        if (result == HandoffResult.KEEP_OPEN) return result
+        current.value = ShortcutState.Background
+        original = null
+        when (state) {
+            is ShortcutState.Running -> state.registration.showInBackground()
+            is ShortcutState.Transferring -> {
                 job?.cancel()
-                state.handle.releaseToApplication()
+                state.owner.releaseToApplication()
             }
         }
-        return accepted
+        return result
     }
 
     fun close() {
@@ -297,8 +308,8 @@ internal class ShortcutSession(
         recovery?.cancel()
         job?.cancel()
         if (previous is ShortcutState.Transferring) {
-            previous.handle.claimCompletion()
-            previous.handle.cancel()
+            previous.owner.claimCompletion()
+            previous.owner.handle.cancel()
         }
     }
 }

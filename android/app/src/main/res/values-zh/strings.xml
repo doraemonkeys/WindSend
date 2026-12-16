@@ -10,6 +10,15 @@
     <string name="common_clear">清空</string>
     <string name="common_retry">重试</string>
 
+    <string name="clipboard_peer_result">%1$s · %2$s</string>
+    <plurals name="feedback_batch_more">
+        <item quantity="other">%1$s · 另有 %2$d 项</item>
+    </plurals>
+    <plurals name="feedback_batch_failures">
+        <item quantity="other">%1$s · 另有 %2$d 项，其中 %3$d 项失败</item>
+    </plurals>
+    <string name="history_result_missing">这条传输记录已不可用</string>
+
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">无法保持后台运行，请在传输历史中查看结果。</string>
     <string name="shortcut_source_hint">若原文件无法访问，请重新复制文件，再选择“发送当前剪贴板”。</string>
@@ -141,6 +150,7 @@
     <string name="feedback_share_chooser">分享收到的内容</string>
     <string name="feedback_open_failed">未找到可打开此文件的应用</string>
     <string name="feedback_share_failed">未找到可分享此内容的应用</string>
+    <string name="transfer_preparing_generic">正在准备传输…</string>
     <string name="transfer_preparing">正在准备文件…</string>
     <string name="transfer_preparing_download">正在准备下载…</string>
     <string name="transfer_mode_relay">中转</string>

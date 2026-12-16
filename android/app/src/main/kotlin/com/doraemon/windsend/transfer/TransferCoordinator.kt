@@ -72,17 +72,25 @@ class TransferCoordinator(
         deviceId: String,
         resolveBatch: suspend () -> ResolvedUploadBatch,
         startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
-        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
         sourceUriStrings: List<String> = emptyList(),
-    ): TransferHandle {
+    ): TransferHandle = startOwnedUpload(
+        deviceId, resolveBatch, startKind, operation, sourceUriStrings,
+    ).releaseToApplication()
+
+    internal fun startOwnedUpload(
+        deviceId: String,
+        resolveBatch: suspend () -> ResolvedUploadBatch,
+        startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
+        operation: DiagnosticOperationContext? = null,
+        sourceUriStrings: List<String> = emptyList(),
+    ): OwnedTransfer {
         return launchDeviceTransfer(
             deviceId = deviceId,
             direction = TransferDirection.UPLOAD,
             startKind = startKind,
             initialTotalBytes = 0L,
             initialTotalFiles = 0,
-            completion = completion,
             operation = operation,
             readGrants = ReadGrantCandidates.fromSources(sourceUriStrings),
         ) { transferId, diagnosticOpId, profile ->
@@ -100,16 +108,21 @@ class TransferCoordinator(
         deviceId: String,
         plan: DownloadPlan,
         requestedAtMillis: Long = System.currentTimeMillis(),
-        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
-    ): TransferHandle {
+    ): TransferHandle = startOwnedDownload(deviceId, plan, requestedAtMillis, operation).releaseToApplication()
+
+    internal fun startOwnedDownload(
+        deviceId: String,
+        plan: DownloadPlan,
+        requestedAtMillis: Long = System.currentTimeMillis(),
+        operation: DiagnosticOperationContext? = null,
+    ): OwnedTransfer {
         return launchDeviceTransfer(
             deviceId = deviceId,
             direction = TransferDirection.DOWNLOAD,
             startKind = TransferStartKind.DOWNLOAD,
             initialTotalBytes = plan.totalBytes,
             initialTotalFiles = plan.totalFiles,
-            completion = completion,
             operation = operation,
         ) { transferId, diagnosticOpId, profile ->
             executeDownload(
@@ -132,11 +145,10 @@ class TransferCoordinator(
         startKind: TransferStartKind,
         initialTotalBytes: Long,
         initialTotalFiles: Int,
-        completion: CompletionDestination,
         operation: DiagnosticOperationContext?,
         readGrants: ReadGrantCandidates = ReadGrantCandidates.None,
         runTransfer: suspend (transferId: TransferId, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
-    ): TransferHandle {
+    ): OwnedTransfer {
         val initialDevices = devices.value
         val initialProfile = (initialDevices as? DeviceStoreState.Ready)?.findById(deviceId)
         // A UUID is a routing key, never a display name while the picker result awaits storage.
@@ -166,24 +178,21 @@ class TransferCoordinator(
             )
         }
 
-        fun deliver(outcome: TransferOutcome) {
-            outcomeDeferred.complete(outcome)
-            if (completion == CompletionDestination.APPLICATION) {
-                dispatchCompletionEvent(TransferCompletionEvent(transferId = transferId, outcome = outcome))
-            }
-        }
-
-        fun handle(cancel: () -> Unit): TransferHandle {
-            if (completion == CompletionDestination.APPLICATION) return TransferHandle(transferId, cancel, outcomeDeferred)
-            return TransferHandle(transferId, cancel, outcomeDeferred) {
-                scope.launch {
-                    dispatchCompletionEvent(TransferCompletionEvent(transferId, outcomeDeferred.await()))
+        fun handle(cancel: () -> Unit): OwnedTransfer {
+            val observer = TransferHandle(transferId, cancel, outcomeDeferred)
+            return OwnedTransfer(observer) {
+                // Rejections must be reported in submission order even if the transfer
+                // scope has already stopped. Waiting for a live job never blocks the caller.
+                outcomeDeferred.invokeOnCompletion {
+                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                    val outcome = outcomeDeferred.getCompleted()
+                    dispatchCompletionEvent(TransferCompletionEvent(transferId, outcome))
                 }
             }
         }
 
-        fun reject(reason: Rejection): TransferHandle {
-            deliver(rejection(reason))
+        fun reject(reason: Rejection): OwnedTransfer {
+            outcomeDeferred.complete(rejection(reason))
             return handle {}
         }
 
@@ -224,7 +233,7 @@ class TransferCoordinator(
                 },
             )
             notifyLifecycleChanged(transferId, diagnosticOpId)
-            deliver(outcome)
+            outcomeDeferred.complete(outcome)
         }
 
         // Publish grant candidates with the claim so an immediate handoff sees them even
