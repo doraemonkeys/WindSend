@@ -123,6 +123,14 @@ class TransferCoordinator(
         }
     }
 
+    // A foreground owner can hand off even a transfer that finished before the UI attached.
+    // Await on the application scope so closing the window cannot discard the result.
+    fun routeCompletion(handle: TransferHandle) {
+        scope.launch {
+            dispatchCompletionEvent(TransferCompletionEvent(handle.transferId, handle.awaitOutcome()))
+        }
+    }
+
     fun cancelDeviceTransfer(deviceId: String) = registry.cancelDevice(deviceId)
 
     fun cancelTransfer(transferId: TransferId) {

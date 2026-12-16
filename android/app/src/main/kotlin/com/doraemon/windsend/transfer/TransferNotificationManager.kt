@@ -209,19 +209,7 @@ object TransferNotificationManager {
                             createFailureTapPendingIntent(context, requestCode, outcome.diagnosticOpId),
                         )
                     } else {
-                        val res = completed.result
-                        val text = if (res.fileCount == 0 && res.emptyDirCount > 0) {
-                            context.getString(R.string.transfer_sent_dirs, outcome.deviceName)
-                        } else {
-                            context.resources.getQuantityString(
-                                R.plurals.transfer_sent_files_summary,
-                                res.fileCount,
-                                res.fileCount,
-                                outcome.deviceName,
-                                TransferFormatting.formatBytes(res.totalBytes),
-                                TransferFormatting.formatSpeed(res.averageBytesPerSecond),
-                            )
-                        }
+                        val text = completed.summary(context.resources, outcome.deviceName)
                         Triple(
                             context.getString(R.string.transfer_result_upload_done_title),
                             text,

@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.data.DeviceStoreState
@@ -45,6 +46,9 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
+import com.doraemon.windsend.shortcut.PinShortcutDialog
+import com.doraemon.windsend.shortcut.ShortcutTarget
+import com.doraemon.windsend.shortcut.refreshShortcutLabels
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
@@ -97,13 +101,22 @@ internal fun MainAppContent(
 ) {
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
+    val localizedContext = LocalContext.current
+    val shortcutNames = remember(devices) { devices.associate { it.id to it.name } }
+    LaunchedEffect(shortcutNames, localizedContext) {
+        refreshShortcutLabels(localizedContext, shortcutNames, graph.diagnostics)
+    }
+    var pinTarget by remember { mutableStateOf<ShortcutTarget?>(null) }
+    pinTarget?.let { target ->
+        PinShortcutDialog(target, devices, graph.diagnostics, onDismiss = { pinTarget = null })
+    }
     // Keep only app-scoped dependencies across windows. Device and clipboard services stay
     // lazy so taking ownership of actions doesn't move initialization onto the first frame.
     val actions = retain {
         MainActionSession(
             diagnostics = graph.diagnostics,
-            copy = { graph.deviceOperations.copyFromDevice(it) },
-            push = { graph.deviceOperations.pushClipboardToDevice(it) },
+            clipboardAction = { direction, request -> graph.deviceOperations.runClipboardAction(direction, request) },
+            routeCompletion = { graph.transferCoordinator.routeCompletion(it) },
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
             clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
@@ -311,6 +324,7 @@ internal fun MainAppContent(
                             )
                         },
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
+                        onOpenShortcuts = { pinTarget = it },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
                         onOpenTextComposer = { deviceId -> onRouteChange(AppRoute.TextComposer(deviceId)) },
                         onOpenClipboardSync = { deviceId -> onRouteChange(AppRoute.ClipboardSync(deviceId)) },

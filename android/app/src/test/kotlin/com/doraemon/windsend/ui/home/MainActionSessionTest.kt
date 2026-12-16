@@ -11,11 +11,13 @@ import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.platform.publishIfCurrent
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardReceiver
 import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.runtime.CopyActionResult
-import com.doraemon.windsend.runtime.PushActionResult
+import com.doraemon.windsend.transfer.TransferDirection
+import com.doraemon.windsend.transfer.TransferHandle
+import com.doraemon.windsend.transfer.TransferId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -33,12 +35,20 @@ class MainActionSessionTest {
     private var now = 100L
 
     private fun session(
-        copy: suspend (ClipboardRequest) -> CopyActionResult = { error("unexpected copy") },
-        push: suspend (String) -> PushActionResult = { error("unexpected push") },
+        copy: suspend (ClipboardRequest) -> ClipboardActionResult = { error("unexpected copy") },
+        push: suspend (String) -> ClipboardActionResult = { error("unexpected push") },
+        routeCompletion: (TransferHandle) -> Unit = { error("unexpected transfer") },
         swap: suspend (ClipboardRequest) -> ClipboardReceipt = { error("unexpected swap") },
         ping: suspend (String) -> Unit = { error("unexpected ping") },
         clipboard: RemoteClipboard = RemoteClipboard { _, _ -> error("unexpected publish") },
-    ) = MainActionSession(diagnostics, copy, push, swap, ping, clipboard, Dispatchers.Unconfined) { now }
+    ) = MainActionSession(
+        diagnostics, { direction, request ->
+            when (direction) {
+                TransferDirection.DOWNLOAD -> copy(request)
+                TransferDirection.UPLOAD -> push(request.deviceId)
+            }
+        }, routeCompletion, swap, ping, clipboard, Dispatchers.Unconfined,
+    ) { now }
 
     @Test
     fun copyAndBothSwapGesturesKeepTheirOriginalRequestThroughReattachment() {
@@ -135,10 +145,13 @@ class MainActionSessionTest {
         val other = peer.copy(id = "other")
         val wait = CompletableDeferred<Unit>()
         val offline = IOException("offline")
+        val handle = TransferHandle(TransferId("file"), {}, CompletableDeferred())
+        val routed = mutableListOf<TransferHandle>()
         val actions = session(
             ping = { wait.await() },
             copy = { throw offline },
-            push = { PushActionResult.TransferStarted(isImage = false, itemCount = 1) },
+            push = { ClipboardActionResult.Transfer(handle) },
+            routeCompletion = { routed += it },
         )
         actions.start(other, HomeAction.PING)
         actions.start(peer, HomeAction.COPY)
@@ -154,6 +167,7 @@ class MainActionSessionTest {
         actions.start(peer, HomeAction.PUSH)
         assertNull(actions.runningAction(peer.id))
         assertSame(ping, actions.feedback)
+        assertEquals(listOf(handle), routed)
         actions.close()
     }
 

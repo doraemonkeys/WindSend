@@ -11,7 +11,11 @@ data class StartupMetrics(
     val homeReadyMillis: Long? = null,
 )
 
-internal enum class EntryPoint { HOME, DIAGNOSTICS, SHARE }
+internal enum class EntryPoint {
+    HOME, DIAGNOSTICS, SHARE, SHORTCUT;
+
+    val isMain: Boolean get() = this == HOME || this == DIAGNOSTICS
+}
 internal enum class HomeCards { LOADING, AVAILABLE, NOT_APPLICABLE }
 
 /** Main-thread only. Each Activity owns its clock even when another screen started this process. */
@@ -27,7 +31,7 @@ internal class ActivityLaunchTracker(
     fun begin(entry: EntryPoint, startedMs: Long, recreated: Boolean, opId: String? = null): Launch {
         val launch = Launch(entry, startedMs, firstActivity, recreated, opId)
         firstActivity = false
-        if (entry != EntryPoint.SHARE) mainMetrics.value = StartupMetrics()
+        if (entry.isMain) mainMetrics.value = StartupMetrics()
         return launch
     }
 
@@ -49,7 +53,7 @@ internal class ActivityLaunchTracker(
             if (firstFrameMs == null) {
                 firstFrameMs = elapsed
                 record("first_frame.pre_draw", elapsed, now)
-                if (entry != EntryPoint.SHARE) mainMetrics.value = StartupMetrics(elapsed)
+                if (entry.isMain) mainMetrics.value = StartupMetrics(elapsed)
             }
             if (entry == EntryPoint.HOME) {
                 when (cards) {

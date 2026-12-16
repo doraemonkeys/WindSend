@@ -2,21 +2,17 @@ package com.doraemon.windsend.share
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.os.PersistableBundle
 import androidx.core.app.Person
-import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.shortcutIcon
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -239,36 +235,16 @@ class AndroidShareShortcutPublisher(
      * Direct Share badges stay legible on both light and dark OEM Sharesheet themes.
      */
     private fun renderDeviceShortcutIcon(isRelayOnly: Boolean): IconCompat {
-        val sizePx = ADAPTIVE_ICON_SIZE_PX
-        val bitmap = createBitmap(sizePx, sizePx)
-        val canvas = Canvas(bitmap)
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isRelayOnly) RELAY_BADGE_BG_COLOR else DIRECT_BADGE_BG_COLOR
-        }
-        canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
-
-        val drawableRes = if (isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer
-        val rawDrawable = ContextCompat.getDrawable(context, drawableRes)?.mutate()
-        if (rawDrawable != null) {
-            val wrapped = DrawableCompat.wrap(rawDrawable)
-            DrawableCompat.setTint(
-                wrapped,
-                if (isRelayOnly) RELAY_BADGE_FG_COLOR else DIRECT_BADGE_FG_COLOR,
-            )
-            val glyphSize = (sizePx * ICON_GLYPH_RATIO).toInt()
-            val inset = (sizePx - glyphSize) / 2
-            wrapped.setBounds(inset, inset, inset + glyphSize, inset + glyphSize)
-            wrapped.draw(canvas)
-        }
-        return IconCompat.createWithAdaptiveBitmap(bitmap)
+        return context.shortcutIcon(
+            glyph = if (isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
+            background = if (isRelayOnly) RELAY_BADGE_BG_COLOR else DIRECT_BADGE_BG_COLOR,
+            foreground = if (isRelayOnly) RELAY_BADGE_FG_COLOR else DIRECT_BADGE_FG_COLOR,
+        )
     }
 
     companion object {
         private const val EXTRA_IS_RELAY_ONLY: String = "is_relay_only"
         private const val MAX_PUBLISHED_SHARE_TARGETS: Int = 8
-        private const val ADAPTIVE_ICON_SIZE_PX: Int = 108
-        private const val ICON_GLYPH_RATIO: Float = 0.44f
         private const val DIRECT_BADGE_BG_COLOR: Int = 0xFFEADDFF.toInt()
         private const val DIRECT_BADGE_FG_COLOR: Int = 0xFF21005D.toInt()
         private const val RELAY_BADGE_BG_COLOR: Int = 0xFFC2E7FF.toInt()

@@ -10,16 +10,20 @@ import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
+import com.doraemon.windsend.transfer.TransferHandle
 
 // Capture wall time at the gesture, before scheduling, resolving a local URI or retrying a peer.
 // Android's ClipDescription timestamp is in the same clock domain.
 data class ClipboardRequest(val deviceId: String, val requestedAtMillis: Long = System.currentTimeMillis())
 
-sealed interface CopyActionResult {
-    data object DownloadStarted : CopyActionResult
+// A caller presenting its own progress owns completion until it explicitly hands the transfer off.
+sealed interface ClipboardActionResult {
+    data object EmptyLocal : ClipboardActionResult
+    data object Pushed : ClipboardActionResult
+    data class Transfer(val handle: TransferHandle) : ClipboardActionResult
 }
 
-sealed interface ClipboardReceipt : CopyActionResult {
+sealed interface ClipboardReceipt : ClipboardActionResult {
     data object Empty : ClipboardReceipt
     data class Echo(val text: String) : ClipboardReceipt
     data class Received(val clip: RemoteClip, val write: ClipboardWriteResult) : ClipboardReceipt

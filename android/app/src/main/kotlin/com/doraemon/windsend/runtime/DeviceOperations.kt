@@ -27,22 +27,12 @@ import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.transfer.TransferCoordinator
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferStartKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
-
-sealed interface PushActionResult {
-    data object EmptyClipboard : PushActionResult
-
-    data class TextPushed(val charCount: Int) : PushActionResult
-
-    data class TransferStarted(
-        val isImage: Boolean,
-        val itemCount: Int,
-    ) : PushActionResult
-}
 
 /**
  * Coordinates device CRUD, pairing, clipboard operations, relay testing/push, and background LAN
@@ -244,7 +234,15 @@ class DeviceOperations(
         }
     }
 
-    suspend fun copyFromDevice(request: ClipboardRequest): CopyActionResult {
+    suspend fun runClipboardAction(
+        direction: TransferDirection,
+        request: ClipboardRequest,
+    ): ClipboardActionResult = when (direction) {
+        TransferDirection.UPLOAD -> pushClipboardToDevice(request.deviceId)
+        TransferDirection.DOWNLOAD -> copyFromDevice(request)
+    }
+
+    private suspend fun copyFromDevice(request: ClipboardRequest): ClipboardActionResult {
         val (deviceId, requestedAtMillis) = request
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
@@ -264,14 +262,14 @@ class DeviceOperations(
             is CopyPayload.Image -> clipboardReceiver.image(request, peerDeviceName, payload.fileName, payload.pngBytes)
             is CopyPayload.Files -> {
                 val plan = payload.plan
-                transferCoordinator.startDownload(
+                val handle = transferCoordinator.startDownload(
                     requestedAtMillis = requestedAtMillis,
                     deviceId = deviceId,
                     plan = plan,
-                    emitGlobalCompletionEvent = true,
+                    emitGlobalCompletionEvent = false,
                     operation = opId?.let { DiagnosticOperationContext(it) },
                 )
-                CopyActionResult.DownloadStarted
+                ClipboardActionResult.Transfer(handle)
             }
         }
     }
@@ -306,18 +304,18 @@ class DeviceOperations(
      * Uses `pasteText` for plain text and zero-copy `pasteFile` for clipboard images or file URIs
      * (never `syncClipboard`, which swaps and wastes bandwidth PNG-encoding the desktop clipboard).
      */
-    suspend fun pushClipboardToDevice(deviceId: String): PushActionResult {
+    private suspend fun pushClipboardToDevice(deviceId: String): ClipboardActionResult {
         val content = clipboardBridge.readContent()
         return when (content) {
-            LocalClipboardContent.Empty -> PushActionResult.EmptyClipboard
+            LocalClipboardContent.Empty -> ClipboardActionResult.EmptyLocal
 
             is LocalClipboardContent.Text -> {
                 sendTextToDevice(deviceId = deviceId, text = content.text)
-                PushActionResult.TextPushed(charCount = content.text.length)
+                ClipboardActionResult.Pushed
             }
 
             is LocalClipboardContent.Image -> {
-                transferCoordinator.startUpload(
+                val handle = transferCoordinator.startUpload(
                     deviceId = deviceId,
                     resolveBatch = {
                         uploadResolver.resolveClipboardImage(
@@ -329,23 +327,23 @@ class DeviceOperations(
                         )
                     },
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
-                    emitGlobalCompletionEvent = true,
+                    emitGlobalCompletionEvent = false,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = listOf(content.uri.toString()),
                 )
-                PushActionResult.TransferStarted(isImage = true, itemCount = 1)
+                ClipboardActionResult.Transfer(handle)
             }
 
             is LocalClipboardContent.Files -> {
-                transferCoordinator.startUpload(
+                val handle = transferCoordinator.startUpload(
                     deviceId = deviceId,
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
                     startKind = TransferStartKind.FILE_UPLOAD,
-                    emitGlobalCompletionEvent = true,
+                    emitGlobalCompletionEvent = false,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = content.uris.map { it.toString() },
                 )
-                PushActionResult.TransferStarted(isImage = false, itemCount = content.uris.size)
+                ClipboardActionResult.Transfer(handle)
             }
         }
     }

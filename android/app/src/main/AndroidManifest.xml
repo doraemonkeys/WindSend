@@ -59,6 +59,14 @@
                 android:resource="@xml/share_targets" />
         </activity>
 
+        <!-- Launcher shortcut intents run as the publisher. Only WindSend may trigger clipboard access. -->
+        <activity
+            android:name=".shortcut.ClipboardShortcutActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.shortcut"
+            android:theme="@style/Theme.WindSend.ShareSheet" />
+
         <activity
             android:name=".share.ShareReceiverActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|locale|layoutDirection|fontScale|density"

@@ -13,10 +13,11 @@ import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
-import com.doraemon.windsend.runtime.CopyActionResult
-import com.doraemon.windsend.runtime.PushActionResult
+import com.doraemon.windsend.transfer.TransferDirection
+import com.doraemon.windsend.transfer.TransferHandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -52,8 +53,8 @@ internal data class FeedbackEntry(val id: Long, val message: FeedbackMessage)
  */
 internal class MainActionSession(
     private val diagnostics: DiagnosticRecorder,
-    private val copy: suspend (ClipboardRequest) -> CopyActionResult,
-    private val push: suspend (String) -> PushActionResult,
+    private val clipboardAction: suspend (TransferDirection, ClipboardRequest) -> ClipboardActionResult,
+    private val routeCompletion: (TransferHandle) -> Unit,
     private val swap: suspend (ClipboardRequest) -> ClipboardReceipt,
     private val ping: suspend (String) -> Unit,
     private val clipboard: RemoteClipboard,
@@ -125,17 +126,20 @@ internal class MainActionSession(
         requestedAt: Long,
         opId: String,
     ): FeedbackMessage? = when (action) {
-        HomeAction.COPY -> when (val result = copy(ClipboardRequest(deviceId, requestedAt))) {
-            CopyActionResult.DownloadStarted -> null
-            is ClipboardReceipt -> FeedbackMessage.Clipboard(result, opId)
+        HomeAction.COPY, HomeAction.PUSH -> {
+            val direction = if (action == HomeAction.COPY) TransferDirection.DOWNLOAD else TransferDirection.UPLOAD
+            when (val result = clipboardAction(direction, ClipboardRequest(deviceId, requestedAt))) {
+                is ClipboardReceipt -> FeedbackMessage.Clipboard(result, opId)
+                ClipboardActionResult.EmptyLocal -> FeedbackMessage.EmptyClipboard
+                ClipboardActionResult.Pushed -> FeedbackMessage.Pushed(peer)
+                is ClipboardActionResult.Transfer -> {
+                    routeCompletion(result.handle)
+                    null
+                }
+            }
         }
         HomeAction.SWAP, HomeAction.PULL_SWAP ->
             FeedbackMessage.Clipboard(swap(ClipboardRequest(deviceId, requestedAt)), opId, peer)
-        HomeAction.PUSH -> when (push(deviceId)) {
-            PushActionResult.EmptyClipboard -> FeedbackMessage.EmptyClipboard
-            is PushActionResult.TextPushed -> FeedbackMessage.Pushed(peer)
-            is PushActionResult.TransferStarted -> null
-        }
         HomeAction.PING -> {
             ping(deviceId)
             FeedbackMessage.Ping(peer)

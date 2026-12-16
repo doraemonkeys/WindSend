@@ -11,7 +11,6 @@ import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
@@ -33,19 +32,7 @@ internal object HomeFeedbackMapper {
         return when (outcome) {
             is TransferOutcome.Success -> when (val completed = outcome.completed) {
                 is CompletedTransfer.Uploaded -> {
-                    val res = completed.result
-                    val message = if (res.fileCount == 0 && res.emptyDirCount > 0) {
-                        resources.getString(R.string.transfer_sent_dirs, outcome.deviceName)
-                    } else {
-                        resources.getQuantityString(
-                            R.plurals.transfer_sent_files_summary,
-                            res.fileCount,
-                            res.fileCount,
-                            outcome.deviceName,
-                            TransferFormatting.formatBytes(res.totalBytes),
-                            TransferFormatting.formatSpeed(res.averageBytesPerSecond),
-                        )
-                    }
+                    val message = completed.summary(resources, outcome.deviceName)
                     ActionFeedback(id = 0L, message = message)
                 }
 

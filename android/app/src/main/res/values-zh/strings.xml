@@ -10,6 +10,33 @@
     <string name="common_clear">清空</string>
     <string name="common_retry">重试</string>
 
+    <!-- Launcher shortcuts -->
+    <string name="shortcut_menu">桌面快捷方式</string>
+    <string name="shortcut_upload">上传</string>
+    <string name="shortcut_download">下载</string>
+    <string name="shortcut_device_label">%1$s · %2$s</string>
+    <string name="shortcut_automatic_hint">分别添加到桌面。只有一台设备时直接执行，多台设备时先选择。</string>
+    <string name="shortcut_direct_hint">分别添加到桌面。点击后直接与「%1$s」传输。</string>
+    <string name="shortcut_upload_hint">推送手机剪贴板</string>
+    <string name="shortcut_download_hint">获取对方剪贴板或文件</string>
+    <string name="shortcut_pinned">已添加到桌面</string>
+    <string name="shortcut_add">添加到桌面</string>
+    <string name="shortcut_pin_failed">无法添加快捷方式，请检查桌面设置。</string>
+    <string name="shortcut_removed">该设备已移除，请在 WindSend 中重新创建快捷方式。</string>
+    <string name="shortcut_choose_upload">上传到哪台设备？</string>
+    <string name="shortcut_choose_download">从哪台设备下载？</string>
+    <string name="shortcut_uploading">正在上传…</string>
+    <string name="shortcut_downloading">正在下载…</string>
+    <string name="shortcut_pushed">已推送剪贴板</string>
+    <string name="shortcut_copied">已复制到剪贴板</string>
+    <string name="shortcut_saved_image">图片已保存并复制</string>
+    <string name="shortcut_unchanged">剪贴板内容未改变</string>
+    <string name="shortcut_upload_failed">上传失败</string>
+    <string name="shortcut_download_failed">下载失败</string>
+    <string name="shortcut_notice">请查看传输结果</string>
+    <string name="shortcut_background">传输已转入后台</string>
+    <string name="shortcut_no_devices">请先打开 WindSend 配对设备。</string>
+
     <!-- Home -->
     <string name="home_title">风传</string>
     <string name="home_pull_swap">下拉交换剪贴板 · %1$s</string>
