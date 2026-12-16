@@ -85,12 +85,12 @@ internal fun HistoryDetailSheet(
     onDismissInlineFeedback: () -> Unit,
     onLoadTextContent: suspend (TransferHistoryEntry) -> HistoryTextContent,
     onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
-    onPrimaryAction: (TransferHistoryEntry) -> Unit,
+    onPrimaryAction: () -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
-    onShare: (TransferHistoryEntry) -> Unit,
-    onResend: (TransferHistoryEntry) -> Unit,
-    onTogglePin: (TransferHistoryEntry) -> Unit,
-    onDelete: (TransferHistoryEntry) -> Unit,
+    onShare: () -> Unit,
+    onResend: () -> Unit,
+    onTogglePin: () -> Unit,
+    onDelete: () -> Unit,
     onOpenDiagnostics: ((String) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -166,7 +166,7 @@ internal fun HistoryDetailSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = { onTogglePin(entry) }) {
+                    IconButton(onClick = onTogglePin) {
                         Icon(
                             painter = painterResource(
                                 if (entry.isPinned) R.drawable.ic_push_pin else R.drawable.ic_push_pin_outlined,
@@ -267,7 +267,7 @@ internal fun HistoryDetailSheet(
 
                             HistoryContentType.IMAGE -> DetailImageBody(
                                 file = entry.filesPayload.firstItem,
-                                onPreview = { onPrimaryAction(entry) },
+                                onPreview = onPrimaryAction,
                             )
 
                             HistoryContentType.FILE, HistoryContentType.BATCH -> DetailFilesBody(
@@ -291,11 +291,11 @@ internal fun HistoryDetailSheet(
                         onPrimary = {
                             when (primary) {
                                 is HistoryDetailPrimaryAction.CopyText -> onCopyDisplayedText(primary.content)
-                                HistoryDetailPrimaryAction.ResendToDevice -> onResend(entry)
-                                else -> onPrimaryAction(entry)
+                                HistoryDetailPrimaryAction.ResendToDevice -> onResend()
+                                else -> onPrimaryAction()
                             }
                         },
-                        onShare = { onShare(entry) },
+                        onShare = onShare,
                     )
                 }
 
@@ -310,7 +310,7 @@ internal fun HistoryDetailSheet(
                 ) {
                     if (actionPlan.showSeparateResendButton) {
                         OutlinedButton(
-                            onClick = { onResend(entry) },
+                            onClick = onResend,
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
@@ -323,7 +323,7 @@ internal fun HistoryDetailSheet(
                         }
                     }
                     TextButton(
-                        onClick = { onDelete(entry) },
+                        onClick = onDelete,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Delete,

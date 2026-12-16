@@ -6,8 +6,12 @@ import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.TransferHistoryEntry
+import com.doraemon.windsend.ui.history.HistoryEntrySource.Row
 import com.doraemon.windsend.ui.history.HistoryInteraction.Browsing
+import com.doraemon.windsend.ui.history.HistoryInteraction.Confirmation
+import com.doraemon.windsend.ui.history.HistoryInteraction.Delete
 import com.doraemon.windsend.ui.history.HistoryInteraction.Lookup
+import com.doraemon.windsend.ui.history.HistoryInteraction.Resend
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -28,6 +32,7 @@ class HistoryInteractionsTest {
     private val first = entry(1)
     private val second = entry(2)
     private val image = HistoryFileItem(name = "sample.png")
+    private val confirmationFactories: List<(HistoryEntrySource) -> Confirmation> = listOf(::Delete, ::Resend)
 
     @Test
     fun openingNotificationRetiresEveryMenuBeforeLookupAndAfterClosingDetail() = runTest {
@@ -67,7 +72,7 @@ class HistoryInteractionsTest {
 
         assertFalse(history.dismiss(old))
         history.selectMenuItem(old) { error("Stale click") }
-        val confirm = HistoryInteraction.Delete(first.id)
+        val confirm = Delete(Row(first))
         history.selectMenuItem(reopened) { history.show(confirm) }
         history.selectMenuItem(reopened) { error("Duplicate click") }
         assertFalse(history.dismiss(reopened))
@@ -106,8 +111,8 @@ class HistoryInteractionsTest {
     @Test
     fun notificationInvalidatesEveryPendingActionEvenBeforeLookupFinishes() = runTest {
         for (pending in listOf(
-            HistoryInteraction.Delete(first.id),
-            HistoryInteraction.Resend(first),
+            Delete(Row(first)),
+            Resend(Row(first)),
             HistoryInteraction.Cleanup(),
             HistoryInteraction.Clear(),
         )) {
@@ -124,14 +129,136 @@ class HistoryInteractionsTest {
     }
 
     @Test
+    fun cancellingRowActionsStaysOnTheListWithoutOpeningADetail() {
+        for (create in confirmationFactories) {
+            val dialog = create(Row(first))
+            history.show(dialog)
+            assertNull(history.detail)
+            assertTrue(history.dismiss(dialog))
+            assertSame(Browsing, history.current)
+            history.confirm(dialog) { error("Cancelled row action") }
+        }
+    }
+
+    @Test
+    fun cancellingDetailActionsKeepsTheSameSheetAndItsRefreshedEntry() = runTest {
+        val lookup = Lookup.Incoming("first")
+        history.show(lookup)
+        history.resolveIncoming(lookup) { first }
+        val sheet = requireNotNull(history.detail)
+        for (create in confirmationFactories) {
+            val dialog = create(sheet)
+            history.show(dialog)
+            assertSame(sheet, history.detail)
+            assertFalse(history.dismiss(sheet))
+            val updated = sheet.entry.copy(isPinned = !sheet.entry.isPinned)
+            history.refreshDetail(sheet, listOf(updated.copy(inlineText = null))) { error("Already in page") }
+            assertSame(dialog, history.current)
+            assertTrue(history.dismiss(dialog))
+            assertSame(sheet, history.current)
+            assertEquals(updated, sheet.entry)
+            history.confirm(dialog) { error("Late confirmation after cancellation") }
+        }
+    }
+
+    @Test
+    fun confirmationClosesTheSheetBeforeDispatchAndCommitsOnlyOnce() {
+        fun verify(dialog: Confirmation) {
+            history.show(dialog)
+            var calls = 0
+            repeat(2) {
+                history.confirm(dialog) { entry ->
+                    assertSame(Browsing, history.current)
+                    assertSame(first, entry)
+                    calls++
+                }
+            }
+            assertEquals(1, calls)
+            assertFalse(history.dismiss(dialog))
+            assertNull(history.detail)
+        }
+
+        for (create in confirmationFactories) {
+            verify(create(Row(first)))
+            history.openFromList(first)
+            verify(create(requireNotNull(history.detail)))
+        }
+    }
+
+    @Test
     fun lateConfirmationCannotConsumeAnotherDialogForTheSameRecord() {
-        val old = HistoryInteraction.Delete(first.id)
-        val reopened = HistoryInteraction.Delete(first.id)
-        history.show(old)
-        history.show(reopened)
-        assertFalse(history.dismiss(old))
-        assertTrue(history.dismiss(reopened))
-        assertFalse(history.dismiss(reopened))
+        history.openFromList(first)
+        val sheet = requireNotNull(history.detail)
+        for (create in confirmationFactories) {
+            val old = create(sheet)
+            history.show(old)
+            assertTrue(history.dismiss(old))
+            val reopened = create(sheet)
+            history.show(reopened)
+            assertFalse(history.dismiss(old))
+            history.confirm(old) { error("Stale confirmation") }
+            assertSame(reopened, history.current)
+            assertTrue(history.dismiss(reopened))
+            assertSame(sheet, history.current)
+        }
+    }
+
+    @Test
+    fun incomingRequestRetiresChildAndParentEvenWhenTheSameEntryReopens() = runTest {
+        for (create in confirmationFactories) {
+            history.openFromList(first)
+            val old = requireNotNull(history.detail)
+            val dialog = create(old)
+            history.show(dialog)
+            val request = Lookup.Incoming("first")
+            history.show(request)
+            assertFalse(history.dismiss(dialog))
+            history.confirm(dialog) { error("Late confirmation during lookup") }
+            history.resolveIncoming(request) { first }
+            val reopened = requireNotNull(history.detail)
+            history.show(create(old))
+            assertFalse(history.dismiss(old))
+            history.confirm(dialog) { error("Confirmation belongs to an older opening") }
+            assertSame(reopened, history.current)
+        }
+    }
+
+    @Test
+    fun disappearanceRetiresConfirmationButLateRefreshCannotDismissAReplacement() = runTest {
+        for (create in confirmationFactories) {
+            history.openFromList(first)
+            val sheet = requireNotNull(history.detail)
+            val dialog = create(sheet)
+            history.show(dialog)
+            history.refreshDetail(sheet, emptyList()) { null }
+            assertSame(Browsing, history.current)
+            history.confirm(dialog) { error("Record no longer exists") }
+
+            history.openFromList(first)
+            val next = requireNotNull(history.detail)
+            history.show(create(next))
+            history.refreshDetail(next, emptyList()) {
+                val incoming = Lookup.Incoming("second")
+                history.show(incoming)
+                history.resolveIncoming(incoming) { second }
+                null
+            }
+            assertSame(second, history.detail?.entry)
+        }
+    }
+
+    @Test
+    fun rotationUnderConfirmationRestoresOnlyTheReadOnlySheet() {
+        history.openFromList(first)
+        val sheet = requireNotNull(history.detail)
+        for (create in confirmationFactories) {
+            val dialog = create(sheet)
+            history.show(dialog)
+            val restored = rotate()
+            assertEquals(first.id, (restored.current as Lookup.Restore).entryId)
+            restored.confirm(dialog) { error("Recreation restored an armed action") }
+            assertTrue(history.dismiss(dialog))
+        }
     }
 
     @Test
@@ -447,8 +574,8 @@ class HistoryInteractionsTest {
     @Test
     fun rotationDoesNotRestorePendingConfirmationsOrResendTargets() {
         for (pending in listOf(
-            HistoryInteraction.Delete(first.id),
-            HistoryInteraction.Resend(first),
+            Delete(Row(first)),
+            Resend(Row(first)),
             HistoryInteraction.Cleanup(),
             HistoryInteraction.Clear(),
         )) {

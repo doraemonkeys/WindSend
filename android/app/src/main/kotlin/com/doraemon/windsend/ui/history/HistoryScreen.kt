@@ -151,15 +151,6 @@ internal fun HistoryScreen(
         onOpenEntryDetail = interactions::openFromList,
     )
 
-    fun handleRequestResend(entry: TransferHistoryEntry) {
-        if (devices.isEmpty()) {
-            interactions.show(HistoryInteraction.Browsing)
-            postToastMessage(resources.getString(R.string.history_resend_no_devices), isError = true)
-            return
-        }
-        interactions.show(HistoryInteraction.Resend(entry))
-    }
-
     BackHandler(enabled = searchActive) {
         searchActive = false
         rawSearchQuery = ""
@@ -399,7 +390,6 @@ internal fun HistoryScreen(
                                         onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                         onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                         onShare = { actions.shareEntry(it, ::postToastMessage) },
-                                        onResend = ::handleRequestResend,
                                         onTogglePin = { item ->
                                             scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                         },
@@ -425,7 +415,6 @@ internal fun HistoryScreen(
                                     onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                     onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                     onShare = { actions.shareEntry(it, ::postToastMessage) },
-                                    onResend = ::handleRequestResend,
                                     onTogglePin = { item ->
                                         scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                     },
@@ -477,37 +466,41 @@ internal fun HistoryScreen(
         return@ProvideAppClipboard
     }
 
-    // Keep the same sheet (including scroll and selection) mounted beneath its own preview.
-    interactions.detail?.let { detail ->
+    // The same sheet owns the loaded body, scroll position and selection beneath any child window.
+    val detail = interactions.detail
+    val detailFeedback = remember(detail) { HistoryModalFeedback() }
+    if (detail != null) {
         key(detail) {
             val entry = detail.entry
-            val feedback = remember { HistoryModalFeedback() }
+
+            fun withActiveDetail(action: (TransferHistoryEntry) -> Unit) {
+                if (interactions.current === detail) action(detail.entry)
+            }
+
             HistoryDetailSheet(
                 entry = entry,
                 peerDisplayName = entry.resolvePeerDisplayName(devicesById),
-                inlineFeedback = feedback.current,
-                onDismissInlineFeedback = feedback::dismiss,
+                inlineFeedback = detailFeedback.current,
+                onDismissInlineFeedback = detailFeedback::dismiss,
                 onLoadTextContent = repository::loadTextContent,
                 onCopyDisplayedText = { content ->
                     if (interactions.current !== detail) return@HistoryDetailSheet
                     actions.copyText(entry, content) { message, isError ->
                         if (isError) {
-                            feedback.post(message, true)
+                            detailFeedback.post(message, true)
                         } else if (interactions.dismiss(detail)) {
                             postToastMessage(message)
                         }
                     }
                 },
-                onPrimaryAction = { target -> actions.performPrimaryAction(target, feedback::post) },
-                onOpenFileItem = { item -> actions.openFileItem(item, feedback::post) },
-                onShare = { target -> actions.shareEntry(target, feedback::post) },
-                onResend = { target ->
-                    if (interactions.current === detail) handleRequestResend(target)
+                onPrimaryAction = { withActiveDetail { actions.performPrimaryAction(it, detailFeedback::post) } },
+                onOpenFileItem = { item -> withActiveDetail { actions.openFileItem(item, detailFeedback::post) } },
+                onShare = { withActiveDetail { actions.shareEntry(it, detailFeedback::post) } },
+                onResend = { interactions.show(HistoryInteraction.Resend(detail)) },
+                onTogglePin = {
+                    withActiveDetail { target -> scope.launch { repository.setPinned(target.id, !target.isPinned) } }
                 },
-                onTogglePin = { target -> scope.launch { repository.setPinned(target.id, !target.isPinned) } },
-                onDelete = { target ->
-                    if (interactions.current === detail) interactions.show(HistoryInteraction.Delete(target.id))
-                },
+                onDelete = { interactions.show(HistoryInteraction.Delete(detail)) },
                 onOpenDiagnostics = { opId ->
                     if (interactions.dismiss(detail)) onOpenDiagnostics(opId)
                 },
@@ -544,14 +537,24 @@ internal fun HistoryScreen(
             )
         }
 
-        is HistoryInteraction.Delete -> HistoryDeleteConfirmDialog(
-            onConfirm = {
-                if (interactions.dismiss(modal)) scope.launch { repository.deleteEntry(modal.entryId) }
-            },
-            onDismiss = { interactions.dismiss(modal) },
-        )
+        is HistoryInteraction.Delete -> key(modal) {
+            HistoryDeleteConfirmDialog(
+                onConfirm = {
+                    interactions.confirm(modal) { entry -> scope.launch { repository.deleteEntry(entry.id) } }
+                },
+                onDismiss = { interactions.dismiss(modal) },
+            )
+        }
 
-        is HistoryInteraction.Resend -> {
+        // Devices can also disappear while the picker is already open.
+        is HistoryInteraction.Resend -> if (devices.isEmpty()) {
+            SideEffect {
+                if (interactions.dismiss(modal)) {
+                    val message = resources.getString(R.string.history_resend_no_devices)
+                    if (modal.parent != null) detailFeedback.post(message, true) else postToastMessage(message, true)
+                }
+            }
+        } else key(modal) {
             val summary = when (modal.entry.contentType) {
                 HistoryContentType.TEXT -> modal.entry.textPreview.orEmpty().take(RESEND_SUMMARY_LENGTH)
                 HistoryContentType.IMAGE, HistoryContentType.FILE -> modal.entry.filesPayload.firstItem?.name
@@ -562,9 +565,7 @@ internal fun HistoryScreen(
                 devices = devices,
                 contentSummary = summary,
                 onSelectDevice = { chosen ->
-                    if (interactions.dismiss(modal)) {
-                        actions.resendToDevice(modal.entry, chosen, ::postToastMessage)
-                    }
+                    interactions.confirm(modal) { entry -> actions.resendToDevice(entry, chosen, ::postToastMessage) }
                 },
                 onDismiss = { interactions.dismiss(modal) },
             )
@@ -641,7 +642,6 @@ private fun CenteredHistoryItem(
     onOpenSavedFolder: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
     onShare: (TransferHistoryEntry) -> Unit,
-    onResend: (TransferHistoryEntry) -> Unit,
     onTogglePin: (TransferHistoryEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -660,9 +660,9 @@ private fun CenteredHistoryItem(
                     onPrimaryAction = { onPrimaryAction(entry) },
                     onOpenSavedFolder = { onOpenSavedFolder(entry) },
                     onShare = { onShare(entry) },
-                    onResend = { onResend(entry) },
+                    onResend = { interactions.show(HistoryInteraction.Resend(HistoryEntrySource.Row(entry))) },
                     onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { interactions.show(HistoryInteraction.Delete(entry.id)) },
+                    onRequestDelete = { interactions.show(HistoryInteraction.Delete(HistoryEntrySource.Row(entry))) },
                 )
             },
             modifier = Modifier.centeredMaxContentWidth(),

@@ -19,6 +19,13 @@ internal sealed class HistoryMenuAnchor(val traceName: String) {
     data class Entry(val entryId: Long) : HistoryMenuAnchor("entry_menu")
 }
 
+// A confirmation takes its target from its source so it can't refer to a different row than its sheet.
+internal sealed interface HistoryEntrySource {
+    val entry: TransferHistoryEntry
+
+    class Row(override val entry: TransferHistoryEntry) : HistoryEntrySource
+}
+
 // Each opening owns its callbacks. Even reopening the same record must invalidate old work.
 internal sealed class HistoryInteraction(val traceName: String) {
     data object Browsing : HistoryInteraction("browsing")
@@ -28,10 +35,10 @@ internal sealed class HistoryInteraction(val traceName: String) {
         class Restore(val entryId: Long) : Lookup("restore")
     }
 
-    class Detail(entry: TransferHistoryEntry, val origin: Origin) : HistoryInteraction("detail") {
+    class Detail(entry: TransferHistoryEntry, val origin: Origin) : HistoryInteraction("detail"), HistoryEntrySource {
         enum class Origin { LIST, LOOKUP }
 
-        var entry by mutableStateOf(entry)
+        override var entry by mutableStateOf(entry)
             private set
 
         fun refreshFrom(row: TransferHistoryEntry) {
@@ -46,13 +53,21 @@ internal sealed class HistoryInteraction(val traceName: String) {
         }
     }
 
+    sealed class Overlay(traceName: String, val parent: Detail?) : HistoryInteraction(traceName)
+
     class Preview(
         val file: HistoryFileItem,
-        val parent: Detail?,
+        parent: Detail?,
         val incomingOpId: String?,
-    ) : HistoryInteraction("preview")
-    class Delete(val entryId: Long) : HistoryInteraction("delete")
-    class Resend(val entry: TransferHistoryEntry) : HistoryInteraction("resend")
+    ) : Overlay("preview", parent)
+
+    sealed class Confirmation(traceName: String, private val source: HistoryEntrySource) :
+        Overlay(traceName, source as? Detail) {
+        val entry get() = source.entry
+    }
+
+    class Delete(source: HistoryEntrySource) : Confirmation("delete", source)
+    class Resend(source: HistoryEntrySource) : Confirmation("resend", source)
     class Cleanup : HistoryInteraction("cleanup")
     class Clear : HistoryInteraction("clear")
 }
@@ -67,11 +82,13 @@ internal class HistoryInteractions(
     val detail: HistoryInteraction.Detail?
         get() = when (val open = current) {
             is HistoryInteraction.Detail -> open
-            is HistoryInteraction.Preview -> open.parent
+            is HistoryInteraction.Overlay -> open.parent
             else -> null
         }
 
     fun show(next: HistoryInteraction) {
+        if (next is HistoryInteraction.Overlay && next.parent != null && next.parent !== current) return
+        if (next is HistoryInteraction.Confirmation) traceConfirmation(next, "opened")
         if (next is HistoryInteraction.Lookup.Incoming) {
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
@@ -99,11 +116,36 @@ internal class HistoryInteractions(
     fun preview(file: HistoryFileItem, incomingOpId: String? = null) =
         show(HistoryInteraction.Preview(file, detail, incomingOpId))
 
-    // A dialog can still deliver an event while its window is being removed.
+    // A window can still deliver events after another opening of the very same record.
     fun dismiss(owner: HistoryInteraction): Boolean {
         if (current !== owner) return false
-        current = (owner as? HistoryInteraction.Preview)?.parent ?: HistoryInteraction.Browsing
+        current = (owner as? HistoryInteraction.Overlay)?.parent ?: HistoryInteraction.Browsing
+        if (owner is HistoryInteraction.Confirmation) traceConfirmation(owner, "dismissed")
         return true
+    }
+
+    // Committing retires the sheet as well, before any asynchronous delete or send can start.
+    fun confirm(owner: HistoryInteraction.Confirmation, action: (TransferHistoryEntry) -> Unit) {
+        if (current !== owner) {
+            traceConfirmation(owner, "superseded")
+            return
+        }
+        current = HistoryInteraction.Browsing
+        traceConfirmation(owner, "confirmed")
+        action(owner.entry)
+    }
+
+    private fun traceConfirmation(owner: HistoryInteraction.Confirmation, outcome: String) {
+        diagnostics.record(
+            level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
+            event = "ui.history.confirmation", opId = owner.entry.diagnosticOpId,
+            fields = mapOf(
+                "entryId" to owner.entry.id.toString(),
+                "action" to owner.traceName,
+                "source" to (owner.parent?.traceName ?: "list"),
+                "outcome" to outcome,
+            ),
+        )
     }
 
     suspend fun resolve(
