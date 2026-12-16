@@ -39,6 +39,18 @@ class ActionFeedbackTest {
     }
 
     @Test
+    fun narrowFeedbackReservesSpaceForEveryAvailableAction() {
+        val feedback = ActionFeedback(
+            id = 1, message = "saved", isError = true, diagnosticOpId = "latest",
+            copyTarget = FeedbackCopyTarget.HistoryText("latest", "preview"),
+            openTarget = FeedbackOpenTarget.History("latest"),
+            shareTarget = FeedbackShareTarget.Text("text"),
+        )
+        assertEquals(4, feedback.actionCount(canOpenDiagnostics = true))
+        assertEquals(3, feedback.actionCount(canOpenDiagnostics = false))
+    }
+
+    @Test
     fun clipboardFailureKeepsSavedFileActionsAndDiagnosticsRespectTheCurrentRoute() {
         val error = ActionFeedback(id = 1, message = "failed", isError = true)
         val saved = error.copy(shareTarget = FeedbackShareTarget.Files(emptyList(), "image/png"))

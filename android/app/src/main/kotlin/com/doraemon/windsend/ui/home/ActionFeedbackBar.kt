@@ -51,6 +51,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -102,14 +103,20 @@ data class ActionFeedback(
     val diagnosticOpId: String? = null,
     val copyTarget: FeedbackCopyTarget? = null,
 ) {
-    fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean {
-        // A clipboard error does not invalidate the saved file's Open and Share targets.
-        return copyTarget != null || openTarget != null || shareTarget != null ||
-            (diagnosticOpId != null && canOpenDiagnostics)
+    fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean = actionCount(canOpenDiagnostics) > 0
+
+    // A clipboard error does not invalidate the saved file's Open and Share targets.
+    internal fun actionCount(canOpenDiagnostics: Boolean): Int {
+        var count = 0
+        if (copyTarget != null) count++
+        if (openTarget != null) count++
+        if (shareTarget != null) count++
+        if (diagnosticOpId != null && canOpenDiagnostics) count++
+        return count
     }
 }
 
-internal class CopyReview(val count: Int, val open: () -> Unit)
+internal class FeedbackReviewAction(val selection: FeedbackReview, val open: () -> Unit)
 
 internal class FeedbackActions(
     val onCopy: (FeedbackCopyTarget) -> Unit,
@@ -117,7 +124,7 @@ internal class FeedbackActions(
     val onShare: (FeedbackShareTarget) -> Boolean,
     val onOpenDiagnostics: ((String) -> Unit)?,
     val onDismiss: () -> Unit,
-    val review: CopyReview? = null,
+    val review: FeedbackReviewAction? = null,
 )
 
 @Composable
@@ -143,7 +150,7 @@ internal fun homeFeedbackNeedsTitle(list: LazyListState, feedback: ActionFeedbac
     val requiredPx = with(LocalDensity.current) {
         val message = maxOf(CLOSE_SIZE, typography.bodyMedium.lineHeight.toDp() * BAR_MAX_LINES)
         val buttons = if (feedback.hasVisibleActions(canOpenDiagnostics = true)) {
-            ACTION_GAP + maxOf(MIN_ACTION_HEIGHT, typography.labelLarge.lineHeight.toDp() + BUTTON_PADDING * 2)
+            ACTION_GAP + maxOf(MIN_ACTION_SIZE, typography.labelLarge.lineHeight.toDp() + BUTTON_PADDING * 2)
         } else 0.dp
         (message + buttons + (BAR_MARGIN + BAR_PADDING) * 2).roundToPx()
     }
@@ -189,7 +196,8 @@ internal fun ActionFeedbackBar(
         modifier = modifier,
     ) {
         val current = feedback ?: lastRenderedFeedback ?: return@AnimatedVisibility
-        val actionable = current.hasVisibleActions(actions.onOpenDiagnostics != null)
+        val actionCount = current.actionCount(actions.onOpenDiagnostics != null)
+        val actionable = actionCount > 0
         FeedbackSurface(
             feedback = current,
             modifier = Modifier.centeredMaxContentWidth().padding(horizontal = 16.dp, vertical = BAR_MARGIN),
@@ -199,11 +207,12 @@ internal fun ActionFeedbackBar(
             ) {
                 FeedbackRow(current, actions, actionColor, maxLines = BAR_MAX_LINES)
                 if (actionable) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = ACTION_GAP, end = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                    ) {
-                        FeedbackButtons(current, actions, actionColor, showLabels = true)
+                    // A wrapped button would exceed the space reserved above the device cards.
+                    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = ACTION_GAP, end = 4.dp)) {
+                        val showLabels = maxWidth / LocalDensity.current.fontScale >= LABELED_ACTION_WIDTH * actionCount
+                        Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FeedbackButtons(current, actions, actionColor, showLabels)
+                        }
                     }
                 }
             }
@@ -218,8 +227,17 @@ internal fun FeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions) {
         modifier = Modifier.heightIn(max = TITLE_HEIGHT).padding(end = 8.dp),
     ) { actionColor ->
         BoxWithConstraints {
-            val showLabels = maxWidth >= LABELED_ACTIONS_MIN_WIDTH
-            val compact = maxWidth < COMPACT_TITLE_WIDTH || LocalDensity.current.fontScale > 1f
+            val count = feedback.actionCount(actions.onOpenDiagnostics != null) + if (actions.review == null) 0 else 1
+            val fontScale = LocalDensity.current.fontScale
+            if (count > 0 && maxWidth < MIN_INLINE_TEXT_WIDTH * fontScale + MIN_ACTION_SIZE * count + CLOSE_SIZE) {
+                StackedFeedbackTitle(feedback, actions, actionColor)
+                return@BoxWithConstraints
+            }
+            val showLabels = maxWidth / fontScale >= maxOf(
+                LABELED_ACTIONS_MIN_WIDTH, MIN_INLINE_TEXT_WIDTH + LABELED_ACTION_WIDTH * count + CLOSE_SIZE,
+            )
+            val compact = maxWidth < COMPACT_TITLE_WIDTH || fontScale > 1f ||
+                (!showLabels && actions.review != null && count > 1)
             FeedbackRow(
                 feedback, actions, actionColor, maxLines = 2,
                 modifier = Modifier.padding(start = 12.dp, end = if (compact) 6.dp else 12.dp),
@@ -227,6 +245,27 @@ internal fun FeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions) {
             ) {
                 FeedbackButtons(feedback, actions, actionColor, showLabels)
             }
+        }
+    }
+}
+
+// The title has fixed height. When icons would consume the whole row, share the width
+// between them below the message to keep the latest result visible.
+@Composable
+private fun StackedFeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions, color: Color) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            feedback.message, modifier = Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val slot = Modifier.weight(1f, fill = false)
+            FeedbackButtons(feedback, actions, color, showLabels = false, modifier = slot)
+            FeedbackControls(actions, color, compact = true, modifier = slot)
         }
     }
 }
@@ -285,25 +324,46 @@ private fun FeedbackRow(
             modifier = Modifier.weight(1f),
         )
         actions()
-        feedbackActions.review?.let { review ->
-            val label = pluralStringResource(R.plurals.feedback_review_copies, review.count, review.count)
-            if (compact || LocalDensity.current.fontScale > 1f) {
-                IconButton(onClick = review.open) {
-                    BadgedBox(badge = { Badge { Text(review.count.toString()) } }) {
-                        Icon(painterResource(R.drawable.ic_history), label, tint = actionColor)
-                    }
-                }
-            } else {
-                TextButton(onClick = review.open) { Text(label, color = actionColor) }
+        FeedbackControls(feedbackActions, actionColor, compact || LocalDensity.current.fontScale > 1f)
+    }
+}
+
+@Composable
+private fun FeedbackControls(actions: FeedbackActions, color: Color, compact: Boolean, modifier: Modifier = Modifier) {
+    actions.review?.let { review -> ReviewButton(review, color, compact, modifier) }
+    IconButton(onClick = actions.onDismiss, modifier = modifier.size(CLOSE_SIZE)) {
+        Icon(
+            imageVector = Icons.Outlined.Close,
+            contentDescription = stringResource(R.string.common_close),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun ReviewButton(review: FeedbackReviewAction, color: Color, compact: Boolean, modifier: Modifier) {
+    val failures = review.selection.failures.size
+    val copies = review.selection.copies.size
+    val label = when {
+        failures == 0 -> pluralStringResource(R.plurals.feedback_review_copies, copies, copies)
+        copies == 0 -> pluralStringResource(R.plurals.feedback_review_failures, failures, failures)
+        else -> stringResource(
+            R.string.feedback_review_both,
+            pluralStringResource(R.plurals.feedback_review_failures, failures, failures),
+            pluralStringResource(R.plurals.feedback_review_copies, copies, copies),
+        )
+    }
+    if (compact) {
+        IconButton(onClick = review.open, modifier = modifier) {
+            // The badge counts only the category represented by the icon.
+            val count = if (failures > 0) failures else copies
+            BadgedBox(badge = { Badge { Text(count.toString()) } }) {
+                if (failures > 0) Icon(Icons.Outlined.Warning, label, tint = color)
+                else Icon(painterResource(R.drawable.ic_history), label, tint = color)
             }
         }
-        IconButton(onClick = feedbackActions.onDismiss, modifier = Modifier.size(CLOSE_SIZE)) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = stringResource(R.string.common_close),
-                modifier = Modifier.size(18.dp),
-            )
-        }
+    } else {
+        TextButton(onClick = review.open) { Text(label, color = color, textAlign = TextAlign.Center) }
     }
 }
 
@@ -313,6 +373,7 @@ internal fun FeedbackButtons(
     actions: FeedbackActions,
     color: Color,
     showLabels: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     @Composable
     fun Action(label: String, onClick: () -> Unit, icon: @Composable (String?) -> Unit) {
@@ -327,7 +388,7 @@ internal fun FeedbackButtons(
                 Text(label)
             }
         } else {
-            IconButton(onClick = onClick) { icon(label) }
+            IconButton(onClick = onClick, modifier = modifier) { icon(label) }
         }
     }
 
@@ -360,11 +421,13 @@ private const val BAR_MAX_LINES = 3
 private val BAR_MARGIN = 10.dp
 private val BAR_PADDING = 10.dp
 private val CLOSE_SIZE = 32.dp
-private val MIN_ACTION_HEIGHT = 48.dp
+private val MIN_ACTION_SIZE = 48.dp
 private val BUTTON_PADDING = 4.dp
 private val ACTION_GAP = 2.dp
 private val TITLE_HEIGHT = 56.dp
 private val COMPACT_TITLE_WIDTH = 320.dp
+private val MIN_INLINE_TEXT_WIDTH = 128.dp
+private val LABELED_ACTION_WIDTH = 112.dp
 private val LABELED_ACTIONS_MIN_WIDTH = 600.dp
 private const val SIMPLE_DURATION_MS: Long = 3_500L
 private const val ACTIONABLE_DURATION_MS: Long = 6_500L

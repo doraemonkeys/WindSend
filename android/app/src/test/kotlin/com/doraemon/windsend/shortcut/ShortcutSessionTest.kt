@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
@@ -7,6 +8,7 @@ import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
@@ -19,6 +21,7 @@ import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
 import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +42,7 @@ class ShortcutSessionTest {
     private val actions = mutableListOf<Pair<TransferDirection, ClipboardRequest>>()
     private val routed = mutableListOf<TransferId>()
     private val pushes = mutableListOf<LocalClipboardContent>()
-    private val backgroundResults = mutableListOf<ClipboardOutcome>()
+    private val backgroundResults = mutableListOf<AppCompletion.Clipboard>()
     private var local = LocalClipboardContent.Text("original")
     private val remembered = mutableListOf<String>()
     private var reads = 0
@@ -80,7 +83,7 @@ class ShortcutSessionTest {
                 release = { backgroundVisible = false },
             )
         },
-        reportBackground = { backgroundResults += it.result },
+        reportBackground = { backgroundResults += it },
         diagnostics = DiagnosticRecorder(),
         nowMillis = { now },
     )
@@ -350,8 +353,32 @@ class ShortcutSessionTest {
         session.close()
         reply.complete(ClipboardActionResult.Pushed)
         yield()
-        assertEquals(listOf(ClipboardOutcome.Pushed), backgroundResults)
+        assertEquals(ClipboardOutcome.Pushed, backgroundResults.single().result)
         assertEquals(ShortcutState.Background, session.state.value)
+    }
+
+    @Test
+    fun backgroundFailureKeepsTheRequestedDirectionPeerAndOriginalTrace() = runTest {
+        for (shortcut in listOf(automatic, direct)) {
+            val reply = CompletableDeferred<ClipboardActionResult>()
+            var startedOpId: String? = null
+            val session = session(shortcut) {
+                startedOpId = currentDiagnosticOpId()
+                reply.await()
+            }
+            session.focusChanged(true)
+            yield()
+            session.handoff(HandoffTrigger.WINDOW_LEAVING)
+            reply.completeExceptionally(SocketTimeoutException())
+            yield()
+            val completion = backgroundResults.single()
+            val error = completion.result as ClipboardOutcome.Error
+            assertEquals(startedOpId, completion.opId)
+            assertEquals(desktop.name, completion.peer)
+            assertEquals(shortcut.direction, error.direction)
+            assertEquals(R.string.err_timeout, error.reason.resourceId)
+            backgroundResults.clear()
+        }
     }
 
     @Test

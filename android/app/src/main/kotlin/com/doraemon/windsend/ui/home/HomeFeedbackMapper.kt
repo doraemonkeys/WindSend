@@ -17,6 +17,8 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
 
+internal data class FailureDetails(val title: String, val reason: String)
+
 /**
  * Maps domain outcomes into concise, actionable [ActionFeedback] models so [HomeScreen] stays
  * focused on layout and interaction orchestration.
@@ -96,12 +98,7 @@ internal object HomeFeedbackMapper {
                 ActionFeedback(id = 0L, message = resources.getString(msgRes, name))
             }
 
-            is TransferOutcome.Failed -> ActionFeedback(
-                id = 0L,
-                message = UserErrorMessageMapper.formatTransferFailure(resources, outcome),
-                isError = true,
-                diagnosticOpId = outcome.diagnosticOpId,
-            )
+            is TransferOutcome.Failed -> fromFailure(resources, FailedCompletion.Files(outcome))
         }
     }
 
@@ -126,16 +123,46 @@ internal object HomeFeedbackMapper {
                 isError = true,
             )
             is FeedbackMessage.Failed -> fromError(resources, message.error, message.opId)
+            is FailedCompletion -> fromFailure(resources, message)
         }
-        val earlier = entry.earlier ?: return feedback.copy(id = entry.id)
-        val summary = if (earlier.failures == 0) {
+        val earlier = entry.earlier
+        // The review button already counts failures. Keep the whole message area for the
+        // latest result when there are no other outcomes to summarize.
+        val summary = if (earlier == null || earlier.count == earlier.failures.size) feedback.message else {
             resources.getQuantityString(R.plurals.feedback_batch_more, earlier.count, feedback.message, earlier.count)
-        } else {
-            resources.getQuantityString(
-                R.plurals.feedback_batch_failures, earlier.count, feedback.message, earlier.count, earlier.failures,
-            )
         }
         return feedback.copy(id = entry.id, message = summary)
+    }
+
+    fun failureDetails(resources: Resources, failure: FailedCompletion): FailureDetails {
+        val peer = failure.peer?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.transfer_target_device)
+        val upload = failure.direction == TransferDirection.UPLOAD
+        return when (failure) {
+            is FailedCompletion.Files -> FailureDetails(
+                title = resources.getString(
+                    if (upload) R.string.transfer_result_upload_failed_title else R.string.transfer_result_download_failed_title,
+                    peer,
+                ),
+                reason = UserErrorMessageMapper.formatTransferFailure(resources, failure.outcome),
+            )
+            is FailedCompletion.Clipboard -> FailureDetails(
+                title = resources.getString(
+                    R.string.clipboard_peer_result, peer,
+                    resources.getString(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed),
+                ),
+                reason = failure.error.reason.resolve(resources),
+            )
+        }
+    }
+
+    private fun fromFailure(resources: Resources, failure: FailedCompletion): ActionFeedback {
+        val details = failureDetails(resources, failure)
+        return ActionFeedback(
+            id = 0L,
+            message = resources.getString(R.string.feedback_failure_detail, details.title, details.reason),
+            isError = true,
+            diagnosticOpId = failure.diagnosticOpId,
+        )
     }
 
     private fun fromReceipt(

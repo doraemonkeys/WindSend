@@ -60,12 +60,13 @@ import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
 import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
-import com.doraemon.windsend.ui.home.CopyReview
 import com.doraemon.windsend.ui.home.FeedbackActions
+import com.doraemon.windsend.ui.home.FeedbackReview
+import com.doraemon.windsend.ui.home.FeedbackReviewAction
+import com.doraemon.windsend.ui.home.FeedbackReviewDialog
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
-import com.doraemon.windsend.ui.home.InterruptedCopyDialog
 import com.doraemon.windsend.ui.home.MainActionSession
 import com.doraemon.windsend.ui.home.open
 import com.doraemon.windsend.ui.home.share
@@ -179,17 +180,21 @@ internal fun MainAppContent(
         navigateBack(route)
     }
 
-    var reviewingCopies by remember(route) { mutableStateOf(false) }
-    val reviewCopies = { reviewingCopies = actions.interruptedCopies.isNotEmpty() }
-    if (reviewingCopies && actions.interruptedCopies.isNotEmpty()) {
-        InterruptedCopyDialog(
-            copies = actions.interruptedCopies,
+    val openDiagnostics: ((String) -> Unit)? = if (route is AppRoute.Diagnostics) null else { opId ->
+        onRouteChange(AppRoute.Diagnostics(initialQuery = opId, returnRoute = route))
+    }
+    var reviewing by retain(route) { mutableStateOf<FeedbackReview?>(null) }
+    reviewing?.let { selection ->
+        FeedbackReviewDialog(
+            review = selection,
+            availableCopies = actions.interruptedCopies,
+            onOpenDiagnostics = openDiagnostics,
             onCopy = actions::copyInterrupted,
             onOpenHistory = { opId ->
                 val parent = (route as? AppRoute.TransferHistory)?.returnRoute ?: route
                 onRouteChange(AppRoute.TransferHistory(returnRoute = parent, incomingOpId = opId))
             },
-            onDismiss = { reviewingCopies = false },
+            onDismiss = { reviewing = null },
         )
     }
     val feedbackActions = FeedbackActions(
@@ -221,17 +226,11 @@ internal fun MainAppContent(
             }
             shared
         },
-        onOpenDiagnostics = if (route !is AppRoute.Diagnostics) {
-            { opId ->
-                onRouteChange(
-                    AppRoute.Diagnostics(initialQuery = opId, returnRoute = route),
-                )
-            }
-        } else {
-            null
-        },
+        onOpenDiagnostics = openDiagnostics,
         onDismiss = { actions.dismiss(entry) },
-        review = actions.reviewCount.takeIf { it > 0 }?.let { CopyReview(it, reviewCopies) },
+        review = actions.review?.let { selection ->
+            FeedbackReviewAction(selection) { if (actions.feedback === entry) reviewing = selection }
+        },
     )
     FeedbackTimeout(activeFeedback, feedbackActions) { actions.expire(entry) }
 
@@ -297,7 +296,7 @@ internal fun MainAppContent(
                         },
                         onSelectColorSeed = settingsStore::updateColorSeed,
                         onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
-                        onReviewCopies = reviewCopies,
+                        onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), actions.interruptedCopies) },
                         onOpenHistory = {
                             onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Home))
                         },

@@ -1,5 +1,7 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.R
+import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
@@ -9,17 +11,25 @@ import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.PrimaryClipMetadata
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
+import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.platform.publishIfCurrent
 import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.runtime.AppCompletion
 import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardReceiver
 import com.doraemon.windsend.runtime.ClipboardRequest
+import com.doraemon.windsend.transfer.CompletedTransfer
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.OwnedTransfer
+import com.doraemon.windsend.transfer.TransferCompletionEvent
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
+import com.doraemon.windsend.transfer.TransferOutcome
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -92,18 +102,132 @@ class MainActionSessionTest {
         val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
         val batch = listOf(
             AppCompletion.Clipboard("a", peer.name, archived),
-            AppCompletion.Clipboard("b", peer.name, ClipboardOutcome.Error(IOException("offline"))),
+            AppCompletion.Clipboard(
+                "b", "Office", ClipboardOutcome.Error(
+                    TransferDirection.DOWNLOAD, UserErrorMessageMapper.describeThrowable(IOException("offline")),
+                ),
+            ),
             AppCompletion.Clipboard("c", peer.name, archived),
             AppCompletion.Clipboard("d", peer.name, ClipboardOutcome.Pushed),
         )
         actions.showCompletions(batch) { error("unexpected file") }
         assertEquals(FeedbackMessage.Pushed(peer.name), actions.feedback?.message)
-        assertEquals(EarlierResults(count = 3, failures = 1), actions.feedback?.earlier)
-        assertEquals(2, actions.reviewCount)
+        assertEquals(3, actions.feedback?.earlier?.count)
+        val review = checkNotNull(actions.review)
+        val failed = review.failures.single() as FailedCompletion.Clipboard
+        assertEquals("Office", failed.peer)
+        assertEquals(TransferDirection.DOWNLOAD, failed.direction)
+        assertEquals("b", failed.diagnosticOpId)
+        assertEquals(R.string.err_io_source, failed.error.reason.resourceId)
+        assertEquals(listOf("c", "a"), review.copies.map { it.target.opId })
         assertEquals(1L, actions.feedback?.id)
         actions.dismiss(actions.feedback)
         assertNull(actions.feedback)
         assertEquals(listOf("c", "a"), actions.interruptedCopies.map { it.target.opId })
+        actions.close()
+    }
+
+    private fun file(id: String, outcome: TransferOutcome) =
+        AppCompletion.Files(TransferCompletionEvent(TransferId(id), outcome))
+
+    private val uploadFailure = TransferOutcome.Failed(
+        "id", "Office", TransferDirection.UPLOAD, errorKind = DiagnosticErrorKind.TIMEOUT, diagnosticOpId = "upload",
+    )
+
+    private val clipboardError = ClipboardOutcome.Error(
+        TransferDirection.UPLOAD, UserErrorMessageMapper.describeThrowable(IOException()),
+    )
+
+    @Test
+    fun earlierFailuresKeepTheirOwnDiagnosticsAndOnlyTheLatestFileBuildsActions() {
+        val actions = session()
+        val download = TransferOutcome.Success(
+            "laptop", "Laptop", TransferDirection.DOWNLOAD,
+            CompletedTransfer.Downloaded(
+                DownloadResult(
+                    fileCount = 1, createdDirectoryCount = 0, totalBytes = 10, elapsedMs = 1,
+                    averageBytesPerSecond = 1, peakConnections = 1, reusedSessions = 0,
+                    connectionMode = ConnectionMode.DIRECT, savedItems = emptyList(),
+                ),
+                DownloadClipboardResult.FAILED,
+            ),
+        )
+        val latest = ActionFeedback(
+            id = 0L, message = "saved", isError = true,
+            openTarget = FeedbackOpenTarget.SavedDirectory(null, false),
+            shareTarget = FeedbackShareTarget.Files(emptyList(), "image/png"),
+        )
+        val batch = listOf(
+            file("a", uploadFailure),
+            AppCompletion.Clipboard("shortcut", "Desk", clipboardError),
+            file("b", uploadFailure.copy(direction = TransferDirection.DOWNLOAD, diagnosticOpId = "download")),
+            file("c", uploadFailure.copy(deviceName = null, diagnosticOpId = " ")),
+            file("d", TransferOutcome.Cancelled("id", "Office", TransferDirection.DOWNLOAD)),
+            file("e", download),
+        )
+        var mappings = 0
+        actions.showCompletions(batch) {
+            mappings++
+            assertSame(download, it)
+            latest
+        }
+        assertEquals(1, mappings)
+        assertSame(latest, (actions.feedback?.message as FeedbackMessage.Ready).feedback)
+        val review = checkNotNull(actions.review)
+        assertTrue(review.copies.isEmpty())
+        assertEquals(listOf("Office", "Desk", "Office", null), review.failures.map { it.peer })
+        assertEquals(listOf("upload", "shortcut", "download", null), review.failures.map { it.diagnosticOpId })
+        val failed = review.failures[2] as FailedCompletion.Files
+        assertEquals(TransferDirection.DOWNLOAD, failed.direction)
+        assertEquals(DiagnosticErrorKind.TIMEOUT, failed.outcome.errorKind)
+        actions.expire(actions.feedback)
+        assertNull(actions.review)
+        actions.postFeedback(ActionFeedback(0L, "another result"))
+        assertNull(actions.review)
+        assertEquals("shortcut", review.failures[1].diagnosticOpId)
+        actions.close()
+    }
+
+    @Test
+    fun latestFailureKeepsItsOwnPeerAndIsNeverRepeatedInTheEarlierList() {
+        val actions = session()
+        val latest = AppCompletion.Clipboard("new", "Home", clipboardError)
+        actions.showCompletions(listOf(file("old", uploadFailure), latest)) { error("earlier file mapped") }
+        val failure = actions.feedback?.message as FailedCompletion.Clipboard
+        assertEquals("Home", failure.peer)
+        assertEquals(TransferDirection.UPLOAD, failure.direction)
+        assertEquals("new", failure.diagnosticOpId)
+        val selection = checkNotNull(actions.review)
+        actions.showClipboardCompletion(latest)
+        assertNull(actions.review)
+        assertEquals("upload", selection.failures.single().diagnosticOpId)
+        actions.close()
+    }
+
+    @Test
+    fun failedClipboardWriteRemainsACopyChoiceAndDoesNotInflateFailureCounts() {
+        val actions = session()
+        val received = ClipboardOutcome.Received(
+            ClipboardReceipt.Received(RemoteClip.Text("reply"), ClipboardWriteResult.FAILED),
+        )
+        val latest = AppCompletion.Clipboard("latest", "Laptop", received)
+        actions.showCompletions(
+            listOf(
+                AppCompletion.Clipboard("empty", "Desk", ClipboardOutcome.EmptyLocal),
+                AppCompletion.Clipboard("earlier", "Office", received),
+                file("transfer", uploadFailure),
+                latest,
+            ),
+        ) { error("earlier file mapped") }
+        val review = checkNotNull(actions.review)
+        assertEquals("upload", review.failures.single().diagnosticOpId)
+        assertEquals("earlier", review.copies.single().target.opId)
+        assertEquals("latest", (actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget?.opId)
+        actions.onHistoryCopied("earlier")
+        assertTrue(checkNotNull(actions.review).copies.isEmpty())
+        assertEquals("upload", actions.review?.failures?.single()?.diagnosticOpId)
+        actions.dismiss(actions.feedback)
+        assertNull(actions.review)
         actions.close()
     }
 
@@ -252,12 +376,12 @@ class MainActionSessionTest {
         val newest = actions.feedback
         actions.dismiss(skipped)
         assertSame(newest, actions.feedback)
-        assertEquals(1, actions.reviewCount)
+        assertEquals(1, actions.review?.copies?.size)
         actions.dismiss(newest)
         assertNull(actions.feedback)
         assertEquals("a", actions.interruptedCopies.single().target.opId)
         actions.postFeedback(ActionFeedback(0L, "unrelated"))
-        assertEquals(0, actions.reviewCount)
+        assertNull(actions.review)
         actions.expire(actions.feedback)
         assertNull(actions.feedback)
         actions.close()
@@ -423,12 +547,12 @@ class MainActionSessionTest {
         actions.showClipboardCompletion(AppCompletion.Clipboard("first", "Laptop", pending))
         actions.showClipboardCompletion(AppCompletion.Clipboard("second", "Work", pending))
         val active = actions.feedback
-        assertEquals(1, actions.reviewCount)
+        assertEquals(1, actions.review?.copies?.size)
         val stale = actions.interruptedCopies.single()
         actions.onHistoryCopied("first")
         actions.copyInterrupted(stale)
         assertTrue(actions.interruptedCopies.isEmpty())
-        assertEquals(0, actions.reviewCount)
+        assertNull(actions.review)
         assertSame(active, actions.feedback)
         actions.onHistoryCopied("second")
         actions.expire(active)

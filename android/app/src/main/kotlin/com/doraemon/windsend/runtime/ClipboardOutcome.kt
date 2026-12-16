@@ -4,9 +4,11 @@ import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.platform.UserErrorMessage
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
+import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
@@ -17,7 +19,7 @@ internal sealed class ClipboardOutcome(val status: ClipboardStatus) {
     sealed class Immediate(status: ClipboardStatus) : ClipboardOutcome(status)
     data object Pushed : Immediate(ClipboardStatus.SUCCESS)
     data object EmptyLocal : Immediate(ClipboardStatus.EMPTY)
-    data class Error(val cause: Exception) : Immediate(ClipboardStatus.FAILURE)
+    data class Error(val direction: TransferDirection, val reason: UserErrorMessage) : Immediate(ClipboardStatus.FAILURE)
     data class Received(val receipt: ClipboardReceipt) : Immediate(
         when (receipt) {
             ClipboardReceipt.Empty -> ClipboardStatus.EMPTY
@@ -32,7 +34,7 @@ internal sealed class ClipboardOutcome(val status: ClipboardStatus) {
     fun message(resources: Resources): String = when (this) {
         Pushed -> resources.getString(R.string.shortcut_pushed)
         EmptyLocal -> resources.getString(R.string.device_push_empty_clipboard)
-        is Error -> UserErrorMessageMapper.formatThrowable(resources, cause)
+        is Error -> reason.resolve(resources)
         is Received -> resources.getString(receipt.messageId())
         is TransferFailed -> UserErrorMessageMapper.formatTransferFailure(resources, outcome)
         is Files -> when (val completed = outcome.completed) {

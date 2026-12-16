@@ -59,8 +59,6 @@ internal sealed interface FeedbackMessage {
     data class Failed(val error: Throwable, val opId: String) : FeedbackMessage
 }
 
-internal data class EarlierResults(val count: Int, val failures: Int)
-
 internal data class FeedbackEntry(
     val id: Long,
     val message: FeedbackMessage,
@@ -93,8 +91,12 @@ internal class MainActionSession(
         private set
 
     val interruptedCopies get() = recoveries.items
-    val reviewCount: Int
-        get() = if (feedback?.id == reviewForEntry && reviewForEntry != null) interruptedCopies.size else 0
+    val review: FeedbackReview?
+        get() {
+            val entry = feedback ?: return null
+            val copies = if (entry.id == reviewForEntry) interruptedCopies else emptyList()
+            return FeedbackReview.of(entry.earlier?.failures.orEmpty(), copies)
+        }
 
     fun runningAction(deviceId: String): HomeAction? = running[deviceId]
 
@@ -117,7 +119,7 @@ internal class MainActionSession(
         is ClipboardOutcome.Received -> FeedbackMessage.Clipboard(
             outcome.receipt, opId, ClipboardOrigin.Shortcut(peer),
         )
-        is ClipboardOutcome.Error -> FeedbackMessage.Failed(outcome.cause, opId)
+        is ClipboardOutcome.Error -> FailedCompletion.Clipboard(peer, outcome, opId)
     }
 
     private fun post(message: FeedbackMessage, prior: List<AppCompletion> = emptyList()) {
@@ -131,19 +133,40 @@ internal class MainActionSession(
             if (recoveries.keep(result, reason)) reviewForEntry = entryId
         }
         if (previous != null) interrupt(previous, "replaced")
-        var failures = 0
-        for (completion in prior) {
+        val summary = summarize(prior) { interrupt(it, "batch") }
+        feedback = FeedbackEntry(entryId, message, summary)
+        summary?.failures?.forEach { failure ->
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
+                event = "ui.feedback.failure_grouped", opId = failure.diagnosticOpId,
+                fields = mapOf(
+                    "entry" to entryId.toString(), "direction" to failure.direction.name,
+                    "earlier" to summary.count.toString(), "failures" to summary.failures.size.toString(),
+                ),
+            )
+        }
+    }
+
+    // Prior successes must not build file actions or compete with the current result for the bar.
+    private inline fun summarize(
+        prior: List<AppCompletion>,
+        onReceipt: (FeedbackMessage.Clipboard) -> Unit,
+    ): EarlierResults? {
+        if (prior.isEmpty()) return null
+        val failures = prior.mapNotNull { completion ->
             when (completion) {
-                is AppCompletion.Files -> if (completion.event.outcome is TransferOutcome.Failed) failures++
+                is AppCompletion.Files -> (completion.event.outcome as? TransferOutcome.Failed)?.let(FailedCompletion::Files)
                 is AppCompletion.Clipboard -> when (val result = completion.toMessage()) {
-                    is FeedbackMessage.Clipboard -> interrupt(result, "batch")
-                    is FeedbackMessage.Failed -> failures++
-                    else -> Unit
+                    is FailedCompletion -> result
+                    is FeedbackMessage.Clipboard -> {
+                        onReceipt(result)
+                        null
+                    }
+                    else -> null
                 }
             }
         }
-        val summary = if (prior.isEmpty()) null else EarlierResults(prior.size, failures)
-        feedback = FeedbackEntry(entryId, message, summary)
+        return EarlierResults(prior.size, failures)
     }
 
     fun onHistoryCopied(opId: String) {

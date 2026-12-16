@@ -20,10 +20,14 @@
         <item quantity="one">%1$s · %2$d other result</item>
         <item quantity="other">%1$s · %2$d other results</item>
     </plurals>
-    <plurals name="feedback_batch_failures">
-        <item quantity="one">%1$s · %2$d other result (%3$d failed)</item>
-        <item quantity="other">%1$s · %2$d other results (%3$d failed)</item>
+    <string name="feedback_failure_detail">%1$s · %2$s</string>
+    <string name="feedback_earlier_results">Earlier results</string>
+    <string name="feedback_earlier_failures">Failed operations</string>
+    <plurals name="feedback_review_failures">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
     </plurals>
+    <string name="feedback_review_both">%1$s\n%2$s</string>
     <string name="history_result_missing">This transfer record is no longer available</string>
 
     <!-- Launcher shortcuts -->

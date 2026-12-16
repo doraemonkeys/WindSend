@@ -242,8 +242,11 @@ internal class ShortcutSession(
                     UserErrorMessageMapper.classifyErrorKind(error), "shortcut.failed",
                     fields = mapOf("errorType" to error.javaClass.simpleName),
                 )
-                if (device != null) finish(device, ClipboardOutcome.Error(error))
-                else if (current.value != ShortcutState.Closed) current.value = ShortcutState.LoadFailed(target)
+                if (device != null) {
+                    finish(device, ClipboardOutcome.Error(shortcut.direction, UserErrorMessageMapper.describeThrowable(error)))
+                } else if (current.value != ShortcutState.Closed) {
+                    current.value = ShortcutState.LoadFailed(target)
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.doraemon.windsend.transfer
 
+import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
@@ -7,6 +8,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.platform.UserErrorMessage
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.RouteResponseHead
@@ -143,7 +145,9 @@ class TransferCompletionRouterAndErrorClassificationTest {
         assertEquals(ClipboardDestination.HOME, small.copy(result = ClipboardOutcome.Pushed).tapDestination())
         assertEquals(
             ClipboardDestination.DIAGNOSTICS,
-            small.copy(result = ClipboardOutcome.Error(IOException("offline"))).tapDestination(),
+            small.copy(
+                result = ClipboardOutcome.Error(TransferDirection.DOWNLOAD, UserErrorMessageMapper.describeThrowable(IOException())),
+            ).tapDestination(),
         )
         router.route(large)
         router.route(small)
@@ -151,6 +155,29 @@ class TransferCompletionRouterAndErrorClassificationTest {
         val reference = ClipboardReceipt.TextReference(write, "?".repeat(40) + "…")
         assertEquals(large.copy(result = ClipboardOutcome.Received(reference)), queued.first())
         assertEquals(small, queued.last())
+    }
+
+    @Test
+    fun deferredErrorsPreserveSpecificGuidanceAndOnlyUserFacingArguments() {
+        val unconfirmed = ProtocolException.UnconfirmedClipboardWrite(
+            ProtocolException.UnconfirmedClipboardWrite.Operation.PUSH_TEXT,
+            ProtocolException.UnconfirmedClipboardWrite.Phase.RESPONSE,
+            ProtocolException.Timeout("internal detail"),
+        )
+        assertEquals(
+            UserErrorMessage(R.string.err_text_delivery_unconfirmed),
+            UserErrorMessageMapper.describeThrowable(unconfirmed),
+        )
+        assertEquals(
+            UserErrorMessage(R.string.err_auth_unauthorized),
+            UserErrorMessageMapper.describeThrowable(
+                ProtocolException.RequestRejected(RouteResponseHead.HTTP_UNAUTHORIZED, "internal detail"),
+            ),
+        )
+        assertEquals(
+            UserErrorMessage(R.string.err_clipboard_image_too_large, 64),
+            UserErrorMessageMapper.describeThrowable(ClipboardImageTooLargeException(70L * 1024 * 1024, 64 * 1024 * 1024)),
+        )
     }
 
     @Test

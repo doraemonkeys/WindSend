@@ -14,9 +14,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,20 +26,46 @@ import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.runtime.clipboardPreview
 
 @Composable
-internal fun InterruptedCopyDialog(
-    copies: List<InterruptedCopy>,
+internal fun FeedbackReviewDialog(
+    review: FeedbackReview,
+    availableCopies: List<InterruptedCopy>,
+    onOpenDiagnostics: ((String) -> Unit)?,
     onCopy: (InterruptedCopy) -> Unit,
     onOpenHistory: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // A new result must not move a different Copy button under the user's finger.
-    val selection = remember { copies }
+    val mixed = review.failures.isNotEmpty() && review.copies.isNotEmpty()
+    val title = when {
+        mixed -> R.string.feedback_earlier_results
+        review.failures.isNotEmpty() -> R.string.feedback_earlier_failures
+        else -> R.string.feedback_earlier_copies
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.feedback_earlier_copies)) },
+        title = { Text(stringResource(title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                selection.forEachIndexed { index, item ->
+                if (mixed) SectionTitle(stringResource(R.string.feedback_earlier_failures))
+                review.failures.forEachIndexed { index, failure ->
+                    if (index != 0) HorizontalDivider()
+                    val details = HomeFeedbackMapper.failureDetails(LocalResources.current, failure)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Text(details.title, style = MaterialTheme.typography.titleSmall)
+                        Text(details.reason, style = MaterialTheme.typography.bodyMedium)
+                        val opId = failure.diagnosticOpId
+                        if (opId != null && onOpenDiagnostics != null) {
+                            TextButton(
+                                modifier = Modifier.align(Alignment.End),
+                                onClick = {
+                                    onDismiss()
+                                    onOpenDiagnostics(opId)
+                                },
+                            ) { Text(stringResource(R.string.feedback_action_diagnostics)) }
+                        }
+                    }
+                }
+                if (mixed) SectionTitle(stringResource(R.string.feedback_earlier_copies))
+                review.copies.forEachIndexed { index, item ->
                     if (index != 0) HorizontalDivider()
                     val target = item.target
                     val preview = when (target) {
@@ -69,7 +95,7 @@ internal fun InterruptedCopyDialog(
                             Icon(painterResource(R.drawable.ic_history), stringResource(R.string.home_menu_history))
                         }
                         TextButton(
-                            enabled = item in copies,
+                            enabled = item in availableCopies,
                             onClick = {
                                 onDismiss()
                                 onCopy(item)
@@ -80,5 +106,13 @@ internal fun InterruptedCopyDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+    )
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(
+        title, modifier = Modifier.padding(vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )
 }
