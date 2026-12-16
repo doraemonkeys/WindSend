@@ -26,7 +26,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShortcutFeedbackTest {
@@ -98,14 +97,13 @@ class ShortcutFeedbackTest {
         for (write in incompleteWrites) {
             val received = files(write)
             val completed = ShortcutState.Finished(peer, received)
-            assertFalse(completed.canRetry)
+            assertNull(completed.retry)
             assertFalse(completed.canSendCurrent)
             assertNotNull(received.localCopySource)
             assertEquals(ShortcutStatus.NOTICE, received.feedback().status)
             assertEquals(ShortcutPresentation.INTERACTIVE, received.feedback().presentation)
         }
         val failed = ClipboardOutcome.TransferFailed(TransferOutcome.Failed(peer.id, peer.name, TransferDirection.DOWNLOAD))
-        assertTrue(ShortcutState.Finished(peer, failed).canRetry)
         assertNull(failed.localCopySource)
         assertEquals(ShortcutStatus.FAILURE, failed.feedback().status)
         assertEquals(ShortcutPresentation.INTERACTIVE, failed.feedback().presentation)

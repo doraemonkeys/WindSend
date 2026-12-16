@@ -158,14 +158,14 @@ internal fun ShortcutOverlay(
                                 Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
                                 Detail(state.device.name)
                                 Detail(message)
-                                if (state.original == PushSource.URI) Detail(stringResource(R.string.shortcut_source_hint))
-                                if (state.canRetry) {
-                                    val retry = when (state.original) {
-                                        PushSource.TEXT -> R.string.shortcut_retry_original
-                                        PushSource.URI -> R.string.shortcut_retry_files
-                                        null -> R.string.common_retry
+                                state.retry?.let { retry ->
+                                    if (retry == ShortcutRetry.ORIGINAL_FILES) Detail(stringResource(R.string.shortcut_source_hint))
+                                    val label = when (retry) {
+                                        ShortcutRetry.FETCH -> R.string.common_retry
+                                        ShortcutRetry.ORIGINAL_TEXT -> R.string.shortcut_retry_original
+                                        ShortcutRetry.ORIGINAL_FILES -> R.string.shortcut_retry_files
                                     }
-                                    Actions(retry, onRetry, onDismiss)
+                                    Actions(label, onRetry, onDismiss)
                                 }
                                 if (state.canSendCurrent) TextButton(onClick = onSendCurrent) {
                                     Text(stringResource(R.string.shortcut_send_current))
@@ -181,12 +181,12 @@ internal fun ShortcutOverlay(
                             Text(stringResource(R.string.history_action_copy))
                         }
                         if (status == ShortcutStatus.NOTICE || fileActions != null ||
-                            (status == ShortcutStatus.FAILURE && !state.canRetry)
+                            (status == ShortcutStatus.FAILURE && state.retry == null)
                         ) {
                             TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
                         }
                     }
-                    ShortcutState.NoDevices, ShortcutState.Removed, is ShortcutState.LoadFailed -> {
+                    ShortcutState.NoDevices, ShortcutState.Removed, ShortcutState.LoadFailed -> {
                         ResultMark(ShortcutStatus.NOTICE)
                         Title(stringResource(direction.label))
                         Detail(
@@ -198,7 +198,7 @@ internal fun ShortcutOverlay(
                                 },
                             ),
                         )
-                        if (state is ShortcutState.LoadFailed) Actions(R.string.common_retry, onRetry, onDismiss)
+                        if (state == ShortcutState.LoadFailed) Actions(R.string.common_retry, onRetry, onDismiss)
                         else Actions(R.string.share_open_app, onOpenApp, onDismiss)
                     }
                     ShortcutState.Closed, ShortcutState.Background -> Unit

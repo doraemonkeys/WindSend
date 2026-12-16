@@ -33,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,7 +164,7 @@ class ShortcutSessionTest {
         yield()
         val failure = session.state.value as ShortcutState.Finished
         assertEquals(renamed, failure.device)
-        assertTrue(failure.canRetry)
+        assertEquals(ShortcutRetry.FETCH, failure.retry)
         assertFalse(failure.canSendCurrent)
         devices.value = DeviceStoreState.Ready(listOf(other))
         session.retry()
@@ -178,7 +179,7 @@ class ShortcutSessionTest {
         val session = session(reload = { devices.value = DeviceStoreState.Ready(emptyList()) })
         session.focusChanged(true)
         yield()
-        assertEquals(ShortcutState.LoadFailed(ShortcutTarget.Automatic), session.state.value)
+        assertEquals(ShortcutState.LoadFailed, session.state.value)
         session.retry()
         yield()
         assertEquals(ShortcutState.NoDevices, session.state.value)
@@ -239,7 +240,9 @@ class ShortcutSessionTest {
         }
         session.focusChanged(true)
         yield()
-        assertEquals(ShortcutState.Finished(desktop, ClipboardOutcome.TransferFailed(failed), PushSource.TEXT), session.state.value)
+        val failure = session.state.value as ShortcutState.Finished
+        assertEquals(ClipboardOutcome.TransferFailed(failed), failure.result)
+        assertEquals(ShortcutRetry.ORIGINAL_TEXT, failure.retry)
         local = LocalClipboardContent.Text("replacement")
         now++
         session.retry()
@@ -252,6 +255,150 @@ class ShortcutSessionTest {
     }
 
     @Test
+    fun retrySurvivesDeviceLoadFailuresWithoutReadingOrRedirecting() = runTest {
+        val original = local
+        var reloads = 0
+        val session = session(reload = {
+            if (++reloads == 1) throw IOException("unavailable")
+            devices.value = DeviceStoreState.Ready(listOf(other, desktop))
+        }) {
+            if (pushes.size == 1) throw IOException("offline")
+            ClipboardActionResult.Pushed
+        }
+        session.focusChanged(true)
+        yield()
+        local = LocalClipboardContent.Text("unrelated clip")
+        devices.value = DeviceStoreState.Failed
+        repeat(2) {
+            session.retry()
+            yield()
+            assertEquals(ShortcutState.LoadFailed, session.state.value)
+            assertEquals(1, actions.size)
+        }
+        session.retry()
+        yield()
+        assertEquals(2, reloads)
+        assertEquals(1, reads)
+        assertEquals(listOf(original, original), pushes)
+        assertEquals(listOf(desktop.id, desktop.id), actions.map { it.second.deviceId })
+        assertEquals(ShortcutState.Finished(desktop, ClipboardOutcome.Pushed), session.state.value)
+    }
+
+    @Test
+    fun failedSendCurrentReplacesTheRetryInputForEverySubsequentAttempt() = runTest {
+        val first = local
+        val replacement = LocalClipboardContent.Text("new private text")
+        val session = session {
+            if (pushes.size < 4) throw IOException("offline")
+            ClipboardActionResult.Pushed
+        }
+        session.focusChanged(true)
+        yield()
+        local = replacement
+        session.sendCurrent()
+        yield()
+        local = LocalClipboardContent.Text("unrelated clip")
+        repeat(2) {
+            val failure = session.state.value as ShortcutState.Finished
+            assertEquals(ShortcutRetry.ORIGINAL_TEXT, failure.retry)
+            assertTrue(failure.canSendCurrent)
+            assertFalse(failure.toString().contains(replacement.text))
+            session.retry()
+            yield()
+        }
+        assertEquals(2, reads)
+        assertEquals(listOf(first, replacement, replacement, replacement), pushes)
+        val attempts = diagnostics.recentEvents().filter {
+            it.event == "shortcut.resolve" && it.sessionId == session.sessionId
+        }
+        assertEquals(listOf("tap", "send_current", "retry", "retry"), attempts.map { it.fields["trigger"] })
+        assertEquals(
+            listOf("CURRENT_CLIPBOARD", "CURRENT_CLIPBOARD", "ORIGINAL_TEXT", "ORIGINAL_TEXT"),
+            attempts.map { it.fields["input"] },
+        )
+        assertEquals(4, attempts.map { it.opId }.distinct().size)
+        assertFalse(diagnostics.recentEvents().toString().contains(replacement.text))
+    }
+
+    @Test
+    fun failedRereadCannotBringBackThePreviousPush() = runTest {
+        val session = session(readClipboard = {
+            if (++reads == 2) throw SecurityException("clipboard unavailable")
+            local
+        }) { throw IOException("offline") }
+        session.focusChanged(true)
+        yield()
+        session.sendCurrent()
+        yield()
+        val failure = session.state.value as ShortcutState.Finished
+        assertNull(failure.retry)
+        assertTrue(failure.canSendCurrent)
+        session.retry()
+        yield()
+        assertEquals(2, reads)
+        assertEquals(listOf(local), pushes)
+    }
+
+    @Test
+    fun revokedFileAccessNeverFallsBackToTheCurrentClipboard() = runTest {
+        // The fake uploader rejects the entire batch before opening any URI.
+        val files = LocalClipboardContent.Files(emptyList())
+        val session = session(readClipboard = { if (++reads == 1) files else local }) {
+            if (pushes.last() === files) throw SecurityException("access revoked")
+            ClipboardActionResult.Pushed
+        }
+        session.focusChanged(true)
+        yield()
+        repeat(2) {
+            val failure = session.state.value as ShortcutState.Finished
+            assertEquals(ShortcutRetry.ORIGINAL_FILES, failure.retry)
+            assertTrue(failure.canSendCurrent)
+            assertSame(files, pushes.last())
+            session.retry()
+            yield()
+        }
+        assertEquals(1, reads)
+        assertEquals(3, pushes.size)
+        assertSame(files, pushes.last())
+        session.sendCurrent()
+        yield()
+        assertEquals(2, reads)
+        assertEquals(local, pushes.last())
+    }
+
+    @Test
+    fun failedDownloadRetriesFetchWithoutReadingLocalClipboard() = runTest {
+        outcome.complete(TransferOutcome.Failed(desktop.id, desktop.name, TransferDirection.DOWNLOAD))
+        val session = session(direct) {
+            if (actions.size == 1) ClipboardActionResult.Transfer(owner) else ClipboardReceipt.Empty
+        }
+        session.focusChanged(true)
+        yield()
+        val failure = session.state.value as ShortcutState.Finished
+        assertEquals(ShortcutRetry.FETCH, failure.retry)
+        assertFalse(failure.canSendCurrent)
+        session.sendCurrent()
+        now++
+        session.retry()
+        yield()
+        assertEquals(0, reads)
+        assertEquals(listOf(10L, 11L), actions.map { it.second.requestedAtMillis })
+        assertTrue(actions.all { it.first == TransferDirection.DOWNLOAD && it.second.deviceId == desktop.id })
+    }
+
+    @Test
+    fun emptyClipboardNeverOffersOrExecutesAPush() = runTest {
+        val session = session(readClipboard = { LocalClipboardContent.Empty })
+        session.focusChanged(true)
+        yield()
+        assertEquals(ShortcutState.Finished(desktop, ClipboardOutcome.EmptyLocal), session.state.value)
+        session.retry()
+        session.sendCurrent()
+        yield()
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
     fun preservedNewerClipboardIsNeitherSuccessNorAutomaticRedownload() = runTest {
         val session = session(direct) {
             ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.NEWER_CLIP)
@@ -259,7 +406,7 @@ class ShortcutSessionTest {
         session.focusChanged(true)
         yield()
         val completed = session.state.value as ShortcutState.Finished
-        assertFalse(completed.canRetry)
+        assertNull(completed.retry)
         assertFalse(completed.canSendCurrent)
         assertNotNull(completed.copySource)
         session.retry()
@@ -306,7 +453,7 @@ class ShortcutSessionTest {
         session.focusChanged(true)
         yield()
         val failure = session.state.value as ShortcutState.Finished
-        assertFalse(failure.canRetry)
+        assertNull(failure.retry)
         assertTrue(failure.canSendCurrent)
         session.retry()
         yield()
@@ -317,7 +464,7 @@ class ShortcutSessionTest {
         assertEquals(2, reads)
         assertEquals(listOf(local), pushes)
         val success = session.state.value as ShortcutState.Finished
-        assertFalse(success.canRetry)
+        assertNull(success.retry)
         assertFalse(success.canSendCurrent)
         session.sendCurrent()
         session.retry()
@@ -417,6 +564,31 @@ class ShortcutSessionTest {
                 assertTrue(session.state.value is ShortcutState.Finished)
             }
         }
+    }
+
+    @Test
+    fun backgroundHandoffReportsTheRetryAttemptAndRetiresItsControls() = runTest {
+        val reply = CompletableDeferred<ClipboardActionResult>()
+        val session = session {
+            if (actions.size == 1) throw IOException("offline")
+            reply.await()
+        }
+        session.focusChanged(true)
+        yield()
+        session.retry()
+        yield()
+        val retry = diagnostics.recentEvents().single { it.fields["trigger"] == "retry" }
+        session.handoff(HandoffTrigger.WINDOW_LEAVING)
+        reply.completeExceptionally(SocketTimeoutException())
+        yield()
+        session.retry()
+        session.sendCurrent()
+        yield()
+        assertEquals(ShortcutState.Background, session.state.value)
+        assertEquals(2, actions.size)
+        assertEquals(1, reads)
+        assertEquals(retry.opId, backgroundResults.single().opId)
+        assertEquals(retry.opId, diagnostics.recentEvents().single { it.event == "shortcut.background" }.opId)
     }
 
     @Test
