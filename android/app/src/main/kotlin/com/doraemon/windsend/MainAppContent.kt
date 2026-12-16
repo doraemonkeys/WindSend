@@ -122,7 +122,7 @@ internal fun MainAppContent(
             push = { graph.deviceOperations.pushCurrentClipboard(it) },
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
-            clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
+            localCopy = graph.localCopy,
             readIncomingText = { opId -> graph.transferHistory.recoverIncomingText(opId) },
         )
     }

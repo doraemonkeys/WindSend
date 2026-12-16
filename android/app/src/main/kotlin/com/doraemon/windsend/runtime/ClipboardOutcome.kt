@@ -10,8 +10,10 @@ internal sealed interface ClipboardOutcome {
     sealed interface Immediate : ClipboardOutcome
     data object Pushed : Immediate
     data object EmptyLocal : Immediate
-    data class Received(val receipt: ClipboardReceipt) : Immediate
-    data class Files(val outcome: TransferOutcome.Success) : ClipboardOutcome
+    // A local retry can update a receipt or a saved download, never start or fail a transfer.
+    sealed interface LocalResult : ClipboardOutcome
+    data class Received(val receipt: ClipboardReceipt) : Immediate, LocalResult
+    data class Files(val outcome: TransferOutcome.Success) : LocalResult
 
     // A rejected local clipboard write after receipt never authorizes another network operation.
     sealed interface Failure : ClipboardOutcome {

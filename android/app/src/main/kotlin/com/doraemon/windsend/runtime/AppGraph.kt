@@ -233,6 +233,12 @@ class AppGraph(
         backgroundScope.launch { completions.route(result) }
     }
 
+    internal val localCopy = LocalCopy(
+        clipboard = { clip, at -> clipboardBridge.publish(clip, at) },
+        downloads = { item, at -> clipboardBridge.publish(item, at) },
+        diagnostics = diagnostics,
+    )
+
     val clipboardBridge: AndroidClipboardBridge by lazy {
         AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
     }

@@ -60,10 +60,7 @@ internal class ShortcutFeedback(
     fun message(resources: Resources): String = when (result) {
         is ClipboardOutcome.Immediate -> result.summaryWithoutPreview(resources)
         is ClipboardOutcome.TransferFailed -> UserErrorMessageMapper.formatTransferFailure(resources, result.outcome)
-        is ClipboardOutcome.Files -> when (val completed = result.outcome.completed) {
-            is CompletedTransfer.Downloaded -> completed.summary(resources, result.outcome.deviceName)
-            is CompletedTransfer.Uploaded -> completed.summary(resources, result.outcome.deviceName)
-        }
+        is ClipboardOutcome.Files -> result.outcome.summary(resources)
     }
 
     fun toast(resources: Resources, peer: String): String {

@@ -14,6 +14,8 @@ import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
+import com.doraemon.windsend.runtime.CopySource
+import com.doraemon.windsend.runtime.localCopySource
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
 import com.doraemon.windsend.transfer.OwnedTransfer
 import com.doraemon.windsend.transfer.TransferDirection
@@ -30,6 +32,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -258,7 +261,7 @@ class ShortcutSessionTest {
         val completed = session.state.value as ShortcutState.Finished
         assertFalse(completed.canRetry)
         assertFalse(completed.canSendCurrent)
-        assertTrue(completed.result.canCopy)
+        assertNotNull(completed.copySource)
         session.retry()
         yield()
         assertEquals(1, actions.size)
@@ -448,14 +451,14 @@ class ShortcutSessionTest {
         session.focusChanged(true)
         yield()
         now++
-        session.copySaved { result, at ->
+        session.copySaved { source, at ->
             assertEquals(11L, at)
-            assertTrue(result.canCopy)
+            assertEquals(CopySource.ReceivedClip(RemoteClip.Text("remote")), source)
             ClipboardOutcome.Received(ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.WRITTEN))
         }
         yield()
         val result = (session.state.value as ShortcutState.Finished).result
-        assertFalse(result.canCopy)
+        assertNull(result.localCopySource)
         val receipt = (result as ClipboardOutcome.Received).receipt as ClipboardReceipt.Delivery
         assertEquals(ClipboardWriteResult.WRITTEN, receipt.write)
         assertEquals(1, actions.size)

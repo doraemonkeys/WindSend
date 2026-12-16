@@ -126,7 +126,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                             onLaunched = ::dismiss,
                             onFailure = ::toast,
                         ),
-                        onCopy = ::copySaved,
+                        onCopy = { session.copySaved(graph.localCopy::publish) },
                         onBackground = { handoff(HandoffTrigger.USER_REQUEST) },
                         onDismiss = ::dismiss,
                         onOpenApp = {
@@ -143,14 +143,6 @@ class ClipboardShortcutActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (::session.isInitialized) session.focusChanged(hasFocus)
-    }
-
-    private fun copySaved() {
-        val app = graph
-        val id = session.sessionId
-        session.copySaved { result, at ->
-            result.copySaved(app.clipboardBridge, app.clipboardBridge, at, app.diagnostics, id)
-        }
     }
 
     override fun onUserLeaveHint() {

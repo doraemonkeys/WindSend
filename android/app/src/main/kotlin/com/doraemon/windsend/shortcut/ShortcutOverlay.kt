@@ -177,7 +177,7 @@ internal fun ShortcutOverlay(
                                 FileActionButtons(fileActions, launchers, MaterialTheme.colorScheme.primary, showLabels = true)
                             }
                         }
-                        if (state.result.canCopy) Button(onClick = onCopy) {
+                        if (state.copySource != null) Button(onClick = onCopy) {
                             Text(stringResource(R.string.history_action_copy))
                         }
                         if (status == ShortcutStatus.NOTICE || fileActions != null ||

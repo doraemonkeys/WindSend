@@ -4,6 +4,7 @@ import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.CopySource
 import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.feedback.FeedbackContent
 import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
@@ -36,9 +37,11 @@ class ActionFeedbackTest {
     fun allUnwrittenReceiptsOfferLocalRecoveryWithoutAnotherRemoteExchange() {
         for (clip in listOf(RemoteClip.Text("remote"), image)) {
             for (write in ClipboardWriteResult.entries) {
-                val recovery = ClipboardReceipt.Received(clip, write).recoveryTarget("op")
+                val recovery = FeedbackMessage.Clipboard(
+                    ClipboardReceipt.Received(clip, write), "op", ClipboardOrigin.Copy("Desktop"),
+                ).copyTarget
                 val skipped = write != ClipboardWriteResult.WRITTEN
-                assertEquals(if (skipped) FeedbackCopyTarget.Available(clip, "op") else null, recovery)
+                assertEquals(if (skipped) FeedbackCopyTarget("op", CopySource.ReceivedClip(clip)) else null, recovery)
                 assertEquals(skipped, ActionFeedback(1, "result", copyTarget = recovery).hasVisibleActions(false))
             }
         }
@@ -48,7 +51,7 @@ class ActionFeedbackTest {
     fun narrowFeedbackReservesSpaceForEveryAvailableAction() {
         val feedback = ActionFeedback(
             id = 1, message = "saved", isError = true, diagnosticOpId = "latest",
-            copyTarget = FeedbackCopyTarget.Available(image, "latest"),
+            copyTarget = FeedbackCopyTarget("latest", CopySource.ReceivedClip(image)),
             content = FeedbackContent.Files(FileActions.forImage(image)),
         )
         assertEquals(4, feedback.actionCount(canOpenDiagnostics = true))

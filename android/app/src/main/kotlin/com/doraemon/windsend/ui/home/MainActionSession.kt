@@ -13,7 +13,6 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.platform.RemoteClipboard
 import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppCompletion
@@ -21,6 +20,9 @@ import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
+import com.doraemon.windsend.runtime.CopySource
+import com.doraemon.windsend.runtime.LocalCopy
+import com.doraemon.windsend.runtime.copySource
 import com.doraemon.windsend.runtime.forRetention
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.ui.feedback.ActionFeedback
@@ -45,26 +47,33 @@ internal sealed interface ClipboardOrigin {
     data class Shortcut(override val peer: String) : ClipboardOrigin
 }
 
-internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? {
-    if (!needsCopy) return null
-    return when (this) {
-        is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
-        is ClipboardReceipt.TextReference -> FeedbackCopyTarget.HistoryText(opId, preview)
-    }
-}
-
 // A reply can arrive between windows. Resolve strings only in the composition displaying it.
 internal sealed interface FeedbackMessage {
-    data object TextUnavailable : FeedbackMessage
+    sealed interface Receipt : FeedbackMessage {
+        val opId: String
+        val offer: CopyOffer?
+        val copyTarget get() = offer?.target
+    }
+
     // A change of language should reformat the result without retargeting the Open button.
-    data class Transfer(val outcome: TransferOutcome, val directories: SaveDirectoryConfig) : FeedbackMessage
+    data class Transfer(
+        val outcome: TransferOutcome.Success,
+        override val opId: String,
+        val directories: SaveDirectoryConfig,
+    ) : Receipt {
+        override val offer = CopySource.SavedFile.from(outcome)?.let {
+            CopyOffer.Download(outcome.deviceName, opId, it, directories)
+        }
+    }
+    data class Cancelled(val outcome: TransferOutcome.Cancelled) : FeedbackMessage
+    data object TextUnavailable : FeedbackMessage
     data class Ready(val feedback: ActionFeedback) : FeedbackMessage
     data class Clipboard(
         val receipt: ClipboardReceipt,
-        val opId: String,
+        override val opId: String,
         val origin: ClipboardOrigin,
-    ) : FeedbackMessage {
-        val copyTarget = (receipt as? ClipboardReceipt.Delivery)?.recoveryTarget(opId)
+    ) : Receipt {
+        override val offer = receipt.copySource?.let { CopyOffer.Reply(origin, opId, it) }
         val failed = receipt is ClipboardReceipt.Delivery && receipt.write == ClipboardWriteResult.FAILED
     }
     data class Pushed(val peer: String) : FeedbackMessage
@@ -90,7 +99,7 @@ internal class MainActionSession(
     private val push: suspend (String) -> ClipboardActionResult.Push,
     private val swap: suspend (ClipboardRequest) -> ClipboardReceipt,
     private val ping: suspend (String) -> Unit,
-    private val clipboard: RemoteClipboard,
+    private val localCopy: LocalCopy,
     private val readIncomingText: suspend (String) -> String?,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -118,31 +127,35 @@ internal class MainActionSession(
 
     fun showCompletions(batch: List<AppCompletion>, directories: SaveDirectoryConfig) {
         val latest = batch.lastOrNull() ?: return
-        // An earlier result in a drained batch may never have been visible, even for a frame.
-        val earlier = batch.dropLast(1)
-        val message = when (latest) {
-            is AppCompletion.Files -> FeedbackMessage.Transfer(latest.event.outcome, directories)
-            is AppCompletion.Clipboard -> latest.toMessage()
+        post(latest.toMessage(directories), batch.dropLast(1).map { it.toMessage(directories) })
+    }
+
+    private fun AppCompletion.toMessage(directories: SaveDirectoryConfig): FeedbackMessage = when (this) {
+        is AppCompletion.Files -> when (val outcome = event.outcome) {
+            is TransferOutcome.Failed -> FailedCompletion.Files(outcome)
+            is TransferOutcome.Cancelled -> FeedbackMessage.Cancelled(outcome)
+            is TransferOutcome.Success -> {
+                val opId = outcome.diagnosticOpId?.takeIf { it.isNotBlank() }
+                FeedbackMessage.Transfer(outcome, opId ?: event.transferId.value, directories)
+            }
         }
-        post(message, earlier)
+        is AppCompletion.Clipboard -> when (val outcome = result) {
+            ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
+            ClipboardOutcome.Pushed -> FeedbackMessage.Pushed(peer)
+            is ClipboardOutcome.Received -> FeedbackMessage.Clipboard(
+                outcome.receipt, opId, ClipboardOrigin.Shortcut(peer),
+            )
+            is ClipboardOutcome.Error -> FailedCompletion.Clipboard(peer, outcome, opId)
+        }
     }
 
-    private fun AppCompletion.Clipboard.toMessage(): FeedbackMessage = when (val outcome = result) {
-        ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
-        ClipboardOutcome.Pushed -> FeedbackMessage.Pushed(peer)
-        is ClipboardOutcome.Received -> FeedbackMessage.Clipboard(
-            outcome.receipt, opId, ClipboardOrigin.Shortcut(peer),
-        )
-        is ClipboardOutcome.Error -> FailedCompletion.Clipboard(peer, outcome, opId)
-    }
-
-    private fun post(message: FeedbackMessage, prior: List<AppCompletion> = emptyList()) {
-        val currentId = (message as? FeedbackMessage.Clipboard)?.opId
-        val previous = feedback?.message as? FeedbackMessage.Clipboard
+    private fun post(message: FeedbackMessage, prior: List<FeedbackMessage> = emptyList()) {
+        val currentId = (message as? FeedbackMessage.Receipt)?.opId
+        val previous = feedback?.message as? FeedbackMessage.Receipt
         if (currentId != null) recoveries.forget(currentId)
         val entryId = ++sequence
         // Surface a review shortcut only on the interruption, never on unrelated later successes.
-        fun interrupt(result: FeedbackMessage.Clipboard, reason: String) {
+        fun interrupt(result: FeedbackMessage.Receipt, reason: String) {
             if (result.opId == currentId || result.opId in copying) return
             if (recoveries.keep(result, reason)) reviewForEntry = entryId
         }
@@ -163,21 +176,18 @@ internal class MainActionSession(
 
     // Prior successes must not build file actions or compete with the current result for the bar.
     private inline fun summarize(
-        prior: List<AppCompletion>,
-        onReceipt: (FeedbackMessage.Clipboard) -> Unit,
+        prior: List<FeedbackMessage>,
+        onReceipt: (FeedbackMessage.Receipt) -> Unit,
     ): EarlierResults? {
         if (prior.isEmpty()) return null
-        val failures = prior.mapNotNull { completion ->
-            when (completion) {
-                is AppCompletion.Files -> (completion.event.outcome as? TransferOutcome.Failed)?.let(FailedCompletion::Files)
-                is AppCompletion.Clipboard -> when (val result = completion.toMessage()) {
-                    is FailedCompletion -> result
-                    is FeedbackMessage.Clipboard -> {
-                        onReceipt(result)
-                        null
-                    }
-                    else -> null
+        val failures = prior.mapNotNull { result ->
+            when (result) {
+                is FailedCompletion -> result
+                is FeedbackMessage.Receipt -> {
+                    onReceipt(result)
+                    null
                 }
+                else -> null
             }
         }
         return EarlierResults(prior.size, failures)
@@ -185,7 +195,7 @@ internal class MainActionSession(
 
     fun onHistoryCopied(opId: String) {
         recoveries.forget(opId)
-        val current = feedback?.message as? FeedbackMessage.Clipboard
+        val current = feedback?.message as? FeedbackMessage.Receipt
         if (current?.copyTarget?.opId == opId) feedback = null
     }
 
@@ -195,7 +205,7 @@ internal class MainActionSession(
 
     fun expire(entry: FeedbackEntry?) {
         if (entry == null || feedback !== entry) return
-        val message = entry.message as? FeedbackMessage.Clipboard
+        val message = entry.message as? FeedbackMessage.Receipt
         if (message != null && message.opId !in copying) recoveries.keep(message, "timeout")
         feedback = null
     }
@@ -273,18 +283,19 @@ internal class MainActionSession(
     fun copyReceived(target: FeedbackCopyTarget) {
         // A dismissed bar can still receive clicks during its exit animation.
         val entry = feedback ?: return
-        val message = entry.message as? FeedbackMessage.Clipboard ?: return
-        if (message.copyTarget !== target) return
-        copyLocally(target, message.origin, entry)
+        val offer = (entry.message as? FeedbackMessage.Receipt)?.offer ?: return
+        if (offer.target !== target) return
+        copyLocally(offer, entry)
     }
 
-    fun copyInterrupted(item: InterruptedCopy) {
+    fun copyInterrupted(item: CopyOffer) {
         // Only a tap on the original selection authorizes a write, even if the same op is retried.
         if (!recoveries.take(item)) return
-        copyLocally(item.target, item.origin, null)
+        copyLocally(item, null)
     }
 
-    private fun copyLocally(target: FeedbackCopyTarget, origin: ClipboardOrigin, owner: FeedbackEntry?) {
+    private fun copyLocally(offer: CopyOffer, owner: FeedbackEntry?) {
+        val target = offer.target
         if (!scope.isActive || !copying.add(target.opId)) return
         val generation = ++sequence
         val requestedAt = nowMillis()
@@ -297,16 +308,7 @@ internal class MainActionSession(
                 fields = mapOf("entry" to if (owner == null) "review" else "feedback"),
             )
             val next = try {
-                val clip = when (target) {
-                    is FeedbackCopyTarget.Available -> target.clip
-                    is FeedbackCopyTarget.HistoryText -> readIncomingText(target.opId)?.let(RemoteClip::Text)
-                }
-                if (clip == null) FeedbackMessage.TextUnavailable else {
-                    val write = clipboard.publish(clip, requestedAt)
-                    val receipt = ClipboardReceipt.Received(clip, write).forRetention()
-                    val source = origin as? ClipboardOrigin.Shortcut ?: ClipboardOrigin.Copy(origin.peer)
-                    FeedbackMessage.Clipboard(receipt, target.opId, source)
-                }
+                publish(offer, requestedAt)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -321,11 +323,33 @@ internal class MainActionSession(
             // An explicit choice from the picker starts a new action. A bar tap only owns its
             // original entry. Neither completion may bring a dismissed or replaced bar back.
             val current = sequence == generation && (owner == null || feedback === owner)
-            if (next is FeedbackMessage.Failed) recoveries.keep(origin, target, "exception")
+            if (next is FeedbackMessage.Failed) recoveries.keep(offer, "exception")
             when {
                 current && owner == null -> post(next)
                 current -> feedback = FeedbackEntry(++sequence, next)
                 else -> recoveries.keep(next, "late")
+            }
+        }
+    }
+
+    private suspend fun publish(offer: CopyOffer, requestedAt: Long): FeedbackMessage {
+        val opId = offer.target.opId
+        return when (offer) {
+            is CopyOffer.Download -> {
+                val result = localCopy.publishFile(offer.source, requestedAt)
+                FeedbackMessage.Transfer(result.outcome, opId, offer.directories)
+            }
+            is CopyOffer.Reply -> {
+                val clip = when (val source = offer.source) {
+                    is CopySource.ReceivedClip -> source
+                    is CopySource.HistoryText -> {
+                        val text = readIncomingText(opId) ?: return FeedbackMessage.TextUnavailable
+                        CopySource.ReceivedClip(RemoteClip.Text(text))
+                    }
+                }
+                val result = localCopy.publishClip(clip, requestedAt)
+                val sender = offer.origin as? ClipboardOrigin.Shortcut ?: ClipboardOrigin.Copy(offer.peer)
+                FeedbackMessage.Clipboard(result.receipt.forRetention(), opId, sender)
             }
         }
     }

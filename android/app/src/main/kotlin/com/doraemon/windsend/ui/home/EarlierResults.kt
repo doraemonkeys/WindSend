@@ -26,10 +26,10 @@ internal data class EarlierResults(val count: Int, val failures: List<FailedComp
 // the dialog is open, but must not move a different action under the user's finger.
 internal class FeedbackReview private constructor(
     val failures: List<FailedCompletion>,
-    val copies: List<InterruptedCopy>,
+    val copies: List<CopyOffer>,
 ) {
     companion object {
-        fun of(failures: List<FailedCompletion>, copies: List<InterruptedCopy>): FeedbackReview? =
+        fun of(failures: List<FailedCompletion>, copies: List<CopyOffer>): FeedbackReview? =
             if (failures.isEmpty() && copies.isEmpty()) null else FeedbackReview(failures, copies)
     }
 }

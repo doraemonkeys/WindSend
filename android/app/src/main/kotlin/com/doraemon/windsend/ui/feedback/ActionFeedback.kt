@@ -3,14 +3,10 @@ package com.doraemon.windsend.ui.feedback
 import android.content.res.Resources
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.OperationFailure
-import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.runtime.CopySource
 
-internal sealed interface FeedbackCopyTarget {
-    val opId: String
-    data class Available(val clip: RemoteClip, override val opId: String) : FeedbackCopyTarget
-    data class HistoryText(override val opId: String, val preview: String) : FeedbackCopyTarget
-}
+internal data class FeedbackCopyTarget(val opId: String, val source: CopySource)
 
 internal sealed interface FeedbackContent {
     data class History(val opId: String) : FeedbackContent

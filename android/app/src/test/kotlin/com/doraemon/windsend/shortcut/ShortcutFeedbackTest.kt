@@ -14,6 +14,8 @@ import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.LocalCopy
+import com.doraemon.windsend.runtime.localCopySource
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
@@ -22,6 +24,7 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,7 +74,7 @@ class ShortcutFeedbackTest {
         val image = RemoteClip.File("content://saved/image", "image/png", "photo.png", 10)
         val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.WRITTEN))
         assertEquals(ShortcutPresentation.FILE_ACTIONS, copied.feedback().presentation)
-        assertFalse(copied.canCopy)
+        assertNull(copied.localCopySource)
 
         val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.NEWER_CLIP))
         val denied = files(DownloadClipboardResult.FAILED)
@@ -81,7 +84,7 @@ class ShortcutFeedbackTest {
             val file = actions.open as FileOpenTarget.SingleFile
             assertEquals(expectedUri, file.uri)
             assertEquals(FileShareTarget(listOf(file.uri), file.mimeType), actions.share)
-            assertTrue(outcome.canCopy)
+            assertNotNull(outcome.localCopySource)
             assertEquals(ShortcutPresentation.INTERACTIVE, feedback.presentation)
         }
     }
@@ -97,13 +100,13 @@ class ShortcutFeedbackTest {
             val completed = ShortcutState.Finished(peer, received)
             assertFalse(completed.canRetry)
             assertFalse(completed.canSendCurrent)
-            assertTrue(received.canCopy)
+            assertNotNull(received.localCopySource)
             assertEquals(ShortcutStatus.NOTICE, received.feedback().status)
             assertEquals(ShortcutPresentation.INTERACTIVE, received.feedback().presentation)
         }
         val failed = ClipboardOutcome.TransferFailed(TransferOutcome.Failed(peer.id, peer.name, TransferDirection.DOWNLOAD))
         assertTrue(ShortcutState.Finished(peer, failed).canRetry)
-        assertFalse(failed.canCopy)
+        assertNull(failed.localCopySource)
         assertEquals(ShortcutStatus.FAILURE, failed.feedback().status)
         assertEquals(ShortcutPresentation.INTERACTIVE, failed.feedback().presentation)
     }
@@ -113,7 +116,7 @@ class ShortcutFeedbackTest {
         val empty = result.copy(fileCount = 0, totalBytes = 0, skippedEmptyDirectoryCount = 1, savedItems = emptyList())
         val skipped = files(DownloadClipboardResult.NOT_APPLICABLE, empty)
         assertNull(skipped.feedback().fileActions)
-        assertFalse(skipped.canCopy)
+        assertNull(skipped.localCopySource)
         assertEquals(ShortcutPresentation.INTERACTIVE, skipped.feedback().presentation)
     }
 
@@ -121,18 +124,20 @@ class ShortcutFeedbackTest {
     fun deniedFileWriteKeepsTheSavedFileAndAllowsLocalRecoveryOnlyForAStandaloneFile() = runTest {
         val clip = RemoteClipboard { _, _ -> error("unexpected text or image") }
         val denied = DownloadClipboard { _, _ -> throw SecurityException("permission revoked") }
-        val blocked = files(DownloadClipboardResult.UNVERIFIED_CLIP).copySaved(clip, denied, 10L, diagnostics, "test")
+        val source = checkNotNull(files(DownloadClipboardResult.UNVERIFIED_CLIP).localCopySource)
+        val blocked = LocalCopy(clip, denied, diagnostics).publish(source, 10L)
         assertEquals(files(DownloadClipboardResult.FAILED), blocked)
         assertEquals(ShortcutStatus.NOTICE, blocked.feedback().status)
-        assertTrue(blocked.canCopy)
-        val recovered = blocked.copySaved(clip, DownloadClipboard { item, at ->
+        assertNotNull(blocked.localCopySource)
+        val retry = LocalCopy(clip, DownloadClipboard { item, at ->
             assertEquals(saved, item)
             assertEquals(11L, at)
             DownloadClipboardResult.TEXT
-        }, 11L, diagnostics, "test")
+        }, diagnostics)
+        val recovered = retry.publish(checkNotNull(blocked.localCopySource), 11L)
         assertEquals(files(DownloadClipboardResult.TEXT), recovered)
-        assertFalse(recovered.canCopy)
-        assertFalse(files(DownloadClipboardResult.NOT_APPLICABLE).canCopy)
+        assertNull(recovered.localCopySource)
+        assertNull(files(DownloadClipboardResult.NOT_APPLICABLE).localCopySource)
     }
 
     @Test
@@ -145,8 +150,8 @@ class ShortcutFeedbackTest {
             ClipboardWriteResult.NEWER_CLIP
         }
         val files = DownloadClipboard { _, _ -> error("unexpected file write") }
-        val stillBlocked = blocked.copySaved(clipboard, files, 12L, diagnostics, "test")
+        val stillBlocked = LocalCopy(clipboard, files, diagnostics).publish(checkNotNull(blocked.localCopySource), 12L)
         assertEquals(ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP)), stillBlocked)
-        assertTrue(stillBlocked.canCopy)
+        assertNotNull(stillBlocked.localCopySource)
     }
 }

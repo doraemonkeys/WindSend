@@ -23,15 +23,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.runtime.CopySource
 import com.doraemon.windsend.runtime.clipboardPreview
-import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 
 @Composable
 internal fun FeedbackReviewDialog(
     review: FeedbackReview,
-    availableCopies: List<InterruptedCopy>,
+    availableCopies: List<CopyOffer>,
     onOpenDiagnostics: ((String) -> Unit)?,
-    onCopy: (InterruptedCopy) -> Unit,
+    onCopy: (CopyOffer) -> Unit,
     onOpenHistory: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -69,9 +69,10 @@ internal fun FeedbackReviewDialog(
                 review.copies.forEachIndexed { index, item ->
                     if (index != 0) HorizontalDivider()
                     val target = item.target
-                    val preview = when (target) {
-                        is FeedbackCopyTarget.HistoryText -> target.preview
-                        is FeedbackCopyTarget.Available -> when (val clip = target.clip) {
+                    val preview = when (val source = target.source) {
+                        is CopySource.HistoryText -> source.preview
+                        is CopySource.SavedFile -> source.item.displayName
+                        is CopySource.ReceivedClip -> when (val clip = source.clip) {
                             is RemoteClip.Text -> clip.value.clipboardPreview()
                             is RemoteClip.File -> clip.displayName
                         }
@@ -81,7 +82,7 @@ internal fun FeedbackReviewDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(item.origin.peer, style = MaterialTheme.typography.labelLarge)
+                            Text(item.peer, style = MaterialTheme.typography.labelLarge)
                             Text(
                                 preview.ifBlank { stringResource(R.string.history_type_text) },
                                 maxLines = 2,

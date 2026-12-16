@@ -8,10 +8,14 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 internal sealed interface AppCompletion {
-    data class Files(val event: TransferCompletionEvent) : AppCompletion
+    val copySource: CopySource?
+
+    data class Files(val event: TransferCompletionEvent) : AppCompletion {
+        override val copySource get() = CopySource.SavedFile.from(event.outcome)
+    }
+
     data class Clipboard(val opId: String, val peer: String, val result: ClipboardOutcome.Immediate) : AppCompletion {
-        val needsCopy: Boolean
-            get() = ((result as? ClipboardOutcome.Received)?.receipt as? ClipboardReceipt.Delivery)?.needsCopy == true
+        override val copySource get() = (result as? ClipboardOutcome.Received)?.receipt?.copySource
 
         fun forRetention(): Clipboard {
             if (result !is ClipboardOutcome.Received) return this
@@ -43,7 +47,7 @@ internal class CompletionRouter(
         pending.update { queued ->
             if (queued.size < maxPendingEvents) return@update queued + deferred
             // Keep the newest result and evict a passive hint before a pending copy.
-            val oldestHint = queued.indexOfFirst { it !is AppCompletion.Clipboard || !it.needsCopy }
+            val oldestHint = queued.indexOfFirst { it.copySource == null }
             queued.toMutableList().apply {
                 removeAt(oldestHint.coerceAtLeast(0))
                 add(deferred)

@@ -16,6 +16,8 @@ import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
+import com.doraemon.windsend.runtime.CopySource
+import com.doraemon.windsend.runtime.localCopySource
 import com.doraemon.windsend.transfer.ClipboardRequestRegistration
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.OwnedTransfer
@@ -50,6 +52,7 @@ internal sealed interface ShortcutState {
         val result: ClipboardOutcome,
         val original: PushSource? = null,
     ) : ShortcutState {
+        val copySource = result.localCopySource
         val canRetry: Boolean
             get() = result is ClipboardOutcome.Failure && (result.direction == TransferDirection.DOWNLOAD || original != null)
         val canSendCurrent: Boolean
@@ -174,12 +177,13 @@ internal class ShortcutSession(
         begin(ShortcutTarget.Device(previous.device.id), "send_current")
     }
 
-    fun copySaved(publish: suspend (ClipboardOutcome, Long) -> ClipboardOutcome) {
+    fun copySaved(publish: suspend (CopySource.Local, Long) -> ClipboardOutcome.LocalResult) {
         val state = current.value as? ShortcutState.Finished ?: return
-        if (!state.result.canCopy || recovery?.isActive == true) return
+        val source = state.copySource ?: return
+        if (recovery?.isActive == true) return
         val at = nowMillis()
         recovery = scope.launch(DiagnosticOperationContext(operationId)) {
-            val result = publish(state.result, at)
+            val result = publish(source, at)
             if (current.value === state) current.value = state.copy(result = result)
         }
     }

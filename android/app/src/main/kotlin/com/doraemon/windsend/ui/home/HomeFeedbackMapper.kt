@@ -4,7 +4,6 @@ import android.content.res.Resources
 import com.doraemon.windsend.R
 import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.feedback.summaryMessageId
-import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
@@ -26,44 +25,35 @@ internal data class FailureDetails(val title: String, val reason: String)
  * focused on layout and interaction orchestration.
  */
 internal object HomeFeedbackMapper {
-    private fun fromTransferOutcome(
-        resources: Resources,
-        outcome: TransferOutcome,
-        directories: SaveDirectoryConfig,
+    fun fromTransfer(
+        transfer: FeedbackMessage.Transfer,
+        summary: String,
     ): ActionFeedback {
-        return when (outcome) {
-            is TransferOutcome.Success -> when (val completed = outcome.completed) {
-                is CompletedTransfer.Uploaded -> {
-                    val message = completed.summary(resources, outcome.deviceName)
-                    ActionFeedback(id = 0L, message = message)
-                }
+        val download = transfer.outcome.completed as? CompletedTransfer.Downloaded
+        return ActionFeedback(
+            id = 0L,
+            message = summary,
+            isError = download?.clipboard == DownloadClipboardResult.FAILED,
+            copyTarget = transfer.copyTarget,
+            content = download?.let { FileActions.forDownload(it.result, transfer.directories) }?.let(FeedbackContent::Files),
+        )
+    }
 
-                is CompletedTransfer.Downloaded -> ActionFeedback(
-                    id = 0L,
-                    message = completed.summary(resources, outcome.deviceName),
-                    isError = completed.clipboard == DownloadClipboardResult.FAILED,
-                    content = FileActions.forDownload(completed.result, directories)?.let(FeedbackContent::Files),
-                )
-            }
-
-            is TransferOutcome.Cancelled -> {
-                val msgRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
-                    R.string.transfer_download_cancelled
-                } else {
-                    R.string.transfer_cancelled
-                }
-                val name = outcome.deviceName ?: resources.getString(R.string.transfer_target_device)
-                ActionFeedback(id = 0L, message = resources.getString(msgRes, name))
-            }
-
-            is TransferOutcome.Failed -> fromFailure(resources, FailedCompletion.Files(outcome))
+    private fun cancelled(resources: Resources, outcome: TransferOutcome.Cancelled): ActionFeedback {
+        val msgRes = if (outcome.direction == TransferDirection.DOWNLOAD) {
+            R.string.transfer_download_cancelled
+        } else {
+            R.string.transfer_cancelled
         }
+        val name = outcome.deviceName ?: resources.getString(R.string.transfer_target_device)
+        return ActionFeedback(id = 0L, message = resources.getString(msgRes, name))
     }
 
     fun resolve(resources: Resources, entry: FeedbackEntry): ActionFeedback {
         val feedback = when (val message = entry.message) {
             is FeedbackMessage.Ready -> message.feedback
-            is FeedbackMessage.Transfer -> fromTransferOutcome(resources, message.outcome, message.directories)
+            is FeedbackMessage.Transfer -> fromTransfer(message, message.outcome.summary(resources))
+            is FeedbackMessage.Cancelled -> cancelled(resources, message.outcome)
             is FeedbackMessage.Clipboard -> fromReceipt(resources, message)
             is FeedbackMessage.Ping -> ActionFeedback(
                 id = 0L,

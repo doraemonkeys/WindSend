@@ -11,6 +11,12 @@ internal val ActiveTransferState.preparationLabel: Int
         else -> R.string.transfer_preparing
     }
 
+internal fun TransferOutcome.Success.summary(resources: Resources): String =
+    when (val transfer = completed) {
+        is CompletedTransfer.Downloaded -> transfer.summary(resources, deviceName)
+        is CompletedTransfer.Uploaded -> transfer.summary(resources, deviceName)
+    }
+
 internal fun CompletedTransfer.Uploaded.summary(resources: Resources, deviceName: String): String {
     if (result.fileCount == 0 && result.emptyDirCount > 0) {
         return resources.getString(R.string.transfer_sent_dirs, deviceName)
