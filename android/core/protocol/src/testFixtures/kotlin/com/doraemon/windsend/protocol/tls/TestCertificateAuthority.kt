@@ -25,7 +25,7 @@ import javax.net.ssl.SSLContext
  * Pure-JDK ECDSA P-256 X.509v3 certificate generator for real-TLS unit tests without external
  * crypto dependencies or `keytool` subprocesses. Mirrors `windSend-rs/src/utils/tls.rs`.
  */
-internal object TestCertificateAuthority {
+object TestCertificateAuthority {
     private val OID_SHA256_WITH_ECDSA = intArrayOf(1, 2, 840, 10045, 4, 3, 2)
     private val OID_COMMON_NAME = intArrayOf(2, 5, 4, 3)
     private val OID_ORG = intArrayOf(2, 5, 4, 10)

@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    `java-test-fixtures`
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -22,6 +23,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
 
+    testFixturesImplementation(libs.kotlinx.serialization.json)
     testImplementation(platform("org.junit:junit-bom:${libs.versions.junitJupiter.get()}"))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlin.test.junit5)

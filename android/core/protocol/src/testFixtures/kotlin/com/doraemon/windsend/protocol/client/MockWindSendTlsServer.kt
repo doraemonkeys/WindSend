@@ -31,9 +31,9 @@ import javax.net.ssl.SSLSocket
 
 /**
  * Real in-process TLS mock implementing `windSend-rs`'s framing, auth, match, ping, copy,
- * pasteText, syncText swap, and endConnection wire semantics for JVM integration tests.
+ * pasteText, syncText swap, and endConnection wire semantics for JVM and Android tests.
  */
-internal class MockWindSendTlsServer(
+class MockWindSendTlsServer(
     val certPair: TestCertificateAuthority.IssuedCertPair,
     val secretKeyHex: String = DEFAULT_SECRET_KEY_HEX,
     val serverDeviceName: String = "Desktop-RS",

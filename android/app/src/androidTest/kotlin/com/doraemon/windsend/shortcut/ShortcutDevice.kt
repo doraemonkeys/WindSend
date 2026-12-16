@@ -1,0 +1,164 @@
+package com.doraemon.windsend.shortcut
+
+import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Build
+import android.view.ViewGroup
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.descendants
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.doraemon.windsend.MainActivity
+import com.doraemon.windsend.WindSendApplication
+import com.doraemon.windsend.data.DeviceStoreState
+import com.doraemon.windsend.diagnostics.DiagnosticEvent
+import com.doraemon.windsend.history.HistoryQuery
+import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
+import com.doraemon.windsend.protocol.device.DeviceEndpoint
+import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
+import com.doraemon.windsend.transfer.TransferDirection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+
+// These tests write to MediaStore, history and the system clipboard. Ordinary connected tests
+// must never pair a test device or replace the clipboard of a developer's phone.
+internal fun withShortcutDevice(test: suspend ShortcutDevice.() -> Unit) = runBlocking {
+    assumeTrue(InstrumentationRegistry.getArguments().getString("shortcutTransfers") == "true")
+    check(Build.HARDWARE == "ranchu") { "Use a disposable Android emulator" }
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val app = instrumentation.targetContext.applicationContext as WindSendApplication
+    val graph = app.appGraph
+    graph.awaitUiHydrated()
+    check((graph.deviceStoreState.value as DeviceStoreState.Ready).devices.isEmpty()) { "Use an unpaired emulator" }
+    MockWindSendTlsServer(TestCertificateAuthority.generateWindSendPair()).use { peer ->
+        val operations = graph.deviceOperations
+        val match = operations.pairDeviceAt(DeviceEndpoint("127.0.0.1", peer.port))
+        val device = operations.saveDevice(operations.createProfileFromMatch(match, autoSelect = false))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { home ->
+                val phone = ShortcutDevice(instrumentation, home, peer, device.id)
+                phone.awaitHome()
+                phone.test()
+            }
+        } finally {
+            operations.deleteDevice(device.id)
+        }
+    }
+}
+
+internal class ShortcutDevice(
+    val instrumentation: Instrumentation,
+    private val home: ActivityScenario<MainActivity>,
+    val peer: MockWindSendTlsServer,
+    private val deviceId: String,
+) {
+    val context = instrumentation.targetContext
+    private val graph = (context.applicationContext as WindSendApplication).appGraph
+    private val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+
+    suspend fun <T : Any> await(description: String, probe: suspend () -> T?): T =
+        withTimeoutOrNull(TIMEOUT_MS) {
+            var result = probe()
+            while (result == null) {
+                delay(POLL_MS)
+                result = probe()
+            }
+            result
+        } ?: error(
+            "Timed out waiting for $description. Recent events: " +
+                graph.diagnostics.recentEvents().takeLast(TRACE_TAIL).joinToString { "${it.event}(${it.opId},${it.errorKind})" },
+        )
+
+    suspend fun awaitHome() {
+        await("home window focus") {
+            var focused = false
+            home.onActivity { focused = it.hasWindowFocus() }
+            Unit.takeIf { focused }
+        }
+    }
+
+    suspend fun clipboardItem(): ClipData.Item = withContext(Dispatchers.Main) {
+        checkNotNull(clipboard.primaryClip).getItemAt(0)
+    }
+
+    suspend fun copyText(text: String) = withContext(Dispatchers.Main) {
+        clipboard.setPrimaryClip(ClipData.newPlainText("test", text))
+    }
+
+    suspend fun launch(direction: TransferDirection): String {
+        val shortcut = ClipboardShortcut(direction, ShortcutTarget.Device(deviceId))
+        fun launches() = graph.diagnostics.recentEvents().filter {
+            it.event == "shortcut.resolve" && it.deviceId == deviceId
+        }
+        val previous = launches().mapTo(mutableSetOf()) { it.opId }
+        context.startActivity(Intent(context, ClipboardShortcutActivity::class.java).apply {
+            action = shortcut.id
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        })
+        return await("launch $direction") { launches().firstOrNull { it.opId !in previous }?.opId }
+    }
+
+    fun events(opId: String, name: String) =
+        graph.diagnostics.recentEvents().filter { it.opId == opId && it.event == name }
+
+    suspend fun event(opId: String, name: String): DiagnosticEvent =
+        await("$name for $opId") { events(opId, name).firstOrNull() }
+
+    suspend fun finished(opId: String, outcome: String, write: String? = null) {
+        val result = event(opId, "shortcut.finished")
+        assertEquals("shortcut", result.fields["destination"])
+        assertEquals(outcome, result.fields["outcome"])
+        assertEquals(write, result.fields["localWriteResult"])
+    }
+
+    suspend fun history(opId: String) = await("history for $opId") {
+        val entries = graph.transferHistory.queryPage(HistoryQuery(peerDeviceId = deviceId)).items
+            .filter { it.diagnosticOpId == opId }
+        if (entries.isEmpty()) null else entries.single()
+    }
+
+    suspend fun textContent(opId: String) = graph.transferHistory.loadTextContent(history(opId))
+
+    // Resolve and invoke in one main-thread turn so a moving overlay cannot redirect a tap.
+    suspend fun click(label: Int, vararg alsoVisible: Int) {
+        val text = context.getString(label)
+        await("shortcut button $text") {
+            withContext(Dispatchers.Main) {
+                val shortcut = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<ClipboardShortcutActivity>().singleOrNull() ?: return@withContext null
+                val root = shortcut.window.decorView as ViewGroup
+                val semantics = root.descendants.filterIsInstance<ViewRootForTest>().firstOrNull()
+                    ?.semanticsOwner?.rootSemanticsNode ?: return@withContext null
+                if (alsoVisible.any { semantics.button(context.getString(it)) == null }) return@withContext null
+                val click = semantics.button(text) ?: return@withContext null
+                check(click()) { "Click failed: $text" }
+            }
+        }
+    }
+
+    private fun SemanticsNode.button(text: String): (() -> Boolean)? {
+        if (!boundsInWindow.isEmpty && config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) {
+            return config.getOrNull(SemanticsActions.OnClick)?.action
+        }
+        return children.firstNotNullOfOrNull { it.button(text) }
+    }
+
+    companion object {
+        const val TIMEOUT_MS = 15_000L
+        private const val POLL_MS = 30L
+        private const val TRACE_TAIL = 12
+    }
+}

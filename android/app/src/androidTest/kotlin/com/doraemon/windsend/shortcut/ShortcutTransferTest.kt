@@ -1,0 +1,209 @@
+package com.doraemon.windsend.shortcut
+
+import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.app.Instrumentation
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
+import androidx.core.content.IntentCompat
+import androidx.core.net.toUri
+import com.doraemon.windsend.R
+import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.HistoryTextContent
+import com.doraemon.windsend.protocol.PathType
+import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.protocol.RouteTransferInfo
+import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
+import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ShortcutTransferTest {
+    @Test
+    fun textRoundTripPreservesUnicodeAndReturnsWithoutInteraction() = withShortcutDevice {
+        val text = "WindSend 快捷方式 🖋\nline two"
+        peer.clipboardText.set(text)
+        val fetch = launch(DOWNLOAD)
+        finished(fetch, "received", "WRITTEN")
+        awaitHome()
+        assertEquals(text, clipboardItem().text.toString())
+        assertEquals(HistoryTextContent.Complete(text), textContent(fetch))
+
+        // A stale remote clipboard must not satisfy the push assertion.
+        peer.clipboardText.set("")
+        val push = launch(UPLOAD)
+        finished(push, "pushed")
+        awaitHome()
+        assertEquals(text, peer.clipboardText.get())
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
+        assertEquals(HistoryDirection.OUTGOING, history(push).direction)
+        assertEquals(HistoryTextContent.Complete(text), textContent(push))
+    }
+
+    @Test
+    fun pngRoundTripOpensTheSavedImage() = withShortcutDevice {
+        val png = ByteArrayOutputStream().use { bytes ->
+            val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.CYAN)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+            bytes.toByteArray()
+        }
+        peer.clipboardImage.set("shortcut.png" to png)
+        val fetch = launch(DOWNLOAD)
+        finished(fetch, "received", "WRITTEN")
+        val saved = verifySaved(fetch, png)
+        val bitmap = context.contentResolver.openInputStream(saved).use { BitmapFactory.decodeStream(it) }
+        assertEquals(Color.CYAN, checkNotNull(bitmap).getPixel(0, 0))
+        val open = fileAction(R.string.feedback_action_open)
+        assertEquals(Intent.ACTION_VIEW, open.action)
+        assertEquals("image/png", open.type)
+        assertEquals(saved, open.data)
+        pushSaved(png)
+    }
+
+    @Test
+    fun fileRoundTripSharesTheSavedFile() = withShortcutDevice {
+        offerFile()
+        val fetch = launch(DOWNLOAD)
+        finished(fetch, "downloaded", "FILE")
+        val saved = verifySaved(fetch, fileBytes)
+        val share = fileAction(R.string.feedback_action_share)
+        assertEquals(Intent.ACTION_SEND, share.action)
+        assertEquals(saved, IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java))
+        assertEquals(saved, share.clipData?.getItemAt(0)?.uri)
+        pushSaved(fileBytes)
+    }
+
+    @Test
+    fun newerCopySurvivesDownloadAndExplicitRecoveryReusesLocalBytes() = withShortcutDevice {
+        val newer = "copied during download"
+        val fetch = pausedDownload { copyText(newer) }
+        finished(fetch, "downloaded", "NEWER_CLIP")
+        assertEquals(newer, clipboardItem().text.toString())
+        val saved = verifySaved(fetch, fileBytes)
+        val requests = peer.downloadRequests.toList()
+        click(R.string.history_action_copy)
+        awaitHome()
+        assertEquals(saved, clipboardItem().uri)
+        assertEquals(requests, peer.downloadRequests)
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+    }
+
+    @Test
+    fun homeDuringFileTransferDeliversExactlyOneBackgroundResult() = withShortcutDevice {
+        val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+        check(manager.areNotificationsEnabled()) { "Grant notifications when installing the debug APK" }
+        val existing = manager.activeNotifications.associate { it.key to it.postTime }
+        fun newResults() = manager.activeNotifications.filter {
+            it.notification.category == Notification.CATEGORY_STATUS && existing[it.key] != it.postTime
+        }
+        val fetch = pausedDownload { opId ->
+            check(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            event(opId, "shortcut.handed_off")
+        }
+        val route = event(fetch, "completion.routed")
+        val transferId = checkNotNull(event(fetch, "shortcut.transfer").fields["transferId"])
+        assertEquals("PROTECTED", event(fetch, "shortcut.background").fields["result"])
+        assertEquals("notification", route.fields["destination"])
+        assertEquals(transferId, route.fields["transferId"])
+        verifySaved(fetch, fileBytes)
+        await("completion notification") { newResults().firstOrNull() }
+        try {
+            assertEquals(1, newResults().size)
+            assertEquals(1, events(fetch, "completion.routed").size)
+            assertTrue(events(fetch, "shortcut.finished").isEmpty())
+        } finally {
+            newResults().forEach { manager.cancel(it.tag, it.id) }
+        }
+    }
+
+    private fun ShortcutDevice.offerFile() {
+        peer.downloadableFiles[FILE_PATH] = fileBytes
+        peer.clipboardFiles.set(listOf(RouteTransferInfo(FILE_PATH, fileBytes.size.toLong(), PathType.FILE)))
+    }
+
+    // Hold the actual TLS response while the user acts. Network timing and emulator speed must
+    // not decide which side of the clipboard write or ownership change the test exercises.
+    private suspend fun ShortcutDevice.pausedDownload(during: suspend (String) -> Unit): String {
+        offerFile()
+        val requested = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        peer.beforeNextFilePart.set {
+            requested.complete(Unit)
+            check(release.await(ShortcutDevice.TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        }
+        try {
+            val opId = launch(DOWNLOAD)
+            withTimeout(ShortcutDevice.TIMEOUT_MS) { requested.await() }
+            event(opId, "shortcut.transfer")
+            during(opId)
+            return opId
+        } finally {
+            release.countDown()
+        }
+    }
+
+    private suspend fun ShortcutDevice.verifySaved(opId: String, expected: ByteArray): Uri {
+        val entry = history(opId)
+        assertEquals(HistoryDirection.INCOMING, entry.direction)
+        val uri = checkNotNull(entry.filesPayload.items.single().locationUri).toUri()
+        val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+        assertArrayEquals(expected, bytes)
+        return uri
+    }
+
+    // Intercept only at the boundary to the external viewer/chooser. Test the actual button,
+    // URI and permission grant without depending on another installed app or sending a share.
+    private suspend fun ShortcutDevice.fileAction(label: Int): Intent {
+        val started = CompletableDeferred<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_CHOOSER) return null
+                started.complete(intent)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            click(label, R.string.feedback_action_open, R.string.feedback_action_share)
+            val intent = withTimeout(ShortcutDevice.TIMEOUT_MS) { started.await() }
+            val target = if (intent.action == Intent.ACTION_CHOOSER) {
+                checkNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java))
+            } else intent
+            assertTrue(target.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            awaitHome()
+            assertEquals(clipboardItem().uri, target.data ?: target.clipData?.getItemAt(0)?.uri)
+            return target
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    private suspend fun ShortcutDevice.pushSaved(expected: ByteArray) {
+        val push = launch(UPLOAD)
+        finished(push, "uploaded")
+        awaitHome()
+        assertEquals(1, peer.receivedOpInfos.size)
+        assertArrayEquals(expected, peer.receivedUploads.values.single().bytes)
+        assertEquals(HistoryDirection.OUTGOING, history(push).direction)
+    }
+
+    private companion object {
+        const val FILE_PATH = "/desktop/shortcut.bin"
+        // An unaligned binary payload exposes truncation and text conversion.
+        val fileBytes = ByteArray(32 * 1024 + 1) { it.toByte() }
+    }
+}
