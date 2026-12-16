@@ -123,16 +123,25 @@ data class TransferHistoryEntry(
             ?: peerDeviceName.ifBlank { peerDeviceId }
     }
 
-    /**
-     * True when [textPreview] already holds the complete text and callers can avoid any extra
-     * database or spill-file read on one-tap copy.
-     */
-    val previewContainsFullText: Boolean
-        get() = contentType == HistoryContentType.TEXT &&
-            payloadFileName == null &&
-            textPreview != null &&
-            textCharCount != null &&
-            textPreview.length == textCharCount
+    // List rows omit inlineText. A complete preview still allows one-tap copy without opening SQLite.
+    internal val cachedFullText: HistoryTextContent.Complete?
+        get() = verifyFullText(inlineText ?: textPreview?.takeIf { payloadFileName == null })
+
+    internal fun verifyFullText(candidate: String?): HistoryTextContent.Complete? {
+        if (contentType != HistoryContentType.TEXT || candidate.isNullOrEmpty()) return null
+        // The writer records the original UTF-16 length before applying the UTF-8 storage cap.
+        return if (candidate.length == textCharCount) HistoryTextContent.Complete(candidate) else null
+    }
+}
+
+internal sealed interface HistoryTextContent {
+    sealed interface Readable : HistoryTextContent {
+        val text: String
+    }
+
+    data class Complete(override val text: String) : Readable
+    data class Partial(override val text: String) : Readable
+    data object Unavailable : HistoryTextContent
 }
 
 data class NewHistoryRecord(

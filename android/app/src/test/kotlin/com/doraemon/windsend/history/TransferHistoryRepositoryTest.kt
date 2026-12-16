@@ -40,6 +40,84 @@ class TransferHistoryRepositoryTest {
     }
 
     @Test
+    fun cappedSpillKeepsTheLongestReadablePrefixButNeverPublishesIt() = runBlocking {
+        val spill = HistoryTextSpillStore(
+            tempFolder.newFolder("capped"), inlineMaxBytes = 4, maxStoredBytes = 12, previewMaxChars = 3,
+        )
+        val diagnostics = DiagnosticRecorder()
+        val repo = TransferHistoryRepository(
+            store = InMemoryHistoryStore(),
+            spillStore = spill,
+            scope = this,
+            retentionPolicyProvider = { HistoryRetentionPolicy() },
+            diagnostics = diagnostics,
+        )
+        val atLimit = "secret-\uD83D\uDC4B!"
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", atLimit, "limit")
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", atLimit + "\u5C3E", "over")
+        val detail = checkNotNull(repo.incomingResult("over"))
+        val listed = repo.queryPage(HistoryQuery()).items.single { it.id == detail.id }
+        assertEquals(atLimit, repo.recoverIncomingText("limit"))
+        assertEquals("sec", listed.textPreview)
+        assertEquals(HistoryTextContent.Partial(atLimit), repo.loadTextContent(listed))
+        assertEquals(null, repo.loadFullText(listed))
+        assertEquals(null, repo.recoverIncomingText("over"))
+
+        assertTrue(spill.deleteSpilledFile(detail.payloadFileName))
+        assertEquals(HistoryTextContent.Partial("sec"), repo.loadTextContent(listed))
+        assertEquals(null, repo.loadFullText(listed))
+        assertEquals(null, repo.recoverIncomingText("over"))
+        val events = diagnostics.recentEvents(query = "history.text.incomplete")
+        assertTrue(events.isNotEmpty())
+        assertTrue(events.all { it.opId == "over" && !it.toString().contains("secret") })
+    }
+
+    @Test
+    fun listProjectionLoadsOnlyMissingInlineBodiesAndSurvivesAnExpiredRow() = runBlocking {
+        val store = InMemoryHistoryStore()
+        val repo = TransferHistoryRepository(
+            store = store,
+            spillStore = HistoryTextSpillStore(tempFolder.newFolder("inline"), previewMaxChars = 5),
+            scope = this,
+            retentionPolicyProvider = { HistoryRetentionPolicy() },
+        )
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "short", "short")
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "shorter", "long")
+        val detail = checkNotNull(repo.incomingResult("long"))
+        val rows = repo.queryPage(HistoryQuery()).items
+        val listed = rows.single { it.id == detail.id }
+        assertEquals(null, listed.inlineText)
+        assertEquals("short", repo.loadFullText(rows.single { it.id != detail.id }))
+        assertEquals("shorter", repo.loadFullText(detail))
+        assertEquals(0, store.detailReadCount)
+        assertEquals("shorter", repo.loadFullText(listed))
+        assertEquals(1, store.detailReadCount)
+        assertTrue(repo.deleteEntry(listed.id))
+        assertEquals(HistoryTextContent.Partial("short"), repo.loadTextContent(listed))
+        assertEquals(null, repo.loadFullText(listed))
+        assertEquals(HistoryTextContent.Unavailable, repo.loadTextContent(listed.copy(textPreview = null)))
+    }
+
+    @Test
+    fun failedSpillWriteAndUnverifiedLengthsNeverAuthorizeFullText() = runBlocking {
+        // An ordinary file in place of the spill directory forces a real write failure.
+        val repo = TransferHistoryRepository(
+            store = InMemoryHistoryStore(),
+            spillStore = HistoryTextSpillStore(tempFolder.newFile("not-a-dir"), inlineMaxBytes = 4, previewMaxChars = 3),
+            scope = this,
+            retentionPolicyProvider = { HistoryRetentionPolicy() },
+        )
+        repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "history", "failed")
+        val entry = checkNotNull(repo.incomingResult("failed"))
+        assertEquals(null, entry.payloadFileName)
+        assertEquals(HistoryTextContent.Partial("his"), repo.loadTextContent(entry))
+        assertEquals(null, repo.recoverIncomingText("failed"))
+        assertEquals(null, repo.loadFullText(entry.copy(inlineText = "histo")))
+        assertEquals(null, repo.loadFullText(entry.copy(inlineText = "history", textCharCount = null)))
+        assertEquals(HistoryTextContent.Unavailable, repo.loadTextContent(entry.copy(contentType = HistoryContentType.FILE)))
+    }
+
+    @Test
     fun recordsFiltersPaginatesAndResolvesFullTextWithoutLeakingTextToDiagnostics() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val fakeStore = InMemoryHistoryStore()
@@ -552,7 +630,13 @@ class TransferHistoryRepositoryTest {
             )
         }
 
-        override fun getById(id: Long): TransferHistoryEntry? = rows.firstOrNull { it.entry.id == id }?.entry
+        var detailReadCount: Int = 0
+            private set
+
+        override fun getById(id: Long): TransferHistoryEntry? {
+            detailReadCount++
+            return rows.firstOrNull { it.entry.id == id }?.entry
+        }
 
         override fun getIncomingByOperation(opId: String): TransferHistoryEntry? =
             rows.lastOrNull { it.entry.diagnosticOpId == opId && it.entry.direction == HistoryDirection.INCOMING }?.entry

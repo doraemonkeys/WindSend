@@ -229,30 +229,63 @@ class TransferHistoryRepository(
         store.getIncomingByOperation(opId)
     }
 
-    // History may retain only a prefix. A one-tap recovery must never publish
-    // partial content or silently fall back to a different record.
     suspend fun recoverIncomingText(opId: String): String? {
         val entry = incomingResult(opId) ?: return null
-        return loadFullText(entry)?.takeIf { it.length == entry.textCharCount }
+        return loadFullText(entry)
     }
 
-    suspend fun loadFullText(entry: TransferHistoryEntry): String? {
-        if (entry.contentType != HistoryContentType.TEXT) return null
-        entry.inlineText?.let { return it }
-        if (entry.previewContainsFullText) {
-            return entry.textPreview
-        }
+    suspend fun loadFullText(entry: TransferHistoryEntry): String? =
+        (loadTextContent(entry) as? HistoryTextContent.Complete)?.text
+
+    internal suspend fun loadTextContent(entry: TransferHistoryEntry): HistoryTextContent {
+        if (entry.contentType != HistoryContentType.TEXT) return HistoryTextContent.Unavailable
+        entry.cachedFullText?.let { return it }
+
         return withContext(ioDispatcher) {
-            val payloadFile = entry.payloadFileName
-            if (!payloadFile.isNullOrBlank()) {
-                spillStore.readSpilledText(payloadFile)?.let { return@withContext it }
+            // A spill reference is already present in the list projection. Only inline bodies need
+            // a detail query, and reading a missing spill a second time cannot restore it.
+            val body = try {
+                when {
+                    entry.inlineText != null -> entry.inlineText
+                    entry.payloadFileName != null -> spillStore.readSpilledText(entry.payloadFileName)
+                    else -> store.getById(entry.id)?.inlineText
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                diagnostics.record(
+                    level = DiagnosticLevel.WARN,
+                    stage = DiagnosticStage.STORAGE,
+                    event = "history.text.read_failed",
+                    opId = entry.diagnosticOpId,
+                    deviceId = entry.peerDeviceId,
+                    errorKind = DiagnosticErrorKind.IO_SOURCE,
+                    fields = mapOf("entryId" to entry.id.toString(), "errorType" to error.javaClass.simpleName),
+                )
+                null
             }
-            val fullEntry = store.getById(entry.id)
-            fullEntry?.inlineText
-                ?: fullEntry?.payloadFileName?.let(spillStore::readSpilledText)
-                ?: fullEntry?.textPreview
-                ?: entry.textPreview
+            entry.verifyFullText(body) ?: incompleteText(entry, body)
         }
+    }
+
+    private fun incompleteText(entry: TransferHistoryEntry, body: String?): HistoryTextContent {
+        // A capped spill can retain much more than the preview. A damaged file may retain less.
+        val retained = if (body.orEmpty().length > entry.textPreview.orEmpty().length) body else entry.textPreview
+        diagnostics.record(
+            level = DiagnosticLevel.WARN,
+            stage = DiagnosticStage.STORAGE,
+            event = "history.text.incomplete",
+            opId = entry.diagnosticOpId,
+            deviceId = entry.peerDeviceId,
+            fields = mapOf(
+                "entryId" to entry.id.toString(),
+                "originalChars" to entry.textCharCount.toString(),
+                "bodyChars" to body?.length.toString(),
+                "retainedChars" to retained.orEmpty().length.toString(),
+                "spilled" to (entry.payloadFileName != null).toString(),
+            ),
+        )
+        return if (retained.isNullOrEmpty()) HistoryTextContent.Unavailable else HistoryTextContent.Partial(retained)
     }
 
     suspend fun setPinned(id: Long, pinned: Boolean): Boolean = withContext(writeDispatcher) {

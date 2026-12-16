@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -41,6 +42,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +64,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.transfer.TransferFormatting
@@ -75,7 +78,8 @@ internal fun HistoryDetailSheet(
     peerDisplayName: String,
     inlineFeedback: InlineModalFeedback?,
     onDismissInlineFeedback: () -> Unit,
-    onLoadFullText: suspend (TransferHistoryEntry) -> String?,
+    onLoadTextContent: suspend (TransferHistoryEntry) -> HistoryTextContent,
+    onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
     onPrimaryAction: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
     onShare: (TransferHistoryEntry) -> Unit,
@@ -87,21 +91,14 @@ internal fun HistoryDetailSheet(
 ) {
     val resources = LocalResources.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val actionPlan = remember(entry.contentType, entry.direction, entry.filesPayload.totalFileCount) {
-        HistoryActionPolicy.detailActionPlan(entry)
-    }
-    var fullText by remember(entry.id) { mutableStateOf(entry.inlineText ?: entry.textPreview) }
-    var loadingText by remember(entry.id) {
-        mutableStateOf(entry.contentType == HistoryContentType.TEXT && !entry.previewContainsFullText && entry.inlineText == null)
-    }
-
+    // Null means loading only. Reset synchronously when a notification replaces the open entry.
+    var textContent by remember(entry.id) { mutableStateOf<HistoryTextContent?>(entry.cachedFullText) }
     LaunchedEffect(entry.id) {
-        if (entry.contentType == HistoryContentType.TEXT && !entry.previewContainsFullText) {
-            loadingText = true
-            fullText = onLoadFullText(entry) ?: entry.textPreview
-            loadingText = false
+        if (entry.contentType == HistoryContentType.TEXT && textContent == null) {
+            textContent = onLoadTextContent(entry)
         }
     }
+    val actionPlan = HistoryActionPolicy.detailActionPlan(entry, textContent)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -258,10 +255,9 @@ internal fun HistoryDetailSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         when (entry.contentType) {
-                            HistoryContentType.TEXT -> DetailTextBody(
-                                text = fullText.orEmpty(),
-                                loading = loadingText,
-                            )
+                            HistoryContentType.TEXT -> key(entry.id) {
+                                DetailTextBody(textContent, entry.textPreview)
+                            }
 
                             HistoryContentType.IMAGE -> DetailImageBody(
                                 file = entry.filesPayload.firstItem,
@@ -282,57 +278,22 @@ internal fun HistoryDetailSheet(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val primaryLabelRes = when (actionPlan.primaryAction) {
-                        HistoryDetailPrimaryAction.COPY_TEXT -> R.string.history_action_copy
-                        HistoryDetailPrimaryAction.PREVIEW_IMAGE -> R.string.history_action_preview
-                        HistoryDetailPrimaryAction.OPEN_FILE -> R.string.history_action_open
-                        HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER -> R.string.history_action_open_folder
-                        HistoryDetailPrimaryAction.RESEND_TO_DEVICE -> R.string.history_action_resend
-                    }
-                    val primaryIconRes = when (actionPlan.primaryAction) {
-                        HistoryDetailPrimaryAction.COPY_TEXT -> R.drawable.ic_content_copy
-                        HistoryDetailPrimaryAction.PREVIEW_IMAGE -> R.drawable.ic_image
-                        HistoryDetailPrimaryAction.OPEN_FILE -> R.drawable.ic_open_in_new
-                        HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER -> R.drawable.ic_folder
-                        HistoryDetailPrimaryAction.RESEND_TO_DEVICE -> R.drawable.ic_send
-                    }
-                    Button(
-                        onClick = {
-                            if (actionPlan.primaryAction == HistoryDetailPrimaryAction.RESEND_TO_DEVICE) {
-                                onDismiss()
-                                onResend(entry)
-                            } else {
-                                onPrimaryAction(entry)
+                actionPlan.primaryAction?.let { primary ->
+                    DetailContentActions(
+                        primary = primary,
+                        supportsShare = actionPlan.supportsShare,
+                        onPrimary = {
+                            when (primary) {
+                                is HistoryDetailPrimaryAction.CopyText -> onCopyDisplayedText(primary.content)
+                                HistoryDetailPrimaryAction.ResendToDevice -> {
+                                    onDismiss()
+                                    onResend(entry)
+                                }
+                                else -> onPrimaryAction(entry)
                             }
                         },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            painter = painterResource(primaryIconRes),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(primaryLabelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (actionPlan.supportsShare) {
-                        OutlinedButton(
-                            onClick = { onShare(entry) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                        onShare = { onShare(entry) },
+                    )
                 }
 
                 Row(
@@ -386,6 +347,45 @@ internal fun HistoryDetailSheet(
 }
 
 @Composable
+private fun DetailContentActions(
+    primary: HistoryDetailPrimaryAction,
+    supportsShare: Boolean,
+    onPrimary: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val (label, icon) = when (primary) {
+        is HistoryDetailPrimaryAction.CopyText -> {
+            val copyLabel = when (primary.content) {
+                is HistoryTextContent.Complete -> R.string.history_action_copy
+                is HistoryTextContent.Partial -> R.string.history_action_copy_partial
+            }
+            copyLabel to R.drawable.ic_content_copy
+        }
+        HistoryDetailPrimaryAction.PreviewImage -> R.string.history_action_preview to R.drawable.ic_image
+        HistoryDetailPrimaryAction.OpenFile -> R.string.history_action_open to R.drawable.ic_open_in_new
+        HistoryDetailPrimaryAction.OpenSavedFolder -> R.string.history_action_open_folder to R.drawable.ic_folder
+        HistoryDetailPrimaryAction.ResendToDevice -> R.string.history_action_resend to R.drawable.ic_send
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Button(onClick = onPrimary, modifier = Modifier.weight(1f)) {
+            Icon(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (supportsShare) {
+            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+                Icon(imageVector = Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 private fun DetailMetaLine(
     iconRes: Int,
     label: String,
@@ -419,10 +419,10 @@ private fun DetailMetaLine(
 
 @Composable
 private fun DetailTextBody(
-    text: String,
-    loading: Boolean,
+    content: HistoryTextContent?,
+    preview: String?,
 ) {
-    if (loading) {
+    if (content == null) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -435,20 +435,42 @@ private fun DetailTextBody(
             )
         }
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 260.dp)
-            .verticalScroll(rememberScrollState()),
-    ) {
+    if (content == HistoryTextContent.Unavailable) {
+        Text(stringResource(R.string.history_text_unavailable), color = MaterialTheme.colorScheme.error)
+        return
+    }
+    if (content is HistoryTextContent.Partial) {
+        Text(
+            text = stringResource(R.string.history_text_partial_detail),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    val text = (content as? HistoryTextContent.Readable)?.text ?: preview ?: return
+    val blocks = remember(text) { HistoryTextBlocks(text) }
+    val viewport = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+    if (blocks.count == 1) {
+        Box(modifier = viewport.verticalScroll(rememberScrollState())) {
+            SelectionContainer { TextBlock(text) }
+        }
+    } else {
         SelectionContainer {
-            Text(
-                text = text.ifEmpty { stringResource(R.string.history_empty_text) },
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-            )
+            LazyColumn(modifier = viewport) {
+                items(blocks.count) { index ->
+                    TextBlock(remember(blocks, index) { blocks[index] })
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun TextBlock(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        fontFamily = FontFamily.Monospace,
+    )
 }
 
 @Composable

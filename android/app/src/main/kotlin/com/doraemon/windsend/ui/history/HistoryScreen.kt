@@ -514,16 +514,19 @@ fun HistoryScreen(
             peerDisplayName = entry.resolvePeerDisplayName(devicesById),
             inlineFeedback = detailModalFeedback,
             onDismissInlineFeedback = { detailModalFeedback = null },
-            onLoadFullText = repository::loadFullText,
-            onPrimaryAction = { target ->
-                if (target.contentType == HistoryContentType.TEXT) {
-                    detailModalFeedback = null
-                    detailEntry = null
-                    actions.performPrimaryAction(target, ::postToastMessage)
-                } else {
-                    actions.performPrimaryAction(target, ::postDetailFeedback)
+            onLoadTextContent = repository::loadTextContent,
+            onCopyDisplayedText = { content ->
+                actions.copyText(content) { message, isError ->
+                    if (isError) {
+                        postDetailFeedback(message, true)
+                    } else {
+                        detailModalFeedback = null
+                        detailEntry = null
+                        postToastMessage(message)
+                    }
                 }
             },
+            onPrimaryAction = { target -> actions.performPrimaryAction(target, ::postDetailFeedback) },
             onOpenFileItem = { item -> actions.openFileItem(item, ::postDetailFeedback) },
             onShare = { target -> actions.shareEntry(target, ::postDetailFeedback) },
             onResend = ::handleRequestResend,

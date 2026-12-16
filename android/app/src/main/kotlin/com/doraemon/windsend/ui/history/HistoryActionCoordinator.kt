@@ -8,6 +8,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
@@ -110,24 +111,33 @@ internal class HistoryActionCoordinator(
         }
     }
 
+    private suspend fun loadTextForAction(
+        entry: TransferHistoryEntry,
+        reportFeedback: (message: String, isError: Boolean) -> Unit,
+    ): HistoryTextContent.Complete? {
+        val message = when (val content = repository.loadTextContent(entry)) {
+            is HistoryTextContent.Complete -> return content
+            is HistoryTextContent.Partial -> R.string.history_text_partial_action
+            HistoryTextContent.Unavailable -> R.string.history_text_unavailable
+        }
+        reportFeedback(resources.getString(message), true)
+        return null
+    }
+
+    fun copyText(content: HistoryTextContent.Readable, reportFeedback: (message: String, isError: Boolean) -> Unit) {
+        val copied = onCopyText(content.text)
+        val message = if (copied) R.string.history_copied_text else R.string.history_copy_text_failed
+        reportFeedback(resources.getString(message), !copied)
+    }
+
     fun performPrimaryAction(
         entry: TransferHistoryEntry,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
         when (entry.contentType) {
             HistoryContentType.TEXT -> scope.launch {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    reportFeedback(resources.getString(R.string.history_text_unavailable), true)
-                } else {
-                    val copied = onCopyText(text)
-                    reportFeedback(
-                        resources.getString(
-                            if (copied) R.string.history_copied_text else R.string.history_copy_text_failed,
-                        ),
-                        !copied,
-                    )
-                }
+                val content = loadTextForAction(entry, reportFeedback) ?: return@launch
+                copyText(content, reportFeedback)
             }
 
             HistoryContentType.IMAGE -> {
@@ -165,10 +175,8 @@ internal class HistoryActionCoordinator(
         val chooserTitle = resources.getString(R.string.feedback_share_chooser)
         if (entry.contentType == HistoryContentType.TEXT) {
             scope.launch {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    reportFeedback(resources.getString(R.string.history_text_unavailable), true)
-                } else if (!FileActionLauncher.shareText(context, text, chooserTitle)) {
+                val content = loadTextForAction(entry, reportFeedback) ?: return@launch
+                if (!FileActionLauncher.shareText(context, content.text, chooserTitle)) {
                     reportFeedback(resources.getString(R.string.feedback_share_failed), true)
                 }
             }
@@ -203,13 +211,9 @@ internal class HistoryActionCoordinator(
         if (entry.contentType == HistoryContentType.TEXT) {
             val opId = nextDiagnosticOpId()
             scope.launch(DiagnosticOperationContext(opId)) {
-                val text = repository.loadFullText(entry)
-                if (text.isNullOrEmpty()) {
-                    postScreenFeedback(resources.getString(R.string.history_text_unavailable), true)
-                    return@launch
-                }
+                val content = loadTextForAction(entry, postScreenFeedback) ?: return@launch
                 try {
-                    onSendTextToDevice(targetDevice.id, text)
+                    onSendTextToDevice(targetDevice.id, content.text)
                     postScreenFeedback(resources.getString(R.string.history_resend_sent, targetDevice.name), false)
                 } catch (err: CancellationException) {
                     throw err

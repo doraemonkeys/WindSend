@@ -6,25 +6,25 @@ import com.doraemon.windsend.history.HistoryDirectionFilter
 import com.doraemon.windsend.history.HistoryPeerOption
 import com.doraemon.windsend.history.HistoryQuery
 import com.doraemon.windsend.history.HistoryTabFilter
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.TransferHistoryEntry
 
 /**
  * Semantic primary action presented in [HistoryDetailSheet] for a history entry.
  *
- * Outgoing batches were uploaded from the phone and do not reside in WindSend's local download
- * folder, so promoting [RESEND_TO_DEVICE] avoids misdirecting users to Downloads/Pictures and
- * removes duplicate resend buttons inside the detail sheet.
+ * Outgoing batches have no local download folder. Promoting resend avoids sending
+ * users to an unrelated directory or offering the same action twice.
  */
-internal enum class HistoryDetailPrimaryAction {
-    COPY_TEXT,
-    PREVIEW_IMAGE,
-    OPEN_FILE,
-    OPEN_SAVED_FOLDER,
-    RESEND_TO_DEVICE,
+internal sealed interface HistoryDetailPrimaryAction {
+    data class CopyText(val content: HistoryTextContent.Readable) : HistoryDetailPrimaryAction
+    data object PreviewImage : HistoryDetailPrimaryAction
+    data object OpenFile : HistoryDetailPrimaryAction
+    data object OpenSavedFolder : HistoryDetailPrimaryAction
+    data object ResendToDevice : HistoryDetailPrimaryAction
 }
 
 internal data class HistoryDetailActionPlan(
-    val primaryAction: HistoryDetailPrimaryAction,
+    val primaryAction: HistoryDetailPrimaryAction?,
     val showSeparateResendButton: Boolean,
     val supportsShare: Boolean,
 )
@@ -34,36 +34,41 @@ internal data class HistoryDetailActionPlan(
  * and the detail sheet.
  */
 internal object HistoryActionPolicy {
-    fun detailActionPlan(entry: TransferHistoryEntry): HistoryDetailActionPlan {
+    fun detailActionPlan(
+        entry: TransferHistoryEntry,
+        textContent: HistoryTextContent? = entry.cachedFullText,
+    ): HistoryDetailActionPlan {
         val supportsShare = supportsSystemShare(entry)
         return when (entry.contentType) {
             HistoryContentType.TEXT -> HistoryDetailActionPlan(
-                primaryAction = HistoryDetailPrimaryAction.COPY_TEXT,
-                showSeparateResendButton = true,
-                supportsShare = supportsShare,
+                primaryAction = (textContent as? HistoryTextContent.Readable)?.let {
+                    HistoryDetailPrimaryAction.CopyText(it)
+                },
+                showSeparateResendButton = textContent is HistoryTextContent.Complete,
+                supportsShare = textContent is HistoryTextContent.Complete,
             )
 
             HistoryContentType.IMAGE -> HistoryDetailActionPlan(
-                primaryAction = HistoryDetailPrimaryAction.PREVIEW_IMAGE,
+                primaryAction = HistoryDetailPrimaryAction.PreviewImage,
                 showSeparateResendButton = true,
                 supportsShare = supportsShare,
             )
 
             HistoryContentType.FILE -> HistoryDetailActionPlan(
-                primaryAction = HistoryDetailPrimaryAction.OPEN_FILE,
+                primaryAction = HistoryDetailPrimaryAction.OpenFile,
                 showSeparateResendButton = true,
                 supportsShare = supportsShare,
             )
 
             HistoryContentType.BATCH -> if (entry.direction == HistoryDirection.INCOMING) {
                 HistoryDetailActionPlan(
-                    primaryAction = HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER,
+                    primaryAction = HistoryDetailPrimaryAction.OpenSavedFolder,
                     showSeparateResendButton = true,
                     supportsShare = supportsShare,
                 )
             } else {
                 HistoryDetailActionPlan(
-                    primaryAction = HistoryDetailPrimaryAction.RESEND_TO_DEVICE,
+                    primaryAction = HistoryDetailPrimaryAction.ResendToDevice,
                     showSeparateResendButton = false,
                     supportsShare = supportsShare,
                 )

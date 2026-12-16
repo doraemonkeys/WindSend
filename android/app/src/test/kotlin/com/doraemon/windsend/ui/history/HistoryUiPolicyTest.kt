@@ -8,6 +8,7 @@ import com.doraemon.windsend.history.HistoryFilesPayload
 import com.doraemon.windsend.history.HistoryPeerOption
 import com.doraemon.windsend.history.HistoryQuery
 import com.doraemon.windsend.history.HistoryTabFilter
+import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.TransferHistoryEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,7 +102,7 @@ class HistoryUiPolicyTest {
             payload = filePayload,
         )
         val incomingPlan = HistoryActionPolicy.detailActionPlan(incomingBatch)
-        assertEquals(HistoryDetailPrimaryAction.OPEN_SAVED_FOLDER, incomingPlan.primaryAction)
+        assertEquals(HistoryDetailPrimaryAction.OpenSavedFolder, incomingPlan.primaryAction)
         assertTrue(incomingPlan.showSeparateResendButton)
         assertTrue(incomingPlan.supportsShare)
         assertTrue(HistoryActionPolicy.supportsOpenSavedFolder(incomingBatch))
@@ -112,7 +113,7 @@ class HistoryUiPolicyTest {
             payload = filePayload,
         )
         val outgoingPlan = HistoryActionPolicy.detailActionPlan(outgoingBatch)
-        assertEquals(HistoryDetailPrimaryAction.RESEND_TO_DEVICE, outgoingPlan.primaryAction)
+        assertEquals(HistoryDetailPrimaryAction.ResendToDevice, outgoingPlan.primaryAction)
         assertFalse("Outgoing batch must not duplicate resend button", outgoingPlan.showSeparateResendButton)
         assertTrue(outgoingPlan.supportsShare)
         assertFalse(HistoryActionPolicy.supportsOpenSavedFolder(outgoingBatch))
@@ -124,13 +125,41 @@ class HistoryUiPolicyTest {
         )
         assertFalse(HistoryActionPolicy.detailActionPlan(emptyDirBatch).supportsShare)
         assertFalse(HistoryActionPolicy.supportsSystemShare(emptyDirBatch))
+    }
 
-        val textPlan = HistoryActionPolicy.detailActionPlan(
-            sampleEntry(contentType = HistoryContentType.TEXT, direction = HistoryDirection.OUTGOING),
-        )
-        assertEquals(HistoryDetailPrimaryAction.COPY_TEXT, textPlan.primaryAction)
-        assertTrue(textPlan.showSeparateResendButton)
-        assertTrue(textPlan.supportsShare)
+    @Test
+    fun onlyCompleteTextAllowsSharingAndResendingFromDetails() {
+        val entry = sampleEntry(contentType = HistoryContentType.TEXT, direction = HistoryDirection.OUTGOING)
+        val complete = HistoryTextContent.Complete("hello")
+        val full = HistoryActionPolicy.detailActionPlan(entry, complete)
+        assertEquals(HistoryDetailPrimaryAction.CopyText(complete), full.primaryAction)
+        assertTrue(full.showSeparateResendButton)
+        assertTrue(full.supportsShare)
+
+        val prefix = HistoryTextContent.Partial("hel")
+        val partial = HistoryActionPolicy.detailActionPlan(entry, prefix)
+        assertEquals(HistoryDetailPrimaryAction.CopyText(prefix), partial.primaryAction)
+        assertFalse(partial.showSeparateResendButton)
+        assertFalse(partial.supportsShare)
+
+        for (content in listOf(null, HistoryTextContent.Unavailable)) {
+            val plan = HistoryActionPolicy.detailActionPlan(entry, content)
+            assertNull(plan.primaryAction)
+            assertFalse(plan.showSeparateResendButton)
+            assertFalse(plan.supportsShare)
+        }
+    }
+
+    @Test
+    fun textBlocksPreserveAllCharactersAndKeepSurrogatePairsAndLineEndingsIntact() {
+        val line = "x".repeat(2_047)
+        val original = line + "\uD83D\uDC4B" + "y".repeat(2_046) + "\r\n" + (line + "\n").repeat(20)
+        val blocks = HistoryTextBlocks(original)
+        val slices = (0 until blocks.count).map { blocks[it] }
+        assertTrue(slices.size > 1)
+        assertEquals(original, slices.joinToString(""))
+        assertTrue(slices.none { it.last().isHighSurrogate() || it.last() == '\r' })
+        assertEquals(1, HistoryTextBlocks(line.repeat(8)).count)
     }
 
     @Test
