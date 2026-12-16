@@ -72,7 +72,7 @@ class MainActionSessionTest {
             assertEquals("home_tap", context?.requestTiming?.entry)
             assertEquals(listOf(ClipboardRequest(peer.id, started)), sent)
             assertNull(actions.runningAction(peer.id))
-            val origin = if (action == HomeAction.COPY) ClipboardOrigin.Copy else ClipboardOrigin.Swap(peer.name)
+            val origin = if (action == HomeAction.COPY) ClipboardOrigin.Copy(peer.name) else ClipboardOrigin.Swap(peer.name)
             assertEquals(FeedbackMessage.Clipboard(ClipboardReceipt.Empty, opId, origin), actions.feedback?.message)
             assertEquals(
                 listOf("ui.device_action.complete", "ui.device_action.start"),
@@ -87,9 +87,9 @@ class MainActionSessionTest {
     }
 
     @Test
-    fun oneBatchReportsEarlierFailuresAndKeepsOnlyOutstandingCopiesBehindTheNewestResult() {
+    fun batchOffersUnseenCopiesForReviewWithoutPostingIntermediateBars() {
         val actions = session()
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.NEWER_CLIP))
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
         val batch = listOf(
             AppCompletion.Clipboard("a", peer.name, archived),
             AppCompletion.Clipboard("b", peer.name, ClipboardOutcome.Error(IOException("offline"))),
@@ -99,13 +99,11 @@ class MainActionSessionTest {
         actions.showCompletions(batch) { error("unexpected file") }
         assertEquals(FeedbackMessage.Pushed(peer.name), actions.feedback?.message)
         assertEquals(EarlierResults(count = 3, failures = 1), actions.feedback?.earlier)
-        for (expected in listOf("c", "a")) {
-            actions.dismiss(actions.feedback)
-            assertEquals(expected, (actions.feedback?.message as FeedbackMessage.Clipboard).opId)
-            assertNull(actions.feedback?.earlier)
-        }
+        assertEquals(2, actions.reviewCount)
+        assertEquals(1L, actions.feedback?.id)
         actions.dismiss(actions.feedback)
         assertNull(actions.feedback)
+        assertEquals(listOf("c", "a"), actions.interruptedCopies.map { it.target.opId })
         actions.close()
     }
 
@@ -117,7 +115,7 @@ class MainActionSessionTest {
             readIncomingText = { reads++; read.await() },
             clipboard = RemoteClipboard { _, _ -> ClipboardWriteResult.NEWER_CLIP },
         )
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.UNVERIFIED_CLIP))
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
         actions.showClipboardCompletion(AppCompletion.Clipboard("a", peer.name, archived))
         val target = checkNotNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
         repeat(2) { actions.copyReceived(target) }
@@ -127,9 +125,8 @@ class MainActionSessionTest {
         assertEquals(1, reads)
         assertSame(latest, actions.feedback)
         actions.dismiss(latest)
-        assertEquals("a", (actions.feedback?.message as FeedbackMessage.Clipboard).opId)
-        actions.dismiss(actions.feedback)
         assertNull(actions.feedback)
+        assertEquals("a", actions.interruptedCopies.single().target.opId)
         actions.close()
     }
 
@@ -240,7 +237,7 @@ class MainActionSessionTest {
     }
 
     @Test
-    fun newestTransferReplacesOldHintAndRestoresOnlyInterruptedCopy() {
+    fun newestTransferReplacesOldHintAndClosingItNeverReplaysInterruptedCopies() {
         val actions = session()
         actions.postFeedback(ActionFeedback(0L, "clipboard empty"))
         actions.postFeedback(ActionFeedback(0L, "file failed", isError = true))
@@ -255,11 +252,13 @@ class MainActionSessionTest {
         val newest = actions.feedback
         actions.dismiss(skipped)
         assertSame(newest, actions.feedback)
+        assertEquals(1, actions.reviewCount)
         actions.dismiss(newest)
-        val restored = checkNotNull(actions.feedback)
-        assertEquals(skipped.message, restored.message)
-        assertTrue(restored.id > skipped.id)
-        actions.dismiss(restored)
+        assertNull(actions.feedback)
+        assertEquals("a", actions.interruptedCopies.single().target.opId)
+        actions.postFeedback(ActionFeedback(0L, "unrelated"))
+        assertEquals(0, actions.reviewCount)
+        actions.expire(actions.feedback)
         assertNull(actions.feedback)
         actions.close()
     }
@@ -272,11 +271,11 @@ class MainActionSessionTest {
             readIncomingText = { id -> reads += id; now++; if (id == "saved") "exact text" else null },
             clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
         )
-        val archived = ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.UNVERIFIED_CLIP))
+        val archived = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "preview"))
         fun request(id: String) {
             actions.showClipboardCompletion(AppCompletion.Clipboard(id, "Laptop", archived))
             val copy = (actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget
-            assertEquals(FeedbackCopyTarget.StoredText(id), copy)
+            assertEquals(FeedbackCopyTarget.HistoryText(id, "preview"), copy)
             assertTrue(id !in reads)
             actions.copyReceived(checkNotNull(copy))
         }
@@ -286,6 +285,155 @@ class MainActionSessionTest {
         assertEquals(listOf("saved", "expired"), reads)
         assertEquals(listOf(RemoteClip.Text("exact text") to gesture), writes)
         assertEquals(FeedbackMessage.TextUnavailable, actions.feedback?.message)
+        actions.close()
+    }
+
+    @Test
+    fun onlyAnExplicitSelectionCanRecoverASwapAfterAnotherCopySucceededAndHistoryFailed() {
+        val old = RemoteClip.Text("earlier")
+        val recent = RemoteClip.Text("newer")
+        val writes = mutableListOf<Pair<RemoteClip, Long>>()
+        var swaps = 0
+        val actions = session(
+            swap = {
+                swaps++
+                ClipboardReceipt.Received(old, ClipboardWriteResult.NEWER_CLIP)
+            },
+            copy = { ClipboardReceipt.Received(recent, ClipboardWriteResult.WRITTEN) },
+            clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
+            readIncomingText = { throw IOException("history insert failed") },
+        )
+        actions.start(peer, HomeAction.SWAP)
+        val oldEntry = checkNotNull(actions.feedback)
+        val oldButton = checkNotNull((oldEntry.message as FeedbackMessage.Clipboard).copyTarget)
+        actions.start(peer, HomeAction.COPY)
+        val success = checkNotNull(actions.feedback)
+        actions.expire(oldEntry)
+        actions.copyReceived(oldButton)
+        assertSame(success, actions.feedback)
+        assertEquals(recent, ((success.message as FeedbackMessage.Clipboard).receipt as ClipboardReceipt.Received).clip)
+        actions.expire(success)
+        assertNull(actions.feedback)
+        val choice = actions.interruptedCopies.single()
+        assertEquals(peer.name, choice.origin.peer)
+        assertEquals(oldButton.opId, choice.target.opId)
+        assertTrue(writes.isEmpty())
+        now++
+        repeat(2) { actions.copyInterrupted(choice) }
+        assertEquals(listOf(old to now), writes)
+        assertEquals(1, swaps)
+        assertTrue(actions.interruptedCopies.isEmpty())
+        assertNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
+        actions.close()
+    }
+
+    @Test
+    fun explicitCloseDiscardsOnlyTheCurrentOfferWhileTimeoutKeepsItSilently() {
+        val actions = session()
+        val pending = ClipboardOutcome.Received(ClipboardReceipt.Received(
+            RemoteClip.File("content://saved", "image/png", "photo.png", 12L),
+            ClipboardWriteResult.FAILED,
+        ))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("a", "Laptop", pending))
+        actions.expire(actions.feedback)
+        assertNull(actions.feedback)
+        val image = actions.interruptedCopies.single()
+        assertEquals("Laptop", image.origin.peer)
+        actions.showClipboardCompletion(AppCompletion.Clipboard("b", "PC", pending))
+        actions.dismiss(actions.feedback)
+        assertNull(actions.feedback)
+        assertSame(image, actions.interruptedCopies.single())
+        actions.close()
+        assertTrue(actions.interruptedCopies.isEmpty())
+    }
+
+    @Test
+    fun lateUnsuccessfulCopyAfterDismissalNeverResurrectsFeedback() {
+        val read = CompletableDeferred<String>()
+        val actions = session(
+            readIncomingText = { read.await() },
+            clipboard = RemoteClipboard { _, _ -> ClipboardWriteResult.NEWER_CLIP },
+        )
+        val saved = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "first…"))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("a", "Office", saved))
+        val target = checkNotNull((actions.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
+        actions.copyReceived(target)
+        actions.dismiss(actions.feedback)
+        read.complete("first reply")
+        assertNull(actions.feedback)
+        assertEquals("a", actions.interruptedCopies.single().target.opId)
+        actions.close()
+    }
+
+    @Test
+    fun interruptedLargeTextUsesTheOriginalHistoryIdAndNeverCopiesItsPreview() {
+        val largeText = "a".repeat(39) + "🌏" + "x".repeat(35_000)
+        val read = CompletableDeferred<String?>()
+        val reads = mutableListOf<String>()
+        val writes = mutableListOf<Pair<RemoteClip, Long>>()
+        val actions = session(
+            copy = { ClipboardReceipt.Received(RemoteClip.Text(largeText), ClipboardWriteResult.NEWER_CLIP) },
+            readIncomingText = { reads += it; read.await() },
+            clipboard = RemoteClipboard { clip, at -> writes += clip to at; ClipboardWriteResult.WRITTEN },
+        )
+        actions.start(peer, HomeAction.COPY)
+        val opId = (actions.feedback?.message as FeedbackMessage.Clipboard).opId
+        actions.postFeedback(ActionFeedback(0L, "another result"))
+        val item = actions.interruptedCopies.single()
+        assertEquals(FeedbackCopyTarget.HistoryText(opId, "a".repeat(39) + "…"), item.target)
+        assertTrue(reads.isEmpty())
+        val tap = ++now
+        repeat(2) { actions.copyInterrupted(item) }
+        actions.postFeedback(ActionFeedback(0L, "newest"))
+        val newest = actions.feedback
+        now++
+        read.complete(largeText)
+        assertSame(newest, actions.feedback)
+        assertEquals(listOf(opId), reads)
+        assertEquals(listOf(RemoteClip.Text(largeText) to tap), writes)
+        assertTrue(actions.interruptedCopies.isEmpty())
+        actions.close()
+    }
+
+    @Test
+    fun boundedChoicesRejectEvictedOrReplacedSelectionsEvenWhenTheOperationIdMatches() {
+        val actions = session()
+        val pending = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        fun offer(id: String) {
+            actions.showClipboardCompletion(AppCompletion.Clipboard(id, "Device", pending))
+            actions.expire(actions.feedback)
+        }
+        offer("a")
+        val stale = actions.interruptedCopies.single()
+        offer("a")
+        assertEquals(1, actions.interruptedCopies.size)
+        actions.copyInterrupted(stale)
+        val old = actions.interruptedCopies.single()
+        repeat(8) { offer(it.toString()) }
+        actions.copyInterrupted(old)
+        assertEquals((7 downTo 0).map { it.toString() }, actions.interruptedCopies.map { it.target.opId })
+        assertNull(actions.feedback)
+        actions.close()
+    }
+
+    @Test
+    fun historyCopyRetiresOnlyTheMatchingOfferWithoutChangingAnotherResultsLifetime() {
+        val actions = session()
+        val pending = ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("first", "Laptop", pending))
+        actions.showClipboardCompletion(AppCompletion.Clipboard("second", "Work", pending))
+        val active = actions.feedback
+        assertEquals(1, actions.reviewCount)
+        val stale = actions.interruptedCopies.single()
+        actions.onHistoryCopied("first")
+        actions.copyInterrupted(stale)
+        assertTrue(actions.interruptedCopies.isEmpty())
+        assertEquals(0, actions.reviewCount)
+        assertSame(active, actions.feedback)
+        actions.onHistoryCopied("second")
+        actions.expire(active)
+        assertNull(actions.feedback)
+        assertTrue(actions.interruptedCopies.isEmpty())
         actions.close()
     }
 

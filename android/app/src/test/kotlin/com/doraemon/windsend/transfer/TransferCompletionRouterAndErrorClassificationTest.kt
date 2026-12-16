@@ -118,7 +118,7 @@ class TransferCompletionRouterAndErrorClassificationTest {
     fun boundedQueuePrefersPendingCopiesAndAlwaysKeepsTheLatestResult() {
         val router = CompletionRouter({ false }, { false }, maxPendingEvents = 2)
         val pendingCopy = AppCompletion.Clipboard(
-            "a", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.StoredText(ClipboardWriteResult.NEWER_CLIP)),
+            "a", "Laptop", ClipboardOutcome.Received(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview")),
         )
         val second = pendingCopy.copy(opId = "b")
         val latest = AppCompletion.Files(sampleFailureEvent("latest"))
@@ -148,7 +148,8 @@ class TransferCompletionRouterAndErrorClassificationTest {
         router.route(large)
         router.route(small)
         val queued = router.drain()
-        assertEquals(large.copy(result = ClipboardOutcome.Received(ClipboardReceipt.StoredText(write))), queued.first())
+        val reference = ClipboardReceipt.TextReference(write, "?".repeat(40) + "…")
+        assertEquals(large.copy(result = ClipboardOutcome.Received(reference)), queued.first())
         assertEquals(small, queued.last())
     }
 

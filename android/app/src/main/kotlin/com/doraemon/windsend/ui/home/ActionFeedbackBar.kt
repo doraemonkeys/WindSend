@@ -25,6 +25,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,13 +40,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -80,13 +82,15 @@ sealed interface FeedbackShareTarget {
 sealed interface FeedbackCopyTarget {
     val opId: String
     data class Available(val clip: RemoteClip, override val opId: String) : FeedbackCopyTarget
-    data class StoredText(override val opId: String) : FeedbackCopyTarget
+    data class HistoryText(override val opId: String, val preview: String) : FeedbackCopyTarget
 }
 
-internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? = when {
-    !needsCopy -> null
-    this is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
-    else -> FeedbackCopyTarget.StoredText(opId)
+internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? {
+    if (!needsCopy) return null
+    return when (this) {
+        is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
+        is ClipboardReceipt.TextReference -> FeedbackCopyTarget.HistoryText(opId, preview)
+    }
 }
 
 data class ActionFeedback(
@@ -105,25 +109,27 @@ data class ActionFeedback(
     }
 }
 
+internal class CopyReview(val count: Int, val open: () -> Unit)
+
 internal class FeedbackActions(
     val onCopy: (FeedbackCopyTarget) -> Unit,
     val onOpen: (FeedbackOpenTarget) -> Boolean,
     val onShare: (FeedbackShareTarget) -> Boolean,
     val onOpenDiagnostics: ((String) -> Unit)?,
     val onDismiss: () -> Unit,
+    val review: CopyReview? = null,
 )
 
 @Composable
-internal fun FeedbackTimeout(feedback: ActionFeedback?, actions: FeedbackActions) {
+internal fun FeedbackTimeout(feedback: ActionFeedback?, actions: FeedbackActions, onTimeout: () -> Unit) {
     if (feedback == null) return
-    val actionable = feedback.hasVisibleActions(actions.onOpenDiagnostics != null)
-    val dismiss by rememberUpdatedState(actions.onDismiss)
+    val actionable = actions.review != null || feedback.hasVisibleActions(actions.onOpenDiagnostics != null)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(feedback.id, actionable, lifecycle) {
         // Only time spent in a visible window counts toward the opportunity to act.
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             delay(if (actionable) ACTIONABLE_DURATION_MS else SIMPLE_DURATION_MS)
-            dismiss()
+            onTimeout()
         }
     }
 }
@@ -191,7 +197,7 @@ internal fun ActionFeedbackBar(
             Column(
                 Modifier.padding(start = 16.dp, end = 8.dp, top = BAR_PADDING, bottom = if (actionable) 6.dp else BAR_PADDING),
             ) {
-                FeedbackRow(current, actions.onDismiss, maxLines = BAR_MAX_LINES)
+                FeedbackRow(current, actions, actionColor, maxLines = BAR_MAX_LINES)
                 if (actionable) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = ACTION_GAP, end = 4.dp),
@@ -215,7 +221,7 @@ internal fun FeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions) {
             val showLabels = maxWidth >= LABELED_ACTIONS_MIN_WIDTH
             val compact = maxWidth < COMPACT_TITLE_WIDTH || LocalDensity.current.fontScale > 1f
             FeedbackRow(
-                feedback, actions.onDismiss, maxLines = 2,
+                feedback, actions, actionColor, maxLines = 2,
                 modifier = Modifier.padding(start = 12.dp, end = if (compact) 6.dp else 12.dp),
                 compact = compact,
             ) {
@@ -247,7 +253,8 @@ private fun FeedbackSurface(
 @Composable
 private fun FeedbackRow(
     feedback: ActionFeedback,
-    onDismiss: () -> Unit,
+    feedbackActions: FeedbackActions,
+    actionColor: Color,
     maxLines: Int,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -266,7 +273,7 @@ private fun FeedbackRow(
                 },
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
-                tint = if (feedback.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.inversePrimary,
+                tint = actionColor,
             )
             Spacer(Modifier.width(12.dp))
         }
@@ -278,7 +285,19 @@ private fun FeedbackRow(
             modifier = Modifier.weight(1f),
         )
         actions()
-        IconButton(onClick = onDismiss, modifier = Modifier.size(CLOSE_SIZE)) {
+        feedbackActions.review?.let { review ->
+            val label = pluralStringResource(R.plurals.feedback_review_copies, review.count, review.count)
+            if (compact || LocalDensity.current.fontScale > 1f) {
+                IconButton(onClick = review.open) {
+                    BadgedBox(badge = { Badge { Text(review.count.toString()) } }) {
+                        Icon(painterResource(R.drawable.ic_history), label, tint = actionColor)
+                    }
+                }
+            } else {
+                TextButton(onClick = review.open) { Text(label, color = actionColor) }
+            }
+        }
+        IconButton(onClick = feedbackActions.onDismiss, modifier = Modifier.size(CLOSE_SIZE)) {
             Icon(
                 imageVector = Icons.Outlined.Close,
                 contentDescription = stringResource(R.string.common_close),

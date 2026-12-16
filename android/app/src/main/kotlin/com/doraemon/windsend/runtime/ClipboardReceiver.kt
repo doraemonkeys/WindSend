@@ -35,19 +35,33 @@ sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
 
     data class Received(val clip: RemoteClip, override val write: ClipboardWriteResult) : Delivery
 
-    // The original operation identifies the history entry, even after process death.
-    data class StoredText(override val write: ClipboardWriteResult) : Delivery
+    // Recording is asynchronous. A preview identifies the reply but never proves a full body exists.
+    data class TextReference(override val write: ClipboardWriteResult, val preview: String) : Delivery
 }
 
 // Bound the UTF-16 payload of each deferred receipt to 64 KiB. A large reply
 // has already been submitted to history and must not be copied from a truncated preview.
 private const val MAX_DEFERRED_TEXT_CHARS = 32 * 1024
 
-internal fun ClipboardReceipt.forRetention(): ClipboardReceipt {
-    if (this is ClipboardReceipt.Received && clip is RemoteClip.Text && clip.value.length > MAX_DEFERRED_TEXT_CHARS) {
-        return ClipboardReceipt.StoredText(write)
+private const val MAX_PREVIEW_CHARS = 40
+
+internal fun String.clipboardPreview(): String {
+    val end = when {
+        length <= MAX_PREVIEW_CHARS -> length
+        this[MAX_PREVIEW_CHARS - 1].isHighSurrogate() -> MAX_PREVIEW_CHARS - 1
+        else -> MAX_PREVIEW_CHARS
     }
-    return this
+    val prefix = take(end).replace('\n', ' ').replace('\r', ' ').trim()
+    return if (end < length) "$prefix…" else prefix
+}
+
+internal fun RemoteClip.deferredTextPreview(): String? =
+    if (this is RemoteClip.Text && value.length > MAX_DEFERRED_TEXT_CHARS) value.clipboardPreview() else null
+
+internal fun ClipboardReceipt.forRetention(): ClipboardReceipt {
+    if (this !is ClipboardReceipt.Received) return this
+    val preview = clip.deferredTextPreview() ?: return this
+    return ClipboardReceipt.TextReference(write, preview)
 }
 
 class ClipboardReceiver(

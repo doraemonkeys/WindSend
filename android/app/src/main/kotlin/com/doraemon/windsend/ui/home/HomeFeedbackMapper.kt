@@ -8,6 +8,7 @@ import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.runtime.clipboardPreview
 import com.doraemon.windsend.runtime.messageId
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
@@ -21,7 +22,6 @@ import com.doraemon.windsend.transfer.summary
  * focused on layout and interaction orchestration.
  */
 internal object HomeFeedbackMapper {
-    private const val MAX_PREVIEW_CHARS: Int = 40
     private const val MAX_QUICK_SHARE_URIS: Int = 50
 
     fun fromTransferOutcome(
@@ -151,11 +151,11 @@ internal object HomeFeedbackMapper {
             )
             is ClipboardReceipt.Echo -> ActionFeedback(
                 id = 0L,
-                message = resources.getString(R.string.device_sync_same_text, previewText(result.text)),
+                message = resources.getString(R.string.device_sync_same_text, result.text.clipboardPreview()),
                 shareTarget = FeedbackShareTarget.Text(result.text),
             )
             is ClipboardReceipt.Received -> receivedFeedback(resources, result, feedback)
-            is ClipboardReceipt.StoredText -> ActionFeedback(
+            is ClipboardReceipt.TextReference -> ActionFeedback(
                 id = 0L,
                 message = resources.getString(result.write.messageId(image = false)),
                 openTarget = FeedbackOpenTarget.History(feedback.opId),
@@ -179,9 +179,9 @@ internal object HomeFeedbackMapper {
         val message = when (clip) {
             is RemoteClip.Text -> when (result.write) {
                 ClipboardWriteResult.WRITTEN -> if (swapPeer == null) {
-                    resources.getString(R.string.device_copy_text_success, previewText(clip.value))
+                    resources.getString(R.string.device_copy_text_success, clip.value.clipboardPreview())
                 } else {
-                    resources.getString(R.string.device_sync_success_with_text, swapPeer, previewText(clip.value))
+                    resources.getString(R.string.device_sync_success_with_text, swapPeer, clip.value.clipboardPreview())
                 }
                 else -> resources.getString(result.write.messageId(image = false))
             }
@@ -222,14 +222,5 @@ internal object HomeFeedbackMapper {
             isError = true,
             diagnosticOpId = diagnosticOpId,
         )
-    }
-
-    private fun previewText(text: String): String {
-        val singleLine = text.replace('\n', ' ').trim()
-        return if (singleLine.length > MAX_PREVIEW_CHARS) {
-            singleLine.substring(0, MAX_PREVIEW_CHARS) + "…"
-        } else {
-            singleLine
-        }
     }
 }

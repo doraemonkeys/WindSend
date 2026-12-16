@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -93,6 +94,7 @@ internal fun HomeScreen(
     onSelectColorSeed: (AppColorSeed) -> Unit,
     onEnableDynamicColor: () -> Unit,
     onOpenHistory: () -> Unit,
+    onReviewCopies: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onOpenDeviceSort: () -> Unit,
@@ -277,6 +279,19 @@ internal fun HomeScreen(
                                     onOpenHistory()
                                 },
                             )
+                            val count = actions.interruptedCopies.size
+                            if (count > 0) {
+                                DropdownMenuItem(
+                                    text = { Text(pluralStringResource(R.plurals.feedback_review_copies, count, count)) },
+                                    leadingIcon = {
+                                        Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onReviewCopies()
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.home_menu_about)) },
                                 leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },

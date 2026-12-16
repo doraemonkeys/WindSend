@@ -11,6 +11,10 @@
     <string name="common_retry">重试</string>
 
     <string name="clipboard_peer_result">%1$s · %2$s</string>
+    <string name="feedback_earlier_copies">此前未复制的内容</string>
+    <plurals name="feedback_review_copies">
+        <item quantity="other">%1$d 项未复制</item>
+    </plurals>
     <plurals name="feedback_batch_more">
         <item quantity="other">%1$s · 另有 %2$d 项</item>
     </plurals>
@@ -130,9 +134,9 @@
     <string name="device_delete_message">确定从此手机移除 %1$s？之后可随时重新配对。</string>
     <string name="device_ping_success">已连通 %1$s</string>
     <string name="device_copy_text_success">已复制：%1$s</string>
-    <string name="device_copy_text_clipboard_failed">复制失败 · 文本可在传输历史中查看</string>
-    <string name="received_text_newer_clip">已保留新剪贴板内容 · 文本在传输历史中</string>
-    <string name="received_text_unverified_clip">无法核验剪贴板，未复制 · 文本在传输历史中</string>
+    <string name="device_copy_text_clipboard_failed">已收到文本，复制失败</string>
+    <string name="received_text_newer_clip">已收到文本，保留了较新的剪贴板内容</string>
+    <string name="received_text_unverified_clip">已收到文本，无法核验剪贴板，未复制</string>
     <string name="device_copy_empty">对方剪贴板为空，未复制</string>
     <string name="device_copy_image_saved">已保存图片 %1$s 并写入剪贴板</string>
     <string name="received_image_newer_clip">已保留新剪贴板内容 · 图片已保存</string>

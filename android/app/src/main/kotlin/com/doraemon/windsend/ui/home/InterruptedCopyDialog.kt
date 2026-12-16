@@ -1,0 +1,84 @@
+package com.doraemon.windsend.ui.home
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.R
+import com.doraemon.windsend.platform.RemoteClip
+import com.doraemon.windsend.runtime.clipboardPreview
+
+@Composable
+internal fun InterruptedCopyDialog(
+    copies: List<InterruptedCopy>,
+    onCopy: (InterruptedCopy) -> Unit,
+    onOpenHistory: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // A new result must not move a different Copy button under the user's finger.
+    val selection = remember { copies }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feedback_earlier_copies)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                selection.forEachIndexed { index, item ->
+                    if (index != 0) HorizontalDivider()
+                    val target = item.target
+                    val preview = when (target) {
+                        is FeedbackCopyTarget.HistoryText -> target.preview
+                        is FeedbackCopyTarget.Available -> when (val clip = target.clip) {
+                            is RemoteClip.Text -> clip.value.clipboardPreview()
+                            is RemoteClip.File -> clip.displayName
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(item.origin.peer, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                preview.ifBlank { stringResource(R.string.history_type_text) },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        IconButton(onClick = {
+                            onDismiss()
+                            onOpenHistory(target.opId)
+                        }) {
+                            Icon(painterResource(R.drawable.ic_history), stringResource(R.string.home_menu_history))
+                        }
+                        TextButton(
+                            enabled = item in copies,
+                            onClick = {
+                                onDismiss()
+                                onCopy(item)
+                            },
+                        ) { Text(stringResource(R.string.history_action_copy)) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+    )
+}

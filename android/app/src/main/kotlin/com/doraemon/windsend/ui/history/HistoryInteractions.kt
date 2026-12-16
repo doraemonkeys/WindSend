@@ -39,7 +39,11 @@ internal sealed class HistoryInteraction(val traceName: String) {
         }
     }
 
-    class Preview(val file: HistoryFileItem, val parent: Detail?) : HistoryInteraction("preview")
+    class Preview(
+        val file: HistoryFileItem,
+        val parent: Detail?,
+        val incomingOpId: String?,
+    ) : HistoryInteraction("preview")
     class Delete(val entryId: Long) : HistoryInteraction("delete")
     class Resend(val entry: TransferHistoryEntry) : HistoryInteraction("resend")
     class Cleanup : HistoryInteraction("cleanup")
@@ -74,7 +78,8 @@ internal class HistoryInteractions(
     fun openFromList(entry: TransferHistoryEntry) =
         show(HistoryInteraction.Detail(entry, HistoryInteraction.Detail.Origin.LIST))
 
-    fun preview(file: HistoryFileItem) = show(HistoryInteraction.Preview(file, detail))
+    fun preview(file: HistoryFileItem, incomingOpId: String? = null) =
+        show(HistoryInteraction.Preview(file, detail, incomingOpId))
 
     // A dialog can still deliver an event while its window is being removed.
     fun dismiss(owner: HistoryInteraction): Boolean {

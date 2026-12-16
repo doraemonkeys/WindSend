@@ -76,6 +76,7 @@ internal fun HistoryScreen(
     devices: List<DeviceProfile>,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
     onRecordLoadFailure: (err: Throwable) -> Unit,
+    onIncomingCopied: (String) -> Unit,
     onCopyText: (String) -> Boolean,
     onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
@@ -139,6 +140,7 @@ internal fun HistoryScreen(
         settings = settings,
         nextDiagnosticOpId = diagnostics::nextOperationId,
         onRecordActionFailure = onRecordActionFailure,
+        onIncomingCopied = onIncomingCopied,
         onCopyText = onCopyText,
         onCopyImage = onCopyImage,
         onSendTextToDevice = onSendTextToDevice,
@@ -487,7 +489,7 @@ internal fun HistoryScreen(
                 onLoadTextContent = repository::loadTextContent,
                 onCopyDisplayedText = { content ->
                     if (interactions.current !== detail) return@HistoryDetailSheet
-                    actions.copyText(content) { message, isError ->
+                    actions.copyText(entry, content) { message, isError ->
                         if (isError) {
                             feedback.post(message, true)
                         } else if (interactions.dismiss(detail)) {
@@ -534,7 +536,7 @@ internal fun HistoryScreen(
                 file = modal.file,
                 inlineFeedback = feedback.current,
                 onDismissInlineFeedback = feedback::dismiss,
-                onCopyImage = { actions.copyPreviewImage(modal.file, feedback::post) },
+                onCopyImage = { actions.copyPreviewImage(modal, feedback::post) },
                 onShare = { actions.sharePreviewImage(modal.file, feedback::post) },
                 onOpenExternally = { actions.openExternalFile(modal.file, feedback::post) },
                 onDismiss = { interactions.dismiss(modal) },

@@ -60,10 +60,12 @@ import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
 import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
+import com.doraemon.windsend.ui.home.CopyReview
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
+import com.doraemon.windsend.ui.home.InterruptedCopyDialog
 import com.doraemon.windsend.ui.home.MainActionSession
 import com.doraemon.windsend.ui.home.open
 import com.doraemon.windsend.ui.home.share
@@ -177,6 +179,19 @@ internal fun MainAppContent(
         navigateBack(route)
     }
 
+    var reviewingCopies by remember(route) { mutableStateOf(false) }
+    val reviewCopies = { reviewingCopies = actions.interruptedCopies.isNotEmpty() }
+    if (reviewingCopies && actions.interruptedCopies.isNotEmpty()) {
+        InterruptedCopyDialog(
+            copies = actions.interruptedCopies,
+            onCopy = actions::copyInterrupted,
+            onOpenHistory = { opId ->
+                val parent = (route as? AppRoute.TransferHistory)?.returnRoute ?: route
+                onRouteChange(AppRoute.TransferHistory(returnRoute = parent, incomingOpId = opId))
+            },
+            onDismiss = { reviewingCopies = false },
+        )
+    }
     val feedbackActions = FeedbackActions(
         onCopy = actions::copyReceived,
         onOpen = { target ->
@@ -216,8 +231,9 @@ internal fun MainAppContent(
             null
         },
         onDismiss = { actions.dismiss(entry) },
+        review = actions.reviewCount.takeIf { it > 0 }?.let { CopyReview(it, reviewCopies) },
     )
-    FeedbackTimeout(activeFeedback, feedbackActions)
+    FeedbackTimeout(activeFeedback, feedbackActions) { actions.expire(entry) }
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val composerDrafts = rememberComposerDrafts { deviceId, characterCount ->
@@ -281,6 +297,7 @@ internal fun MainAppContent(
                         },
                         onSelectColorSeed = settingsStore::updateColorSeed,
                         onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
+                        onReviewCopies = reviewCopies,
                         onOpenHistory = {
                             onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Home))
                         },
@@ -420,6 +437,7 @@ internal fun MainAppContent(
                         onRecordLoadFailure = { err ->
                             recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = null, err = err)
                         },
+                        onIncomingCopied = actions::onHistoryCopied,
                         onCopyText = { text ->
                             graph.clipboardBridge.writeText("WindSend", text)
                         },

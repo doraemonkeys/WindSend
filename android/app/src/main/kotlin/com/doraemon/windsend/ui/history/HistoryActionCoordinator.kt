@@ -7,6 +7,7 @@ import androidx.core.net.toUri
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.history.HistoryContentType
+import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.HistoryUriAccess
@@ -41,16 +42,21 @@ internal class HistoryActionCoordinator(
     private val onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
     private val onUploadFilesToDevice: (deviceId: String, uris: List<Uri>, uriAccess: HistoryUriAccess) -> Unit,
     private val onPostFeedback: (ActionFeedback) -> Unit,
-    private val onOpenImagePreview: (HistoryFileItem) -> Unit,
+    private val onIncomingCopied: (String) -> Unit,
+    private val onOpenImagePreview: (HistoryFileItem, String?) -> Unit,
     private val onOpenEntryDetail: (TransferHistoryEntry) -> Unit,
 ) {
+    // A swap can record both directions under the same operation.
+    private val TransferHistoryEntry.incomingOpId: String?
+        get() = diagnosticOpId.takeIf { direction == HistoryDirection.INCOMING }
+
     fun openFileItem(
         item: HistoryFileItem,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
         if (item.isDirectory) return
         if (item.isImage) {
-            onOpenImagePreview(item)
+            onOpenImagePreview(item, null)
             return
         }
         openExternalFile(item, reportFeedback)
@@ -69,14 +75,16 @@ internal class HistoryActionCoordinator(
     }
 
     fun copyPreviewImage(
-        item: HistoryFileItem,
+        preview: HistoryInteraction.Preview,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
+        val item = preview.file
         scope.launch {
             val resolved = resolveReadableUri(item, reportFeedback) ?: return@launch
             val copied = withContext(Dispatchers.IO) {
                 onCopyImage(resolved.uri, item.name, resolved.mimeType)
             }
+            if (copied) preview.incomingOpId?.let(onIncomingCopied)
             reportFeedback(
                 resources.getString(
                     if (copied) R.string.history_copied_image else R.string.history_copy_image_failed,
@@ -124,8 +132,13 @@ internal class HistoryActionCoordinator(
         return null
     }
 
-    fun copyText(content: HistoryTextContent.Readable, reportFeedback: (message: String, isError: Boolean) -> Unit) {
+    fun copyText(
+        entry: TransferHistoryEntry,
+        content: HistoryTextContent.Readable,
+        reportFeedback: (message: String, isError: Boolean) -> Unit,
+    ) {
         val copied = onCopyText(content.text)
+        if (copied && content is HistoryTextContent.Complete) entry.incomingOpId?.let(onIncomingCopied)
         val message = if (copied) R.string.history_copied_text else R.string.history_copy_text_failed
         reportFeedback(resources.getString(message), !copied)
     }
@@ -137,13 +150,13 @@ internal class HistoryActionCoordinator(
         when (entry.contentType) {
             HistoryContentType.TEXT -> scope.launch {
                 val content = loadTextForAction(entry, reportFeedback) ?: return@launch
-                copyText(content, reportFeedback)
+                copyText(entry, content, reportFeedback)
             }
 
             HistoryContentType.IMAGE -> {
                 val imageItem = entry.filesPayload.firstItem
                 if (imageItem != null && imageItem.hasUsableUri) {
-                    onOpenImagePreview(imageItem)
+                    onOpenImagePreview(imageItem, entry.incomingOpId)
                 } else {
                     reportFeedback(resources.getString(R.string.history_file_unavailable), true)
                 }

@@ -57,7 +57,7 @@ private fun TransferOutcome.Success.status(): ClipboardStatus {
 private fun ClipboardReceipt.messageId(): Int = when (this) {
     ClipboardReceipt.Empty -> R.string.device_copy_empty
     is ClipboardReceipt.Echo -> R.string.shortcut_unchanged
-    is ClipboardReceipt.StoredText -> write.messageId(image = false)
+    is ClipboardReceipt.TextReference -> write.messageId(image = false)
     is ClipboardReceipt.Received -> write.messageId(clip is RemoteClip.File)
 }
 
