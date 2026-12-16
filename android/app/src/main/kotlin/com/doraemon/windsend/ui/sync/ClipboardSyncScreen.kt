@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ClipboardSyncScreen(
     controller: ClipboardSyncController?,
+    isCurrentRoute: () -> Boolean,
     onBack: () -> Unit,
     onOpenDiagnostics: (query: String) -> Unit,
     onPostFeedback: (ActionFeedback) -> Unit,
@@ -130,27 +131,33 @@ internal fun ClipboardSyncScreen(
         )
     }
 
-    DisposableEffect(lifecycleOwner, controller) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> controller.onScreenResumed(hasWindowFocus = latestWindowFocused)
-                Lifecycle.Event.ON_PAUSE -> controller.onScreenPaused()
-                else -> Unit
+    // A notification can resume the Activity before AnimatedContent retires this
+    // screen. Check the live route at callback time as well as during composition.
+    if (isCurrentRoute()) {
+        DisposableEffect(lifecycleOwner, controller) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> if (isCurrentRoute()) {
+                        controller.onScreenResumed(hasWindowFocus = latestWindowFocused)
+                    }
+                    Lifecycle.Event.ON_PAUSE -> controller.onScreenPaused()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                controller.onScreenPaused()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            controller.onScreenPaused()
-        }
-    }
 
-    LaunchedEffect(windowInfo, controller) {
-        snapshotFlow { windowInfo.isWindowFocused }
-            .distinctUntilChanged()
-            .collect { focused ->
-                controller.onWindowFocusChanged(focused)
-            }
+        LaunchedEffect(windowInfo, controller) {
+            snapshotFlow { windowInfo.isWindowFocused }
+                .distinctUntilChanged()
+                .collect { focused ->
+                    if (isCurrentRoute()) controller.onWindowFocusChanged(focused)
+                }
+        }
     }
 
     // Auto-scroll to newest entry only when the user is already near the bottom of the timeline.

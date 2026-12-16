@@ -1,23 +1,17 @@
 package com.doraemon.windsend.sync
 
-import android.net.Uri
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
-import com.doraemon.windsend.platform.ClipboardBridge
-import com.doraemon.windsend.platform.EncodedClipboardImage
-import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.sync.ClipboardEchoFilter
-import com.doraemon.windsend.protocol.sync.ClipboardFingerprint
 import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.protocol.sync.ClipboardPayloadCodec
 import com.doraemon.windsend.protocol.sync.ClipboardPayloadKind
-import com.doraemon.windsend.protocol.sync.ClipboardSnapshot
 import com.doraemon.windsend.protocol.sync.ClipboardSyncSessionConfig
 import com.doraemon.windsend.protocol.sync.ClipboardSyncTransport
 import com.doraemon.windsend.protocol.sync.SubscribeAccepted
@@ -30,6 +24,7 @@ import com.doraemon.windsend.protocol.sync.TextBundle
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -68,94 +63,6 @@ class ClipboardSyncControllerTest {
                 isClosed = true
                 inbound.close()
             }
-        }
-    }
-
-    private class FakeLocalAdapter : ClipboardSyncLocalAdapter {
-        val echoFilter = ClipboardEchoFilter()
-        @Volatile var currentText: String? = "stale-preexisting-password"
-        val appliedPayloads = CopyOnWriteArrayList<ClipboardPayload>()
-        val copiedPayloads = CopyOnWriteArrayList<ClipboardPayload>()
-        @Volatile var watcherCallback: (() -> Unit)? = null
-        val watcherAttachCount = AtomicInteger(0)
-        val watcherDetachCount = AtomicInteger(0)
-
-        override suspend fun primeBaseline(maxImageBytes: Int): Boolean {
-            val text = currentText ?: return false
-            echoFilter.primeBaseline(ClipboardPayload.Text(TextBundle(text)).fingerprint())
-            return true
-        }
-
-        override suspend fun captureLocalChange(
-            source: ClipboardObservationSource,
-            maxImageBytes: Int,
-            bypassUnchangedCheck: Boolean,
-        ): LocalClipboardCapture {
-            val text = currentText ?: return LocalClipboardCapture.Empty
-            val payload = ClipboardPayload.Text(TextBundle(text))
-            val fp = payload.fingerprint()
-            if (!echoFilter.shouldEmitLocalObservation(fp, bypassUnchangedCheck = bypassUnchangedCheck)) {
-                return LocalClipboardCapture.SuppressedOrUnchanged
-            }
-            return LocalClipboardCapture.Captured(
-                ClipboardSnapshot(
-                    payload = payload,
-                    fingerprint = fp,
-                    observedAtEpochMs = 1_700_000_000_000L,
-                    source = source,
-                ),
-            )
-        }
-
-        override suspend fun applyRemotePayload(
-            payload: ClipboardPayload,
-            htmlMode: SyncHtmlMode,
-        ): RemoteClipboardApplyOutcome {
-            echoFilter.recordRemoteApply(payload.fingerprint())
-            appliedPayloads.add(payload)
-            if (payload is ClipboardPayload.Text) {
-                currentText = payload.bundle.plainText
-                // Simulate Android ClipboardManager firing OnPrimaryClipChangedListener on self-write.
-                watcherCallback?.invoke()
-            }
-            return RemoteClipboardApplyOutcome.Applied()
-        }
-
-        @Volatile var mirrorManualShouldSucceed: Boolean = true
-        val mirroredManualTexts = CopyOnWriteArrayList<String>()
-
-        override suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean {
-            echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = true)
-            if (!mirrorManualShouldSucceed) return false
-            mirroredManualTexts.add(text)
-            currentText = text
-            watcherCallback?.invoke()
-            return true
-        }
-
-        override suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean {
-            echoFilter.recordRemoteApply(payload.fingerprint())
-            copiedPayloads.add(payload)
-            if (payload is ClipboardPayload.Text) {
-                currentText = payload.bundle.plainText
-                watcherCallback?.invoke()
-            }
-            return true
-        }
-
-        override fun observeForegroundChanges(onChanged: () -> Unit): () -> Unit {
-            watcherAttachCount.incrementAndGet()
-            watcherCallback = onChanged
-            return {
-                watcherDetachCount.incrementAndGet()
-                if (watcherCallback === onChanged) {
-                    watcherCallback = null
-                }
-            }
-        }
-
-        override fun clearEchoState() {
-            echoFilter.clear()
         }
     }
 
@@ -218,13 +125,13 @@ class ClipboardSyncControllerTest {
     fun `primes baseline without leaking preexisting clipboard catches up on resume and suppresses timeline copy echo`() =
         runBlocking {
             val transport = FakeTransport()
-            val adapter = FakeLocalAdapter()
+            val clipboard = FakeClipboard()
             val history = RecordingHistory()
 
             val controller = ClipboardSyncController(
                 initialDevice = testDevice,
                 parentScope = this,
-                localAdapter = adapter,
+                localAdapter = clipboard.adapter(),
                 transportConnectorFactory = { { transport } },
                 historyRecorder = history,
                 diagnostics = DiagnosticRecorder(),
@@ -251,7 +158,7 @@ class ClipboardSyncControllerTest {
 
             // Pre-existing clipboard must NOT have been auto-pushed.
             assertTrue(transport.outbound.tryReceive().isFailure)
-            assertEquals(1, adapter.watcherAttachCount.get())
+            assertEquals(1, clipboard.watcherAttachCount.get())
 
             // Simulate desktop sending a remote text event -> applied locally WITHOUT echoing back.
             val remoteBody = ClipboardPayloadCodec.encodeBody(ClipboardPayload.Text(TextBundle("from-desktop")))
@@ -278,11 +185,11 @@ class ClipboardSyncControllerTest {
             // Pause screen -> copy new text in another app -> resume screen triggers catch-up!
             controller.onScreenPaused()
             withTimeout(2_000L) {
-                while (adapter.watcherDetachCount.get() < 1) {
-                    kotlinx.coroutines.delay(5L)
+                while (clipboard.watcherDetachCount.get() < 1) {
+                    delay(5L)
                 }
             }
-            adapter.currentText = "copied-in-browser"
+            clipboard.currentText = "copied-in-browser"
             controller.onScreenResumed()
 
             val catchUpEvent = withTimeout(2_000L) { transport.outbound.receive() }
@@ -298,16 +205,82 @@ class ClipboardSyncControllerTest {
         }
 
     @Test
+    fun `round trip through history skips another peers clipboard but forwards a later identical external copy`() =
+        runBlocking {
+            val transport = FakeTransport()
+            val clipboard = FakeClipboard()
+            val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
+            val controller = ClipboardSyncController(
+                initialDevice = testDevice,
+                parentScope = this,
+                localAdapter = clipboard.adapter(),
+                transportConnectorFactory = { { transport } },
+                diagnostics = diagnostics,
+                sessionConfig = fastConfig,
+                mainDispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                controller.startIfNeeded()
+                controller.onScreenResumed()
+                val subscription = withTimeout(2_000L) { transport.outbound.receive().head as SyncFrameHead.Subscribe }
+                val sessionId = subscription.request.sessionId
+                transport.inbound.send(
+                    SyncFrame.headOnly(
+                        SyncFrameHead.SubscribeAck(
+                            version = 1,
+                            sessionId = sessionId,
+                            accepted = SubscribeAccepted.Start("sync-A"),
+                            capabilities = SyncCapabilities.defaultV1(),
+                        ),
+                    ),
+                )
+                withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
+
+                controller.onScreenPaused()
+                withTimeout(2_000L) { while (clipboard.watcherDetachCount.get() < 1) delay(5L) }
+                clipboard.writeText("WindSend", "from B")
+                controller.startIfNeeded()
+                controller.onScreenResumed()
+                withTimeout(2_000L) {
+                    while (diagnostics.recentEvents().none { it.event == "sync.capture.skipped_app_write" }) delay(5L)
+                }
+                assertEquals(sessionId, controller.uiState.value.sessionId)
+                assertTrue(transport.outbound.tryReceive().isFailure)
+
+                controller.onScreenPaused()
+                withTimeout(2_000L) { while (clipboard.watcherDetachCount.get() < 2) delay(5L) }
+                clipboard.currentText = "from B"
+                controller.onScreenResumed()
+                val event = withTimeout(2_000L) { transport.outbound.receive() }
+                val head = event.head as SyncFrameHead.Event
+                assertEquals(1L, head.eventId)
+                val payload = ClipboardPayloadCodec.decodeBody(head.payloadKind, event.body)
+                assertEquals(ClipboardPayload.Text(TextBundle("from B")), payload)
+
+                controller.toggleRunning(false)
+                withTimeout(2_000L) { controller.uiState.first { it.isPausedByUser } }
+                controller.onScreenPaused()
+                controller.startIfNeeded()
+                controller.onScreenResumed()
+                assertEquals(ClipboardSyncUiPhase.PAUSED, controller.uiState.value.phase)
+                assertEquals(ManualClipboardPushOutcome.SessionNotRunning, controller.sendCurrentClipboard())
+            } finally {
+                controller.dispose()
+                diagnostics.close()
+            }
+        }
+
+    @Test
     fun `auto recovers with fresh session when expired while backgrounded`() = runBlocking {
         val firstTransport = FakeTransport()
         val secondTransport = FakeTransport()
         val connects = AtomicInteger(0)
-        val adapter = FakeLocalAdapter()
+        val clipboard = FakeClipboard()
 
         val controller = ClipboardSyncController(
             initialDevice = testDevice,
             parentScope = this,
-            localAdapter = adapter,
+            localAdapter = clipboard.adapter(),
             transportConnectorFactory = {
                 { if (connects.getAndIncrement() == 0) firstTransport else secondTransport }
             },
@@ -394,84 +367,40 @@ class ClipboardSyncControllerTest {
     }
 
     @Test
-    fun `android sync adapter skips primaryClip read when clip description timestamp is unchanged`() = runBlocking {
-        var clipTimestamp = 1_700_000_001_000L
-        var clipText = "preexisting-secret"
-        var readContentCalls = 0
-        var platformListener: (() -> Unit)? = null
+    fun `android sync adapter avoids payload reads on open and remote writes`() = runBlocking {
+        val clipboard = FakeClipboard()
         var watcherFiredCount = 0
-        val fakeBridge = object : ClipboardBridge {
-            override suspend fun readContent(): LocalClipboardContent {
-                readContentCalls++
-                return LocalClipboardContent.Text(clipText)
-            }
-
-            override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage =
-                error("unused")
-
-            override fun writeText(label: String, text: String, opId: String?): Boolean {
-                clipText = text
-                clipTimestamp += 10L
-                platformListener?.invoke()
-                return true
-            }
-
-            override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
-                return writeText(label, text)
-            }
-
-            override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
-            override suspend fun writeImageFromUri(
-                sourceUri: Uri,
-                fileName: String,
-                mimeType: String,
-                maxBytes: Long,
-            ): Uri? = null
-
-            override fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit {
-                platformListener = listener
-                return { platformListener = null }
-            }
-
-            override fun readPrimaryClipTimestamp(): Long = clipTimestamp
-        }
-
-        val adapter = AndroidClipboardSyncAdapter(
-            clipboardBridge = fakeBridge,
-            mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
+        val adapter = clipboard.adapter()
         val unsub = adapter.observeForegroundChanges { watcherFiredCount++ }
 
         adapter.primeBaseline(maxImageBytes = 1024)
-        assertEquals(0, readContentCalls)
+        assertEquals(0, clipboard.reads)
 
-        // Remote apply triggers synchronous platform listener -> guarded, zero watcher callbacks & zero reads.
+        // The platform listener may fire before writeText returns.
         val applied = adapter.applyRemotePayload(
             ClipboardPayload.Text(TextBundle("from-peer")),
             SyncHtmlMode.FULL,
         )
         assertTrue(applied is RemoteClipboardApplyOutcome.Applied)
         assertEquals(0, watcherFiredCount)
-        assertEquals(0, readContentCalls)
+        assertEquals(0, clipboard.reads)
 
-        // Even an async delayed check afterwards sees the updated timestamp -> zero primaryClip reads.
+        // A delayed callback still observes the original app marker.
         val unchanged = adapter.captureLocalChange(
             source = ClipboardObservationSource.FOREGROUND_CATCH_UP,
             maxImageBytes = 1024,
         )
-        assertTrue(unchanged is LocalClipboardCapture.SuppressedOrUnchanged)
-        assertEquals(0, readContentCalls)
+        assertTrue(unchanged is LocalClipboardCapture.AppWrite)
+        assertEquals(0, clipboard.reads)
 
         // New copy advances ClipDescription timestamp -> reads primaryClip once and emits.
-        clipText = "fresh-copy"
-        clipTimestamp += 500L
+        clipboard.currentText = "fresh-copy"
         val changed = adapter.captureLocalChange(
             source = ClipboardObservationSource.FOREGROUND_CATCH_UP,
             maxImageBytes = 1024,
         )
         assertTrue(changed is LocalClipboardCapture.Captured)
-        assertEquals(1, readContentCalls)
+        assertEquals(1, clipboard.reads)
         assertEquals(
             "fresh-copy",
             ((changed as LocalClipboardCapture.Captured).snapshot.payload as ClipboardPayload.Text).bundle.plainText,
@@ -481,10 +410,9 @@ class ClipboardSyncControllerTest {
         val manual = adapter.captureLocalChange(
             source = ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH,
             maxImageBytes = 1024,
-            bypassUnchangedCheck = true,
         )
         assertTrue(manual is LocalClipboardCapture.Captured)
-        assertEquals(2, readContentCalls)
+        assertEquals(2, clipboard.reads)
         unsub()
     }
 
@@ -492,11 +420,11 @@ class ClipboardSyncControllerTest {
     fun `defers android 10 catch-up until window focus arrives and handles split-screen focus cycle without leaking baseline`() =
         runBlocking {
             val transport = FakeTransport()
-            val adapter = FakeLocalAdapter()
+            val clipboard = FakeClipboard()
             val controller = ClipboardSyncController(
                 initialDevice = testDevice,
                 parentScope = this,
-                localAdapter = adapter,
+                localAdapter = clipboard.adapter(),
                 transportConnectorFactory = { { transport } },
                 diagnostics = DiagnosticRecorder(),
                 sessionConfig = fastConfig,
@@ -505,7 +433,7 @@ class ClipboardSyncControllerTest {
 
             // 1. Initial entry while a dialog window is still dismissing (unfocused -> focused):
             //    must prime baseline WITHOUT pushing preexisting clipboard text.
-            adapter.currentText = null // Simulates Android 10+ unfocused empty read during dialog close
+            clipboard.currentText = null // Simulates Android 10+ unfocused empty read during dialog close
             controller.startIfNeeded()
             controller.onScreenResumed(hasWindowFocus = false)
             controller.onWindowFocusChanged(false)
@@ -525,20 +453,20 @@ class ClipboardSyncControllerTest {
             withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
 
             // Window focus arrives for the first time with pre-existing password on clipboard: must NOT emit.
-            adapter.currentText = "existing-password"
+            clipboard.currentText = "existing-password"
             controller.onWindowFocusChanged(true)
             kotlinx.coroutines.delay(30L)
             assertTrue("Initial window focus must prime baseline without leaking clipboard", transport.outbound.tryReceive().isFailure)
 
             // 2. App switch (ON_PAUSE -> copy in Chrome -> ON_RESUME unfocused -> window focus gained).
             controller.onScreenPaused()
-            adapter.currentText = null // Simulates Android 10+ blocking primaryClip during ON_RESUME
+            clipboard.currentText = null // Simulates Android 10+ blocking primaryClip during ON_RESUME
             controller.onScreenResumed(hasWindowFocus = false)
             kotlinx.coroutines.delay(30L)
             assertTrue("Unfocused ON_RESUME must defer catch-up", transport.outbound.tryReceive().isFailure)
 
             // Window focus arrives -> primaryClip is now readable and catches up!
-            adapter.currentText = "copied-from-chrome"
+            clipboard.currentText = "copied-from-chrome"
             controller.onWindowFocusChanged(true)
             val resumeEvent = withTimeout(2_000L) { transport.outbound.receive() }
             val resumeDecoded = ClipboardPayloadCodec.decodeBody(
@@ -549,7 +477,7 @@ class ClipboardSyncControllerTest {
 
             // 3. Split-screen focus loss/gain without ON_PAUSE -> still catches up!
             controller.onWindowFocusChanged(false)
-            adapter.currentText = "copied-in-split-screen"
+            clipboard.currentText = "copied-in-split-screen"
             controller.onWindowFocusChanged(true)
             val splitEvent = withTimeout(2_000L) { transport.outbound.receive() }
             val splitDecoded = ClipboardPayloadCodec.decodeBody(
@@ -563,36 +491,13 @@ class ClipboardSyncControllerTest {
 
     @Test
     fun `android sync adapter reports failure cleanly when clipboard bridge rejects oversized text`() = runBlocking {
-        val rejectingBridge = object : ClipboardBridge {
-            override suspend fun readContent(): LocalClipboardContent = LocalClipboardContent.Empty
-            override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage = error("unused")
-            override fun writeText(label: String, text: String, opId: String?): Boolean = false
-            override fun writeTextWithHtml(label: String, text: String, html: String?): Boolean = false
-            override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
-            override suspend fun writeImageFromUri(
-                sourceUri: Uri,
-                fileName: String,
-                mimeType: String,
-                maxBytes: Long,
-            ): Uri? = null
-        }
-
-        val adapter = AndroidClipboardSyncAdapter(
-            clipboardBridge = rejectingBridge,
-            mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
+        val adapter = FakeClipboard().apply { acceptWrites = false }.adapter()
         val applyOutcome = adapter.applyRemotePayload(
             ClipboardPayload.Text(TextBundle("oversized")),
             SyncHtmlMode.FULL,
         )
         assertTrue(applyOutcome is RemoteClipboardApplyOutcome.Failed)
-        assertFalse(
-            adapter.mirrorManualTextSuppressed(
-                text = "oversized",
-                fingerprint = ClipboardPayload.Text(TextBundle("oversized")).fingerprint(),
-            ),
-        )
+        assertFalse(adapter.mirrorManualTextSuppressed("oversized"))
         assertFalse(adapter.copyTimelinePayloadSuppressed(ClipboardPayload.Text(TextBundle("oversized"))))
     }
 
@@ -600,11 +505,11 @@ class ClipboardSyncControllerTest {
     fun `sendManualText still sends to peer when local clipboard mirror fails and skips local write when rejected`() =
         runBlocking {
             val transport = FakeTransport()
-            val adapter = FakeLocalAdapter()
+            val clipboard = FakeClipboard()
             val controller = ClipboardSyncController(
                 initialDevice = testDevice,
                 parentScope = this,
-                localAdapter = adapter,
+                localAdapter = clipboard.adapter(),
                 transportConnectorFactory = { { transport } },
                 diagnostics = DiagnosticRecorder(),
                 sessionConfig = fastConfig,
@@ -629,7 +534,7 @@ class ClipboardSyncControllerTest {
             withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
 
             // 1. Local Android clipboard rejects (e.g. >1 MiB Binder limit) -> still transmits to peer!
-            adapter.mirrorManualShouldSucceed = false
+            clipboard.acceptWrites = false
             val sentOutcome = controller.sendManualText("hello-peer")
             assertEquals(ManualTextSendOutcome.Sent(mirroredToLocalClipboard = false), sentOutcome)
 
@@ -639,15 +544,15 @@ class ClipboardSyncControllerTest {
             assertEquals("hello-peer", (decoded as ClipboardPayload.Text).bundle.plainText)
 
             // 2. Payload exceeding negotiated protocol cap -> returns Rejected without touching local clipboard.
-            adapter.mirrorManualShouldSucceed = true
-            adapter.mirroredManualTexts.clear()
+            clipboard.acceptWrites = true
+            clipboard.writes.clear()
             val tooLarge = "x".repeat(128)
             val rejectedOutcome = controller.sendManualText(tooLarge)
             assertEquals(
                 ManualTextSendOutcome.Rejected(com.doraemon.windsend.protocol.sync.SyncQueueRejectionKind.PAYLOAD_TOO_LARGE),
                 rejectedOutcome,
             )
-            assertTrue(adapter.mirroredManualTexts.isEmpty())
+            assertTrue(clipboard.writes.isEmpty())
 
             controller.dispose()
         }

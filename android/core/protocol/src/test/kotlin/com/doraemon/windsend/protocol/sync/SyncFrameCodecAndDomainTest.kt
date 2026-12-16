@@ -1,6 +1,5 @@
 package com.doraemon.windsend.protocol.sync
 
-import com.doraemon.windsend.diagnostics.DiagnosticClock
 import com.doraemon.windsend.protocol.ProtocolException
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -11,21 +10,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
 
 class SyncFrameCodecAndDomainTest {
-    private class FakeClock(
-        var epochMs: Long = 1_700_000_000_000L,
-        var nanos: Long = 0L,
-    ) : DiagnosticClock {
-        override fun epochMillis(): Long = epochMs
-        override fun monotonicNanos(): Long = nanos
-        fun advanceMs(ms: Long) {
-            epochMs += ms
-            nanos += TimeUnit.MILLISECONDS.toNanos(ms)
-        }
-    }
-
     @Test
     fun `text normalization removes single BOM normalizes newlines and applies NFC`() {
         val raw = "\uFEFFA\r\nB\rCe\u0301"
@@ -180,33 +166,29 @@ class SyncFrameCodecAndDomainTest {
     }
 
     @Test
-    fun `echo filter primes baseline without emitting suppresses remote echo and expires TTL`() {
-        val clock = FakeClock()
-        val filter = ClipboardEchoFilter(clock = clock, suppressionTtlMs = 1_000L)
+    fun `echo filter deduplicates revisions without muting a new external copy`() {
+        val filter = ClipboardEchoFilter()
+        val first = ClipboardRevision.External(12)
+        val second = ClipboardRevision.External(13)
+        assertTrue(filter.observe(first))
+        assertFalse(filter.observe(first))
+        assertFalse(filter.observe(ClipboardRevision.AppWrite))
+        assertFalse(filter.observe(ClipboardRevision.AppWrite))
+        assertTrue(filter.observe(second))
+        assertFalse(filter.observe(second))
+    }
 
-        val initialFp = ClipboardPayload.Text(TextBundle("existing password")).fingerprint()
-        filter.primeBaseline(initialFp)
-        assertFalse(filter.shouldEmitLocalObservation(initialFp))
-
-        val remoteFp = ClipboardPayload.Text(TextBundle("from desktop")).fingerprint()
-        filter.recordRemoteApply(remoteFp)
-        assertFalse(filter.shouldEmitLocalObservation(remoteFp))
-
-        // Different local copy is emitted immediately.
-        val localFp = ClipboardPayload.Text(TextBundle("copied on phone")).fingerprint()
-        assertTrue(filter.shouldEmitLocalObservation(localFp))
-        // Repeated identical observation is deduplicated.
-        assertFalse(filter.shouldEmitLocalObservation(localFp))
-
-        // Explicit manual send bypasses unchanged check but suppresses immediate self-write callback.
-        assertTrue(filter.shouldEmitLocalObservation(localFp, bypassUnchangedCheck = true))
-        assertFalse(filter.shouldEmitLocalObservation(localFp))
-
-        // Image URI fast-path suppression expires after TTL.
-        val imgFp = ClipboardPayload.ImagePng(byteArrayOf(1, 2, 3)).fingerprint()
-        filter.recordRemoteApply(imgFp, appliedImageUri = "content://com.doraemon.windsend.fileprovider/clip/1.png")
-        assertTrue(filter.isRecentlyAppliedImageUri("content://com.doraemon.windsend.fileprovider/clip/1.png"))
-        clock.advanceMs(1_001L)
-        assertFalse(filter.isRecentlyAppliedImageUri("content://com.doraemon.windsend.fileprovider/clip/1.png"))
+    @Test
+    fun `unversioned clipboard falls back to content only for adjacent observations`() {
+        val filter = ClipboardEchoFilter()
+        val text = ClipboardRevision.Unversioned(ClipboardPayload.Text(TextBundle("same")).fingerprint())
+        assertTrue(filter.observe(text))
+        assertFalse(filter.observe(text))
+        assertTrue(filter.observe(ClipboardRevision.External(9)))
+        assertTrue(filter.observe(text))
+        assertFalse(filter.observe(ClipboardRevision.AppWrite))
+        assertTrue(filter.observe(text))
+        filter.clear()
+        assertTrue(filter.observe(text))
     }
 }

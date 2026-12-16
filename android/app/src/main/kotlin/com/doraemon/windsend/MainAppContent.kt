@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
+import com.doraemon.windsend.ui.home.FeedbackOpenTarget
 import com.doraemon.windsend.ui.home.FeedbackReview
 import com.doraemon.windsend.ui.home.FeedbackReviewAction
 import com.doraemon.windsend.ui.home.FeedbackReviewDialog
@@ -82,7 +84,7 @@ import com.doraemon.windsend.ui.theme.ThemePreference
 internal fun MainAppContent(
     activityContext: Context,
     graph: AppGraph,
-    route: AppRoute,
+    currentRoute: State<AppRoute>,
     onRouteChange: (AppRoute) -> Unit,
     effectiveDark: Boolean,
     settings: AppUiSettings,
@@ -101,6 +103,7 @@ internal fun MainAppContent(
         deviceNamesById: Map<String, String>,
     ) -> Result<Unit>,
 ) {
+    val route = currentRoute.value
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
     val localizedContext = LocalContext.current
@@ -155,33 +158,12 @@ internal fun MainAppContent(
         onAcknowledgeCrashNotice()
     }
 
-    fun navigateBack(fromRoute: AppRoute) {
-        if (fromRoute is AppRoute.ClipboardSync) {
-            graph.releaseClipboardSync(fromRoute.deviceId)
-        }
-        onRouteChange(fromRoute.parent())
-    }
-
-    var trackedSyncDeviceId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(route) {
-        val activeDeviceId = when (route) {
-            is AppRoute.ClipboardSync -> route.deviceId
-            is AppRoute.Diagnostics -> (route.returnRoute as? AppRoute.ClipboardSync)?.deviceId
-            else -> null
-        }
-        val previous = trackedSyncDeviceId
-        if (previous != null && previous != activeDeviceId) {
-            graph.releaseClipboardSync(previous)
-        }
-        trackedSyncDeviceId = activeDeviceId
-    }
-
     BackHandler(enabled = route != AppRoute.Home) {
-        navigateBack(route)
+        onRouteChange(route.parent())
     }
 
     val openDiagnostics: ((String) -> Unit)? = if (route is AppRoute.Diagnostics) null else { opId ->
-        onRouteChange(AppRoute.Diagnostics(initialQuery = opId, returnRoute = route))
+        onRouteChange(route.openDiagnostics(opId))
     }
     var reviewing by retain(route) { mutableStateOf<FeedbackReview?>(null) }
     reviewing?.let { selection ->
@@ -190,17 +172,19 @@ internal fun MainAppContent(
             availableCopies = actions.interruptedCopies,
             onOpenDiagnostics = openDiagnostics,
             onCopy = actions::copyInterrupted,
-            onOpenHistory = { opId ->
-                val parent = (route as? AppRoute.TransferHistory)?.returnRoute ?: route
-                onRouteChange(AppRoute.TransferHistory(returnRoute = parent, incomingOpId = opId))
-            },
+            onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
             onDismiss = { reviewing = null },
         )
     }
     val feedbackActions = FeedbackActions(
         onCopy = actions::copyReceived,
         onOpen = { target ->
-            val opened = target.open(activityContext)
+            val opened = if (target is FeedbackOpenTarget.History) {
+                onRouteChange(route.openHistory(target.opId))
+                true
+            } else {
+                target.open(activityContext)
+            }
             if (!opened) {
                 actions.postFeedback(
                     ActionFeedback(
@@ -256,9 +240,9 @@ internal fun MainAppContent(
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = route,
-            // A notification can target a different record in the already visible history.
-            // Keep a single owner of its scroll state and filters during that update.
-            contentKey = { if (it is AppRoute.TransferHistory) it.stateKey() else it },
+            // State ownership is per screen. Replacing a record or query must not compose
+            // two copies of the same SaveableStateProvider during the transition.
+            contentKey = AppRoute::stateKey,
             transitionSpec = {
                 val movingForward = targetState.depth() >= initialState.depth()
                 val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(
@@ -297,15 +281,9 @@ internal fun MainAppContent(
                         onSelectColorSeed = settingsStore::updateColorSeed,
                         onEnableDynamicColor = { settingsStore.updateUseDynamicColor(true) },
                         onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), actions.interruptedCopies) },
-                        onOpenHistory = {
-                            onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Home))
-                        },
+                        onOpenHistory = { onRouteChange(current.openHistory()) },
                         onOpenSettings = { onRouteChange(AppRoute.Settings) },
-                        onOpenDiagnostics = { opId ->
-                            onRouteChange(
-                                AppRoute.Diagnostics(initialQuery = opId, returnRoute = AppRoute.Home),
-                            )
-                        },
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
                         onOpenTextComposer = { deviceId -> onRouteChange(AppRoute.TextComposer(deviceId)) },
@@ -369,15 +347,9 @@ internal fun MainAppContent(
                         onDynamicColorChanged = settingsStore::updateUseDynamicColor,
                         onHistoryMaxDaysChanged = settingsStore::updateHistoryMaxDays,
                         onHistoryMaxCountChanged = settingsStore::updateHistoryMaxCount,
-                        onOpenHistory = {
-                            onRouteChange(AppRoute.TransferHistory(returnRoute = AppRoute.Settings))
-                        },
+                        onOpenHistory = { onRouteChange(current.openHistory()) },
                         onDiagnosticLevelChanged = settingsStore::updateDiagnosticMinLevel,
-                        onOpenDiagnostics = {
-                            onRouteChange(
-                                AppRoute.Diagnostics(initialQuery = "", returnRoute = AppRoute.Settings),
-                            )
-                        },
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics()) },
                         onPostFeedback = actions::postFeedback,
                         nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordPickerFailure = { purpose, opId, err ->
@@ -403,8 +375,8 @@ internal fun MainAppContent(
                         recorder = graph.diagnostics,
                         startupMetrics = startupMetrics,
                         devices = devices,
-                        initialQuery = current.initialQuery,
-                        deepLinkToken = current.deepLinkToken,
+                        pendingQuery = current.pendingQuery.takeIf { route == current },
+                        onQueryConsumed = { onRouteChange(current.copy(pendingQuery = null)) },
                         onBack = { onRouteChange(current.parent()) },
                         onCopyEvent = { text ->
                             graph.clipboardBridge.writeText("WindSend Diagnostics", text)
@@ -454,11 +426,7 @@ internal fun MainAppContent(
                             )
                         },
                         onPostFeedback = actions::postFeedback,
-                        onOpenDiagnostics = { opId ->
-                            onRouteChange(
-                                AppRoute.Diagnostics(initialQuery = opId, returnRoute = current),
-                            )
-                        },
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onBack = { onRouteChange(current.parent()) },
                     )
 
@@ -470,14 +438,7 @@ internal fun MainAppContent(
                         onRecordActionFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.relay_push.failed", deviceId, opId, err)
                         },
-                        onOpenDiagnostics = { opId ->
-                            onRouteChange(
-                                AppRoute.Diagnostics(
-                                    initialQuery = opId,
-                                    returnRoute = AppRoute.DeviceSettings(current.deviceId),
-                                ),
-                            )
-                        },
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onBack = { onRouteChange(AppRoute.Home) },
                         onUpdateDevice = { deviceId, transform ->
                             graph.deviceOperations.updateDeviceAsync(deviceId, transform)
@@ -521,14 +482,7 @@ internal fun MainAppContent(
                         onRecordSendFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.text_composer.failed", deviceId, opId, err)
                         },
-                        onOpenDiagnostics = { opId ->
-                            onRouteChange(
-                                AppRoute.Diagnostics(
-                                    initialQuery = opId,
-                                    returnRoute = AppRoute.TextComposer(current.deviceId),
-                                ),
-                            )
-                        },
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onBack = { onRouteChange(AppRoute.Home) },
                         onSendText = { deviceId, text ->
                             graph.deviceOperations.sendTextToDevice(deviceId, text)
@@ -542,15 +496,9 @@ internal fun MainAppContent(
                         }
                         ClipboardSyncScreen(
                             controller = controller,
-                            onBack = { navigateBack(current) },
-                            onOpenDiagnostics = { query ->
-                                onRouteChange(
-                                    AppRoute.Diagnostics(
-                                        initialQuery = query,
-                                        returnRoute = AppRoute.ClipboardSync(current.deviceId),
-                                    ),
-                                )
-                            },
+                            isCurrentRoute = { currentRoute.value == current },
+                            onBack = { onRouteChange(current.parent()) },
+                            onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                             onPostFeedback = actions::postFeedback,
                         )
                     }

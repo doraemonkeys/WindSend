@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,8 +84,8 @@ fun DiagnosticsScreen(
     recorder: DiagnosticRecorder,
     startupMetrics: StartupMetrics,
     devices: List<DeviceProfile> = emptyList(),
-    initialQuery: String = "",
-    deepLinkToken: Long = 0L,
+    pendingQuery: String?,
+    onQueryConsumed: () -> Unit,
     onBack: () -> Unit,
     onCopyEvent: (String) -> Boolean,
     onExportBundle: suspend () -> Result<Unit>,
@@ -105,34 +106,29 @@ fun DiagnosticsScreen(
     }
 
     var refreshTick by remember { mutableIntStateOf(0) }
-    var liveTailEnabled by remember { mutableStateOf(true) }
-    var sourceMode by remember {
-        mutableStateOf(
-            resolveInitialDiagnosticSource(
-                initialQuery = initialQuery,
-                currentSessionEvents = recorder.recentEvents(),
-                deviceNameResolver = deviceNamesById::get,
-            ),
-        )
-    }
-    var searchQuery by remember { mutableStateOf(initialQuery) }
-    var minLevelFilter by remember { mutableStateOf(DiagnosticLevel.TRACE) }
-    var stageFilter by remember { mutableStateOf<DiagnosticStage?>(null) }
+    var liveTailEnabled by rememberSaveable { mutableStateOf(true) }
+    var sourceMode by rememberSaveable { mutableStateOf(DiagnosticLogSource.CURRENT_SESSION) }
+    var searchQuery by rememberSaveable { mutableStateOf(pendingQuery.orEmpty()) }
+    var minLevelFilter by rememberSaveable { mutableStateOf(DiagnosticLevel.TRACE) }
+    var stageFilter by rememberSaveable { mutableStateOf<DiagnosticStage?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialQuery, deepLinkToken) {
-        if (initialQuery.isNotBlank()) {
-            searchQuery = initialQuery
-            minLevelFilter = DiagnosticLevel.TRACE
-            stageFilter = null
-            sourceMode = resolveInitialDiagnosticSource(
-                initialQuery = initialQuery,
-                currentSessionEvents = recorder.recentEvents(),
-                deviceNameResolver = deviceNamesById::get,
-            )
-            refreshTick++
-        }
+    // Returning from history restores the user's filters. Only a new request may reset them.
+    LaunchedEffect(pendingQuery) {
+        val query = pendingQuery ?: return@LaunchedEffect
+        showClearDialog = false
+        showExportMenu = false
+        searchQuery = query
+        minLevelFilter = DiagnosticLevel.TRACE
+        stageFilter = null
+        sourceMode = resolveInitialDiagnosticSource(
+            initialQuery = query,
+            currentSessionEvents = recorder.recentEvents(),
+            deviceNameResolver = deviceNamesById::get,
+        )
+        refreshTick++
+        onQueryConsumed()
     }
 
     // Event-driven Live Tail: zero wakeups when idle, <=4 refreshes/sec under transfer bursts,

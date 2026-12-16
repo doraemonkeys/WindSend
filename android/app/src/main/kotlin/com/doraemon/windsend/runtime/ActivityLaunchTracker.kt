@@ -12,9 +12,9 @@ data class StartupMetrics(
 )
 
 internal enum class EntryPoint {
-    HOME, DIAGNOSTICS, SHARE, SHORTCUT;
+    HOME, HISTORY, DIAGNOSTICS, SHARE, SHORTCUT;
 
-    val isMain: Boolean get() = this == HOME || this == DIAGNOSTICS
+    val isMain: Boolean get() = this == HOME || this == HISTORY || this == DIAGNOSTICS
 }
 internal enum class HomeCards { LOADING, AVAILABLE, NOT_APPLICABLE }
 

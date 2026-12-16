@@ -7,14 +7,13 @@ import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.protocol.client.WindSendClient
 import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.sync.ClipboardEchoFilter
 import com.doraemon.windsend.protocol.sync.ClipboardSyncTransportConnector
 import kotlinx.coroutines.CoroutineScope
 
 /**
  * Strictly lazy in-memory store retaining active [ClipboardSyncController] instances across
  * Activity configuration changes (rotation, split-screen resize) and round-trips to
- * `DiagnosticsScreen`, while tearing them down cleanly as soon as the user navigates back to Home.
+ * history and diagnostics. Leaving the owning sync page releases the controller.
  */
 class ClipboardSyncStore(
     private val scope: CoroutineScope,
@@ -66,10 +65,7 @@ class ClipboardSyncStore(
     }
 
     private fun createController(initialProfile: DeviceProfile): ClipboardSyncController {
-        val adapter = AndroidClipboardSyncAdapter(
-            clipboardBridge = clipboardBridge,
-            echoFilter = ClipboardEchoFilter(),
-        )
+        val adapter = AndroidClipboardSyncAdapter(clipboardBridge)
         return ClipboardSyncController(
             initialDevice = initialProfile,
             parentScope = scope,

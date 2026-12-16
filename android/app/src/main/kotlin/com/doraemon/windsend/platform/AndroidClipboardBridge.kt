@@ -18,6 +18,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.protocol.WireFrameCodec
+import com.doraemon.windsend.protocol.sync.ClipboardRevision
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.protocol.transfer.TransferPathSanitizer
 import com.doraemon.windsend.transfer.DownloadClipboard
@@ -32,95 +33,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.floor
 import kotlin.math.sqrt
-
-sealed interface LocalClipboardContent {
-    data object Empty : LocalClipboardContent
-
-    data class Text(
-        val text: String,
-        val html: String? = null,
-    ) : LocalClipboardContent
-
-    data class Image(
-        val uri: Uri,
-        val mimeType: String,
-    ) : LocalClipboardContent
-
-    data class Files(
-        val uris: List<Uri>,
-    ) : LocalClipboardContent
-}
-
-class ClipboardImageTooLargeException(
-    val actualBytes: Long,
-    val maxBytes: Int,
-) : IOException("Clipboard image exceeds ${maxBytes / (1024 * 1024)} MiB protocol limit ($actualBytes bytes)")
-
-data class EncodedClipboardImage(
-    val bytes: ByteArray,
-    val mimeType: String,
-    val fileExtension: String,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is EncodedClipboardImage) return false
-        return mimeType == other.mimeType &&
-            fileExtension == other.fileExtension &&
-            bytes.contentEquals(other.bytes)
-    }
-
-    override fun hashCode(): Int {
-        var result = bytes.contentHashCode()
-        result = 31 * result + mimeType.hashCode()
-        result = 31 * result + fileExtension.hashCode()
-        return result
-    }
-}
-
-interface ClipboardBridge {
-    /** Takes one snapshot and resolves it without blocking the caller on content providers. */
-    suspend fun readContent(): LocalClipboardContent
-
-    suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage
-
-    suspend fun readImagePng(
-        uri: Uri,
-        mimeType: String,
-        maxBytes: Int = WireFrameCodec.DEFAULT_MAX_BODY_BYTES,
-    ): ByteArray = readImagePayload(uri, mimeType).bytes
-
-    fun writeText(label: String, text: String, opId: String? = null): Boolean
-
-    fun writeTextWithHtml(label: String, text: String, html: String?): Boolean {
-        return writeText(label, text)
-    }
-
-    fun addPrimaryClipChangedListener(listener: () -> Unit): () -> Unit = {}
-
-    /**
-     * Reads `ClipDescription.getTimestamp()` without accessing clip payload data, avoiding
-     * Android 12+'s "pasted from your clipboard" toast when nothing has changed. Returns `null`
-     * when unavailable or unsupported (`<= 0`).
-     */
-    fun readPrimaryClipTimestamp(): Long? = null
-
-    suspend fun writeImageBytes(
-        fileName: String,
-        bytes: ByteArray,
-        mimeType: String = "image/png",
-    ): Uri?
-
-    suspend fun writeImageFromUri(
-        sourceUri: Uri,
-        fileName: String,
-        mimeType: String,
-        maxBytes: Long = DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES,
-    ): Uri?
-
-    companion object {
-        const val DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES: Long = 20L * 1024L * 1024L
-    }
-}
 
 /**
  * Native Android clipboard adapter supporting text, image URIs, and file URIs without corrupting
@@ -144,6 +56,16 @@ class AndroidClipboardBridge(
     override suspend fun readContent(): LocalClipboardContent {
         val clip = withContext(mainDispatcher) { clipboardManager?.primaryClip }
             ?: return LocalClipboardContent.Empty
+        return readContent(clip)
+    }
+
+    override suspend fun readForSync(): ClipboardRead {
+        val clip = withContext(mainDispatcher) { clipboardManager?.primaryClip }
+            ?: return ClipboardRead(LocalClipboardContent.Empty, null)
+        return ClipboardRead(readContent(clip), clip.description.revision())
+    }
+
+    private suspend fun readContent(clip: ClipData): LocalClipboardContent {
         if (clip.itemCount == 0) return LocalClipboardContent.Empty
 
         // A ready-made string needs no provider access, conversion or worker round trip.
@@ -290,11 +212,8 @@ class AndroidClipboardBridge(
         }
     }
 
-    override fun readPrimaryClipTimestamp(): Long? {
-        val manager = clipboardManager ?: return null
-        val ts = runCatching { manager.primaryClipDescription?.timestamp }.getOrNull() ?: return null
-        return ts.takeIf { it > 0L }
-    }
+    override fun primaryClipRevision(): ClipboardRevision? =
+        runCatching { clipboardManager?.primaryClipDescription?.revision() }.getOrNull()
 
     override suspend fun writeImageBytes(
         fileName: String,
@@ -476,6 +395,7 @@ class AndroidClipboardBridge(
         opId: String? = null,
     ): Boolean {
         return try {
+            clip.markAppWrite()
             manager.setPrimaryClip(clip)
             true
         } catch (err: CancellationException) {

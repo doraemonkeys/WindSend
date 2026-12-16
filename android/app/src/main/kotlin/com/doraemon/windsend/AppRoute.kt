@@ -1,40 +1,60 @@
 package com.doraemon.windsend
 
-import androidx.compose.runtime.saveable.Saver
-
-/**
- * In-app navigation graph for [MainActivity], preserving explicit parent hierarchy, transition
- * direction depth, and process-death-safe state serialization.
- */
+/** A task has one working page. History and diagnostics can each cover it once. */
 internal sealed interface AppRoute {
-    data object Home : AppRoute
-    data object Settings : AppRoute
-    data class Diagnostics(
-        val initialQuery: String = "",
-        val returnRoute: AppRoute = Settings,
-        val deepLinkToken: Long = 0L,
-    ) : AppRoute
+    sealed interface Page : AppRoute
+    data object Home : Page
+    data object Settings : Page
+    data object DeviceSort : Page
+    data class DeviceSettings(val deviceId: String) : Page
+    data class CertificateDetail(val deviceId: String) : Page
+    data class TextComposer(val deviceId: String) : Page
+    data class ClipboardSync(val deviceId: String) : Page
 
-    data object DeviceSort : AppRoute
-    data class TransferHistory(val returnRoute: AppRoute = Home, val incomingOpId: String? = null) : AppRoute
-    data class DeviceSettings(val deviceId: String) : AppRoute
-    data class CertificateDetail(val deviceId: String) : AppRoute
-    data class TextComposer(val deviceId: String) : AppRoute
-    data class ClipboardSync(val deviceId: String) : AppRoute
+    data class TransferHistory(val returnRoute: AppRoute, val incomingOpId: String? = null) : AppRoute
+    data class Diagnostics(val returnRoute: AppRoute, val pendingQuery: String? = null) : AppRoute
+
+    val page: Page
+        get() = when (this) {
+            is Page -> this
+            is TransferHistory -> returnRoute.page
+            is Diagnostics -> returnRoute.page
+        }
+
+    val syncDeviceId: String? get() = (page as? ClipboardSync)?.deviceId
+
+    // Bring the requested screen to the front, preserving the other screen as a return
+    // destination. A pending lookup belongs only to the visible screen, never its parent.
+    fun openHistory(opId: String? = null): TransferHistory {
+        val parent = when (this) {
+            is Page -> this
+            is TransferHistory -> returnRoute
+            is Diagnostics -> Diagnostics(page)
+        }
+        return TransferHistory(parent, opId)
+    }
+
+    fun openDiagnostics(query: String? = ""): Diagnostics {
+        val parent = when (this) {
+            is Page -> this
+            is Diagnostics -> returnRoute
+            is TransferHistory -> TransferHistory(page)
+        }
+        return Diagnostics(parent, query)
+    }
 
     fun parent(): AppRoute = when (this) {
-        Home -> Home
-        Settings, DeviceSort, is DeviceSettings, is TextComposer, is ClipboardSync -> Home
+        is CertificateDetail -> DeviceSettings(deviceId)
+        is Page -> Home
         is TransferHistory -> returnRoute
         is Diagnostics -> returnRoute
-        is CertificateDetail -> DeviceSettings(deviceId)
     }
 
     fun depth(): Int = when (this) {
         Home -> 0
-        Settings, DeviceSort, is DeviceSettings, is TextComposer, is ClipboardSync -> 1
-        is TransferHistory -> returnRoute.depth() + 1
         is CertificateDetail -> 2
+        is Page -> 1
+        is TransferHistory -> returnRoute.depth() + 1
         is Diagnostics -> returnRoute.depth() + 1
     }
 
@@ -50,51 +70,37 @@ internal sealed interface AppRoute {
         is Diagnostics -> "diagnostics"
     }
 
+    // Only save an unconsumed request. Once displayed, the screen owns its query/selection.
+    fun save(): List<String> = when (this) {
+        is Page -> listOf(stateKey())
+        is TransferHistory -> returnRoute.save() + savedScreen(incomingOpId)
+        is Diagnostics -> returnRoute.save() + savedScreen(pendingQuery)
+    }
+
+    private fun savedScreen(request: String?): String =
+        if (request == null) stateKey() else "${stateKey()}:$request"
+
     companion object {
-        private fun encodeSimpleRoute(route: AppRoute): List<String> = when (route) {
-            Home -> listOf("home")
-            Settings -> listOf("settings")
-            DeviceSort -> listOf("device_sort")
-            is TransferHistory -> listOf("transfer_history", route.incomingOpId.orEmpty()) + encodeSimpleRoute(route.returnRoute)
-            is DeviceSettings -> listOf("device_settings", route.deviceId)
-            is CertificateDetail -> listOf("cert_detail", route.deviceId)
-            is TextComposer -> listOf("text_composer", route.deviceId)
-            is ClipboardSync -> listOf("clipboard_sync", route.deviceId)
-            is Diagnostics -> listOf("settings")
-        }
-
-        private fun decodeSimpleRoute(tokens: List<String>): AppRoute = when (tokens.firstOrNull()) {
-            "settings" -> Settings
-            "device_sort" -> DeviceSort
-            "transfer_history" -> {
-                TransferHistory(
-                    returnRoute = decodeSimpleRoute(tokens.drop(2)),
-                    incomingOpId = tokens.getOrNull(1)?.takeIf(String::isNotBlank),
-                )
+        fun restore(saved: List<String>): AppRoute {
+            val key = saved.firstOrNull() ?: return Home
+            val id = key.substringAfter(':', "")
+            val page = when (key.substringBefore(':')) {
+                "settings" -> Settings
+                "device_sort" -> DeviceSort
+                "device_settings" -> DeviceSettings(id)
+                "cert_detail" -> CertificateDetail(id)
+                "text_composer" -> TextComposer(id)
+                "clipboard_sync" -> ClipboardSync(id)
+                else -> Home
             }
-            "device_settings" -> tokens.getOrNull(1)?.let(::DeviceSettings) ?: Home
-            "cert_detail" -> tokens.getOrNull(1)?.let(::CertificateDetail) ?: Home
-            "text_composer" -> tokens.getOrNull(1)?.let(::TextComposer) ?: Home
-            "clipboard_sync" -> tokens.getOrNull(1)?.let(::ClipboardSync) ?: Home
-            else -> Home
+            return saved.drop(1).fold<String, AppRoute>(page) { route, screen ->
+                val request = if (':' in screen) screen.substringAfter(':') else null
+                when (screen.substringBefore(':')) {
+                    "transfer_history" -> route.openHistory(request)
+                    "diagnostics" -> route.openDiagnostics(request)
+                    else -> route
+                }
+            }
         }
-
-        val Saver: Saver<AppRoute, List<String>> = Saver(
-            save = { route ->
-                when (route) {
-                    is Diagnostics -> listOf("diagnostics", route.initialQuery) + encodeSimpleRoute(route.returnRoute)
-                    else -> encodeSimpleRoute(route)
-                }
-            },
-            restore = { saved ->
-                if (saved.firstOrNull() == "diagnostics") {
-                    val query = saved.getOrNull(1).orEmpty()
-                    val returnTokens = if (saved.size > 2) saved.drop(2) else listOf("settings")
-                    Diagnostics(initialQuery = query, returnRoute = decodeSimpleRoute(returnTokens))
-                } else {
-                    decodeSimpleRoute(saved)
-                }
-            },
-        )
     }
 }

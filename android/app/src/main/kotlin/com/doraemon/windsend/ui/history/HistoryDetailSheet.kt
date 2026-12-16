@@ -71,6 +71,7 @@ import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
+import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.transfer.TransferFormatting
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import java.text.NumberFormat
@@ -257,7 +258,9 @@ internal fun HistoryDetailSheet(
                         )
                         when (entry.contentType) {
                             HistoryContentType.TEXT -> key(entry.id) {
-                                DetailTextBody(textContent, entry.textPreview, onCopyDisplayedText)
+                                ProvideAppClipboard {
+                                    DetailTextBody(textContent, entry.textPreview, onCopyDisplayedText)
+                                }
                             }
 
                             HistoryContentType.IMAGE -> DetailImageBody(

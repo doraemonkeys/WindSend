@@ -280,7 +280,7 @@ class ClipboardSyncController(
                 // Mirror locally best-effort AFTER enqueue succeeds so Android's ~1 MiB Binder
                 // clipboard limit never blocks sending larger valid text (up to 8 MiB) to desktop
                 // and rejected sends never overwrite the local clipboard.
-                val mirrored = localAdapter.mirrorManualTextSuppressed(text = text, fingerprint = fingerprint)
+                val mirrored = localAdapter.mirrorManualTextSuppressed(text)
                 ManualTextSendOutcome.Sent(mirroredToLocalClipboard = mirrored)
             }
 
@@ -300,7 +300,6 @@ class ClipboardSyncController(
                 val captured = localAdapter.captureLocalChange(
                     source = ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH,
                     maxImageBytes = effectiveMaxImageBytes(),
-                    bypassUnchangedCheck = true,
                 )
             ) {
                 is LocalClipboardCapture.Captured -> {
@@ -320,7 +319,7 @@ class ClipboardSyncController(
 
                 LocalClipboardCapture.Empty -> ManualClipboardPushOutcome.Empty
                 LocalClipboardCapture.Unsupported -> ManualClipboardPushOutcome.UnsupportedContent
-                LocalClipboardCapture.SuppressedOrUnchanged -> ManualClipboardPushOutcome.Empty
+                LocalClipboardCapture.AppWrite, LocalClipboardCapture.Unchanged -> ManualClipboardPushOutcome.Empty
                 is LocalClipboardCapture.TooLarge -> ManualClipboardPushOutcome.ImageTooLarge(captured.maxBytes)
                 is LocalClipboardCapture.Failed -> ManualClipboardPushOutcome.Failed(captured.message)
             }
@@ -432,7 +431,6 @@ class ClipboardSyncController(
                 val captured = localAdapter.captureLocalChange(
                     source = source,
                     maxImageBytes = effectiveMaxImageBytes(),
-                    bypassUnchangedCheck = false,
                 )
             ) {
                 is LocalClipboardCapture.Captured -> {
@@ -451,8 +449,16 @@ class ClipboardSyncController(
                     )
                 }
 
+                LocalClipboardCapture.AppWrite -> diagnostics.record(
+                    level = DiagnosticLevel.DEBUG,
+                    stage = DiagnosticStage.CLIPBOARD,
+                    event = "sync.capture.skipped_app_write",
+                    sessionId = session.state.value.sessionId,
+                    deviceId = currentDevice.id,
+                    fields = mapOf("source" to source.name),
+                )
                 LocalClipboardCapture.Empty,
-                LocalClipboardCapture.SuppressedOrUnchanged,
+                LocalClipboardCapture.Unchanged,
                 LocalClipboardCapture.Unsupported,
                 is LocalClipboardCapture.Failed,
                 -> Unit

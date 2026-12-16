@@ -6,9 +6,9 @@ import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ClipboardImageTooLargeException
 import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.protocol.sync.ClipboardEchoFilter
-import com.doraemon.windsend.protocol.sync.ClipboardFingerprint
 import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
+import com.doraemon.windsend.protocol.sync.ClipboardRevision
 import com.doraemon.windsend.protocol.sync.ClipboardSnapshot
 import com.doraemon.windsend.protocol.sync.ImagePixelNormalizer
 import com.doraemon.windsend.protocol.sync.SyncHtmlMode
@@ -19,14 +19,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 sealed interface LocalClipboardCapture {
     data class Captured(val snapshot: ClipboardSnapshot) : LocalClipboardCapture
     data object Empty : LocalClipboardCapture
-    data object SuppressedOrUnchanged : LocalClipboardCapture
+    data object AppWrite : LocalClipboardCapture
+    data object Unchanged : LocalClipboardCapture
     data object Unsupported : LocalClipboardCapture
     data class TooLarge(val maxBytes: Int) : LocalClipboardCapture
     data class Failed(val message: String?) : LocalClipboardCapture
@@ -43,7 +41,6 @@ interface ClipboardSyncLocalAdapter {
     suspend fun captureLocalChange(
         source: ClipboardObservationSource,
         maxImageBytes: Int,
-        bypassUnchangedCheck: Boolean = false,
     ): LocalClipboardCapture
 
     suspend fun applyRemotePayload(
@@ -56,7 +53,7 @@ interface ClipboardSyncLocalAdapter {
      * suppressing echo callbacks. Returning `false` (e.g. >1 MiB Binder cap) does not prevent
      * sending the text to the remote peer.
      */
-    suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean
+    suspend fun mirrorManualTextSuppressed(text: String): Boolean
 
     suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean
 
@@ -76,267 +73,135 @@ class AndroidClipboardSyncAdapter(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
-    private val nowMonotonicNanos: () -> Long = System::nanoTime,
 ) : ClipboardSyncLocalAdapter {
-    @Volatile private var lastObservedClipTimestamp: Long? = null
-    private val selfWritesInFlight = AtomicInteger(0)
-    private val suppressWatcherUntilNanos = AtomicLong(0L)
-
     override suspend fun primeBaseline(maxImageBytes: Int): Boolean {
-        val clipTs = runCatching {
-            withContext(mainDispatcher) { clipboardBridge.readPrimaryClipTimestamp() }
-        }.getOrNull()
-        if (clipTs != null) {
-            // Recording ClipDescription.timestamp avoids calling primaryClip on screen open,
-            // preventing Android 12+'s spurious "pasted from your clipboard" privacy toast.
-            lastObservedClipTimestamp = clipTs
+        val revision = withContext(mainDispatcher) { clipboardBridge.primaryClipRevision() }
+        if (revision != null) {
+            echoFilter.observe(revision)
             return true
         }
-
-        val content = try {
-            clipboardBridge.readContent()
-        } catch (err: CancellationException) {
-            throw err
+        // An unfocused window may have no clipboard access yet. Never publish on open.
+        return try {
+            val read = clipboardBridge.readForSync()
+            val actual = read.revision ?: run {
+                val payload = read.content.payload(maxImageBytes) ?: return false
+                ClipboardRevision.Unversioned(fingerprint(payload))
+            }
+            echoFilter.observe(actual)
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
-            return false
-        }
-
-        return when (content) {
-            is LocalClipboardContent.Text -> {
-                val payload = ClipboardPayload.Text(TextBundle(content.text, content.html))
-                echoFilter.primeBaseline(payload.fingerprint(imageNormalizer))
-                true
-            }
-
-            is LocalClipboardContent.Image -> {
-                val pngBytes = runCatching {
-                    clipboardBridge.readImagePng(content.uri, content.mimeType, maxImageBytes)
-                }.getOrNull() ?: return false
-                val payload = ClipboardPayload.ImagePng(pngBytes)
-                echoFilter.primeBaseline(payload.fingerprint(imageNormalizer))
-                true
-            }
-
-            LocalClipboardContent.Empty, is LocalClipboardContent.Files -> false
+            false
         }
     }
 
     override suspend fun captureLocalChange(
         source: ClipboardObservationSource,
         maxImageBytes: Int,
-        bypassUnchangedCheck: Boolean,
     ): LocalClipboardCapture {
-        val currentClipTs = runCatching {
-            withContext(mainDispatcher) { clipboardBridge.readPrimaryClipTimestamp() }
-        }.getOrNull()
-        if (!bypassUnchangedCheck && currentClipTs != null && currentClipTs == lastObservedClipTimestamp) {
-            return LocalClipboardCapture.SuppressedOrUnchanged
+        val manual = source == ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH
+        if (!manual) {
+            val revision = withContext(mainDispatcher) { clipboardBridge.primaryClipRevision() }
+            suppression(revision)?.let { return it }
         }
 
-        val content = try {
-            clipboardBridge.readContent()
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: Throwable) {
-            return LocalClipboardCapture.Failed(err.message)
+        return try {
+            // A write can land between the cheap description check and reading ClipData.
+            // Decide again on the snapshot before resolving image bytes or enqueueing text.
+            val read = clipboardBridge.readForSync()
+            if (!manual) suppression(read.revision)?.let { return it }
+            if (read.content == LocalClipboardContent.Empty) return LocalClipboardCapture.Empty
+            val payload = read.content.payload(maxImageBytes) ?: return LocalClipboardCapture.Unsupported
+            val fingerprint = fingerprint(payload)
+            val changed = echoFilter.observe(read.revision ?: ClipboardRevision.Unversioned(fingerprint))
+            if (!manual && !changed) return LocalClipboardCapture.Unchanged
+            LocalClipboardCapture.Captured(ClipboardSnapshot(payload, fingerprint, nowEpochMs(), source))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: ClipboardImageTooLargeException) {
+            LocalClipboardCapture.TooLarge(maxImageBytes)
+        } catch (error: Exception) {
+            LocalClipboardCapture.Failed(error.message)
         }
-        if (currentClipTs != null) {
-            lastObservedClipTimestamp = currentClipTs
+    }
+
+    private fun suppression(revision: ClipboardRevision?): LocalClipboardCapture? = when {
+        revision == null -> null
+        revision == ClipboardRevision.AppWrite -> {
+            echoFilter.observe(revision)
+            LocalClipboardCapture.AppWrite
         }
+        echoFilter.alreadyObserved(revision) -> LocalClipboardCapture.Unchanged
+        else -> null
+    }
 
-        return when (content) {
-            LocalClipboardContent.Empty -> LocalClipboardCapture.Empty
+    private suspend fun LocalClipboardContent.payload(maxImageBytes: Int): ClipboardPayload? = when (this) {
+        is LocalClipboardContent.Text -> ClipboardPayload.Text(TextBundle(text, html))
+        is LocalClipboardContent.Image -> ClipboardPayload.ImagePng(clipboardBridge.readImagePng(uri, mimeType, maxImageBytes))
+        is LocalClipboardContent.Files, LocalClipboardContent.Empty -> null
+    }
 
-            is LocalClipboardContent.Files -> LocalClipboardCapture.Unsupported
-
-            is LocalClipboardContent.Text -> {
-                val payload = ClipboardPayload.Text(TextBundle(content.text, content.html))
-                val fingerprint = payload.fingerprint(imageNormalizer)
-                if (!echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = bypassUnchangedCheck)) {
-                    LocalClipboardCapture.SuppressedOrUnchanged
-                } else {
-                    LocalClipboardCapture.Captured(
-                        ClipboardSnapshot(
-                            payload = payload,
-                            fingerprint = fingerprint,
-                            observedAtEpochMs = nowEpochMs(),
-                            source = source,
-                        ),
-                    )
-                }
-            }
-
-            is LocalClipboardContent.Image -> {
-                if (!bypassUnchangedCheck && echoFilter.isRecentlyAppliedImageUri(content.uri.toString())) {
-                    return LocalClipboardCapture.SuppressedOrUnchanged
-                }
-                val pngBytes = try {
-                    clipboardBridge.readImagePng(content.uri, content.mimeType, maxImageBytes)
-                } catch (err: CancellationException) {
-                    throw err
-                } catch (err: ClipboardImageTooLargeException) {
-                    return LocalClipboardCapture.TooLarge(err.maxBytes)
-                } catch (err: Throwable) {
-                    return LocalClipboardCapture.Failed(err.message)
-                }
-                val payload = ClipboardPayload.ImagePng(pngBytes)
-                val fingerprint = withContext(ioDispatcher) { payload.fingerprint(imageNormalizer) }
-                if (!echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = bypassUnchangedCheck)) {
-                    LocalClipboardCapture.SuppressedOrUnchanged
-                } else {
-                    LocalClipboardCapture.Captured(
-                        ClipboardSnapshot(
-                            payload = payload,
-                            fingerprint = fingerprint,
-                            observedAtEpochMs = nowEpochMs(),
-                            source = source,
-                        ),
-                    )
-                }
-            }
-        }
+    private suspend fun fingerprint(payload: ClipboardPayload) = when (payload) {
+        is ClipboardPayload.Text -> payload.fingerprint(imageNormalizer)
+        is ClipboardPayload.ImagePng -> withContext(ioDispatcher) { payload.fingerprint(imageNormalizer) }
     }
 
     override suspend fun applyRemotePayload(
         payload: ClipboardPayload,
         htmlMode: SyncHtmlMode,
-    ): RemoteClipboardApplyOutcome {
-        val fingerprint = withContext(ioDispatcher) { payload.fingerprint(imageNormalizer) }
-        // Register suppression BEFORE mutating the OS clipboard so synchronous or near-immediate
-        // OnPrimaryClipChangedListener callbacks cannot echo remote content back.
-        echoFilter.recordRemoteApply(fingerprint)
-        return withSelfWriteGuard {
-            try {
-                when (payload) {
-                    is ClipboardPayload.Text -> {
-                        val effectiveHtml = if (htmlMode == SyncHtmlMode.FULL) payload.bundle.html else null
-                        val wrote = withContext(mainDispatcher) {
-                            clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, effectiveHtml)
-                                .also { if (it) recordCurrentClipTimestampOnMain() }
-                        }
-                        if (wrote) {
-                            RemoteClipboardApplyOutcome.Applied()
-                        } else {
-                            RemoteClipboardApplyOutcome.Failed("Clipboard rejected text payload")
-                        }
-                    }
+    ): RemoteClipboardApplyOutcome = writePayload(payload, htmlMode, REMOTE_IMAGE_FILE_NAME)
 
-                    is ClipboardPayload.ImagePng -> {
-                        val uri = clipboardBridge.writeImageBytes(
-                            fileName = REMOTE_IMAGE_FILE_NAME,
-                            bytes = payload.bytes,
-                            mimeType = MIME_PNG,
-                        )
-                        if (uri == null) {
-                            RemoteClipboardApplyOutcome.Failed("Clipboard rejected image payload")
-                        } else {
-                            echoFilter.recordRemoteApply(fingerprint, appliedImageUri = uri.toString())
-                            withContext(mainDispatcher) { recordCurrentClipTimestampOnMain() }
-                            RemoteClipboardApplyOutcome.Applied(imageUriString = uri.toString())
-                        }
-                    }
+    override suspend fun mirrorManualTextSuppressed(text: String): Boolean =
+        try {
+            withContext(mainDispatcher) { clipboardBridge.writeText(CLIP_LABEL, text) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+
+    override suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean =
+        writePayload(payload, SyncHtmlMode.FULL, TIMELINE_COPY_IMAGE_NAME) is RemoteClipboardApplyOutcome.Applied
+
+    private suspend fun writePayload(
+        payload: ClipboardPayload,
+        htmlMode: SyncHtmlMode,
+        imageName: String,
+    ): RemoteClipboardApplyOutcome = try {
+        when (payload) {
+            is ClipboardPayload.Text -> {
+                val html = payload.bundle.html.takeIf { htmlMode == SyncHtmlMode.FULL }
+                val wrote = withContext(mainDispatcher) {
+                    clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, html)
                 }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                RemoteClipboardApplyOutcome.Failed(err.message)
+                if (wrote) RemoteClipboardApplyOutcome.Applied()
+                else RemoteClipboardApplyOutcome.Failed("Clipboard rejected text payload")
+            }
+            is ClipboardPayload.ImagePng -> {
+                val uri = clipboardBridge.writeImageBytes(imageName, payload.bytes, MIME_PNG)
+                if (uri != null) RemoteClipboardApplyOutcome.Applied(imageUriString = uri.toString())
+                else RemoteClipboardApplyOutcome.Failed("Clipboard rejected image payload")
             }
         }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        RemoteClipboardApplyOutcome.Failed(error.message)
     }
 
-    override suspend fun mirrorManualTextSuppressed(text: String, fingerprint: ClipboardFingerprint): Boolean {
-        // Register suppression before writing to OS clipboard so the foreground watcher does not
-        // double-send this manual message.
-        echoFilter.shouldEmitLocalObservation(fingerprint, bypassUnchangedCheck = true)
-        return withSelfWriteGuard {
-            try {
-                withContext(mainDispatcher) {
-                    clipboardBridge.writeText(CLIP_LABEL, text)
-                        .also { if (it) recordCurrentClipTimestampOnMain() }
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: Throwable) {
-                false
-            }
+    override fun observeForegroundChanges(onChanged: () -> Unit): () -> Unit =
+        clipboardBridge.addPrimaryClipChangedListener {
+            if (suppression(clipboardBridge.primaryClipRevision()) == null) onChanged()
         }
-    }
 
-    override suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean {
-        val fingerprint = withContext(ioDispatcher) { payload.fingerprint(imageNormalizer) }
-        // Re-copying an existing timeline bubble locally must NEVER re-broadcast it to desktop.
-        echoFilter.recordRemoteApply(fingerprint)
-        return withSelfWriteGuard {
-            try {
-                when (payload) {
-                    is ClipboardPayload.Text -> {
-                        withContext(mainDispatcher) {
-                            clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, payload.bundle.html)
-                                .also { if (it) recordCurrentClipTimestampOnMain() }
-                        }
-                    }
-
-                    is ClipboardPayload.ImagePng -> {
-                        val uri = clipboardBridge.writeImageBytes(
-                            fileName = TIMELINE_COPY_IMAGE_NAME,
-                            bytes = payload.bytes,
-                            mimeType = MIME_PNG,
-                        ) ?: return@withSelfWriteGuard false
-                        echoFilter.recordRemoteApply(fingerprint, appliedImageUri = uri.toString())
-                        withContext(mainDispatcher) { recordCurrentClipTimestampOnMain() }
-                        true
-                    }
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: Throwable) {
-                false
-            }
-        }
-    }
-
-    override fun observeForegroundChanges(onChanged: () -> Unit): () -> Unit {
-        return clipboardBridge.addPrimaryClipChangedListener {
-            if (selfWritesInFlight.get() > 0) return@addPrimaryClipChangedListener
-            val currentTs = clipboardBridge.readPrimaryClipTimestamp()
-            if (currentTs != null && currentTs == lastObservedClipTimestamp) {
-                return@addPrimaryClipChangedListener
-            }
-            if (currentTs == null && nowMonotonicNanos() < suppressWatcherUntilNanos.get()) {
-                return@addPrimaryClipChangedListener
-            }
-            onChanged()
-        }
-    }
-
-    override fun clearEchoState() {
-        lastObservedClipTimestamp = null
-        suppressWatcherUntilNanos.set(0L)
-        echoFilter.clear()
-    }
-
-    private suspend inline fun <T> withSelfWriteGuard(block: () -> T): T {
-        selfWritesInFlight.incrementAndGet()
-        return try {
-            block()
-        } finally {
-            suppressWatcherUntilNanos.set(
-                nowMonotonicNanos() + TimeUnit.MILLISECONDS.toNanos(SELF_WRITE_CALLBACK_QUIET_MS),
-            )
-            selfWritesInFlight.decrementAndGet()
-        }
-    }
-
-    private fun recordCurrentClipTimestampOnMain() {
-        clipboardBridge.readPrimaryClipTimestamp()?.let { lastObservedClipTimestamp = it }
-    }
+    override fun clearEchoState() = echoFilter.clear()
 
     companion object {
         private const val CLIP_LABEL: String = "WindSend"
         private const val REMOTE_IMAGE_FILE_NAME: String = "clipboard_sync.png"
         private const val TIMELINE_COPY_IMAGE_NAME: String = "clipboard_sync_copy.png"
         private const val MIME_PNG: String = "image/png"
-        private const val SELF_WRITE_CALLBACK_QUIET_MS: Long = 350L
     }
 }
 

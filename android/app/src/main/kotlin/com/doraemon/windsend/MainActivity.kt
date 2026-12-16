@@ -23,7 +23,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -46,14 +45,10 @@ import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal fun extractDiagnosticsQuery(intent: Intent?): String? {
-    return intent?.getStringExtra(MainActivity.EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf { it.isNotEmpty() }
-}
-
 class MainActivity : ComponentActivity() {
     private lateinit var appGraph: AppGraph
-    private var diagnosticsDeepLinkSeq: Long = 0L
-    private val pendingRoute = mutableStateOf<AppRoute?>(null)
+    private val currentRoute = mutableStateOf<AppRoute>(AppRoute.Home)
+    private var route by currentRoute
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val startedMs = SystemClock.elapsedRealtime()
@@ -63,8 +58,18 @@ class MainActivity : ComponentActivity() {
 
         val graph = (application as WindSendApplication).appGraph
         appGraph = graph
+        val savedRoute = savedInstanceState?.getStringArrayList(SAVED_ROUTE)
+        if (savedRoute != null) {
+            route = AppRoute.restore(savedRoute)
+        } else {
+            consumeNotificationIntent(intent)
+        }
         val launch = graph.launches.begin(
-            entry = if (extractDiagnosticsQuery(intent) == null) EntryPoint.HOME else EntryPoint.DIAGNOSTICS,
+            entry = when (route) {
+                is AppRoute.Diagnostics -> EntryPoint.DIAGNOSTICS
+                is AppRoute.TransferHistory -> EntryPoint.HISTORY
+                else -> EntryPoint.HOME
+            },
             startedMs = startedMs,
             recreated = savedInstanceState != null,
         )
@@ -92,10 +97,6 @@ class MainActivity : ComponentActivity() {
                 // on hydration or timeout even when Compose has no pending invalidation.
                 window.decorView.postInvalidate()
             }
-        }
-
-        if (savedInstanceState == null) {
-            consumeNotificationIntent(intent)
         }
 
         graph.diagnostics.record(
@@ -150,12 +151,7 @@ class MainActivity : ComponentActivity() {
             val deviceStoreState by graph.deviceStoreState.collectAsState()
             val activeTransfers by graph.activeTransfers.collectAsState()
             val pendingCrashNotice by graph.pendingCrashNotice.collectAsState()
-            var route by rememberSaveable(stateSaver = AppRoute.Saver) { mutableStateOf<AppRoute>(AppRoute.Home) }
-            val deepLink = pendingRoute.value
-            LaunchedEffect(deepLink) {
-                route = deepLink ?: return@LaunchedEffect
-                pendingRoute.value = null
-            }
+            val current = route
 
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
@@ -204,7 +200,7 @@ class MainActivity : ComponentActivity() {
             // Only committed content can be tapped. A repository update alone can lead Compose by a frame.
             SideEffect {
                 homeCards = when {
-                    route != AppRoute.Home || deepLink != null -> HomeCards.NOT_APPLICABLE
+                    current != AppRoute.Home -> HomeCards.NOT_APPLICABLE
                     deviceStoreState == DeviceStoreState.Loading -> HomeCards.LOADING
                     devices.isEmpty() -> HomeCards.NOT_APPLICABLE
                     else -> HomeCards.AVAILABLE
@@ -240,8 +236,11 @@ class MainActivity : ComponentActivity() {
                     MainAppContent(
                         activityContext = this@MainActivity,
                         graph = graph,
-                        route = route,
-                        onRouteChange = { route = it },
+                        currentRoute = currentRoute,
+                        onRouteChange = { next ->
+                            // A newer intent can arrive before the outgoing screen's effects run.
+                            if (route === current) navigate(next)
+                        },
                         effectiveDark = effectiveDark,
                         settings = settings,
                         startupMetrics = startupMetrics,
@@ -295,6 +294,11 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(shareIntent, getString(R.string.diagnostics_export_chooser)))
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArrayList(SAVED_ROUTE, ArrayList(route.save()))
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -304,14 +308,37 @@ class MainActivity : ComponentActivity() {
     private fun consumeNotificationIntent(source: Intent?) {
         if (source == null) return
         val received = source.getStringExtra(EXTRA_INCOMING_OPERATION)?.takeIf(String::isNotBlank)
-        val query = extractDiagnosticsQuery(source)
+        val query = source.getStringExtra(EXTRA_DIAGNOSTICS_QUERY)?.trim()?.takeIf(String::isNotBlank)
         source.removeExtra(EXTRA_INCOMING_OPERATION)
         source.removeExtra(EXTRA_DIAGNOSTICS_QUERY)
-        pendingRoute.value = when {
-            received != null -> AppRoute.TransferHistory(incomingOpId = received)
-            query != null -> AppRoute.Diagnostics(query, AppRoute.Home, ++diagnosticsDeepLinkSeq)
-            else -> return
+        when {
+            received != null -> navigate(route.openHistory(received))
+            query != null -> navigate(route.openDiagnostics(query))
         }
+    }
+
+    private fun navigate(next: AppRoute) {
+        val previous = route
+        if (previous == next) return
+        route = next
+        // Session ownership follows the working page, even while an animation keeps both
+        // screens alive. A rotation or a temporary visit must never retire the controller.
+        val owner = previous.syncDeviceId
+        val released = owner?.takeIf { it != next.syncDeviceId }
+        released?.let(appGraph::releaseClipboardSync)
+        appGraph.diagnostics.record(
+            level = DiagnosticLevel.DEBUG,
+            stage = DiagnosticStage.UI,
+            event = "ui.route.changed",
+            opId = (next as? AppRoute.TransferHistory)?.incomingOpId,
+            deviceId = owner ?: next.syncDeviceId,
+            fields = mapOf(
+                "from" to previous.stateKey().substringBefore(':'),
+                "to" to next.stateKey().substringBefore(':'),
+                "parent" to next.parent().stateKey().substringBefore(':'),
+                "releasedSync" to (released != null).toString(),
+            ),
+        )
     }
 
     override fun onResume() {
@@ -346,7 +373,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        internal const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
+        private const val SAVED_ROUTE = "main.route"
+        private const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
 
         private const val EXTRA_INCOMING_OPERATION = "com.doraemon.windsend.extra.INCOMING_OPERATION"
 
