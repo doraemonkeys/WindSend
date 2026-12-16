@@ -55,6 +55,7 @@ import com.doraemon.windsend.history.HistoryTabFilter
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.history.TransferHistoryRepository
+import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.ui.home.ActionFeedback
@@ -84,7 +85,7 @@ internal fun HistoryScreen(
     onPostFeedback: (ActionFeedback) -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
-) {
+) = ProvideAppClipboard {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
@@ -466,14 +467,14 @@ internal fun HistoryScreen(
     // suspension, so a late SQLite result never needs to write to navigation state.
     if (!isCurrentRoute) {
         SideEffect { interactions.show(HistoryInteraction.Browsing) }
-        return
+        return@ProvideAppClipboard
     }
     if (incomingOpId != null) {
         SideEffect {
             interactions.show(HistoryInteraction.Lookup.Incoming(incomingOpId))
             onIncomingRequestConsumed()
         }
-        return
+        return@ProvideAppClipboard
     }
 
     // Keep the same sheet (including scroll and selection) mounted beneath its own preview.

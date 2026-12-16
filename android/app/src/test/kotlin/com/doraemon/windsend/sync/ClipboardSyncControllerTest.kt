@@ -27,6 +27,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -129,7 +130,10 @@ class ClipboardSyncControllerTest {
         closeFlushTimeoutMs = 300L,
     )
 
-    private inner class SyncTask(scope: CoroutineScope) {
+    private inner class SyncTask(
+        scope: CoroutineScope,
+        decorate: (ClipboardSyncLocalAdapter) -> ClipboardSyncLocalAdapter = { it },
+    ) {
         val screen = AppRoute.ClipboardSync(testDevice.id)
         val clipboard = FakeClipboard()
         val history = RecordingHistory()
@@ -140,7 +144,7 @@ class ClipboardSyncControllerTest {
                 initialDevice = profile,
                 page = page,
                 parentScope = scope,
-                localAdapter = clipboard.adapter(),
+                localAdapter = decorate(clipboard.adapter()),
                 transportConnectorFactory = { { attempts.incrementAndGet(); transport } },
                 historyRecorder = history,
                 sessionConfig = fastConfig,
@@ -321,6 +325,101 @@ class ClipboardSyncControllerTest {
     }
 
     @Test
+    fun `navigation cancels a suspended clipboard read before the history copy can be sent`() = runBlocking {
+        val reading = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val task = SyncTask(this) { delegate ->
+            object : ClipboardSyncLocalAdapter by delegate {
+                override suspend fun captureLocalChange(
+                    source: ClipboardObservationSource,
+                    maxImageBytes: Int,
+                ): LocalClipboardCapture {
+                    if (source != ClipboardObservationSource.FOREGROUND_WATCHER) {
+                        return delegate.captureLocalChange(source, maxImageBytes)
+                    }
+                    reading.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled.complete(Unit)
+                    }
+                }
+            }
+        }
+        try {
+            withTimeout(3_000L) {
+                val controller = task.open()
+                task.accept(controller)
+                while (task.clipboard.watcherAttachCount.get() == 0) delay(1L)
+                task.clipboard.currentText = "pending external copy"
+                task.clipboard.notifyChanged()
+                reading.await()
+                task.store.present(task.screen.openHistory().syncDestination)
+                cancelled.await()
+                task.clipboard.writeText("WindSend", "history-B")
+                assertEquals(ManualClipboardPushOutcome.SessionNotRunning, controller.sendCurrentClipboard())
+                assertSame(controller, task.open())
+                task.receive(1L, "new event")
+                assertEquals(listOf(HistoryDirection.INCOMING to "new event"), task.history.textRecords)
+                assertTrue(task.transport.outbound.tryReceive().isFailure)
+            }
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `unavailable baseline cannot turn preexisting text into a catch up after a child page`() = runBlocking {
+        val attempts = AtomicInteger()
+        val task = SyncTask(this) { delegate ->
+            object : ClipboardSyncLocalAdapter by delegate {
+                override suspend fun primeBaseline(maxImageBytes: Int): Boolean =
+                    attempts.incrementAndGet() > 1 && delegate.primeBaseline(maxImageBytes)
+            }
+        }
+        try {
+            withTimeout(3_000L) {
+                task.accept(task.open())
+                while (task.clipboard.watcherAttachCount.get() == 0) delay(1L)
+                task.store.present(task.screen.openDiagnostics("query").syncDestination)
+                while (task.clipboard.watcherDetachCount.get() == 0) delay(1L)
+                task.open()
+                while (task.clipboard.watcherAttachCount.get() < 2) delay(1L)
+                assertEquals(2, attempts.get())
+                task.clipboard.currentText = "new copy"
+                task.clipboard.notifyChanged()
+                val event = task.transport.outbound.receive()
+                val kind = (event.head as SyncFrameHead.Event).payloadKind
+                assertEquals(ClipboardPayload.Text(TextBundle("new copy")), ClipboardPayloadCodec.decodeBody(kind, event.body))
+            }
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `an external recopy after a history visit stays eligible even with identical text`() = runBlocking {
+        val task = SyncTask(this)
+        try {
+            withTimeout(3_000L) {
+                val controller = task.open()
+                task.accept(controller)
+                while (task.clipboard.watcherAttachCount.get() == 0) delay(1L)
+                task.store.present(task.screen.openHistory("visit").syncDestination)
+                task.clipboard.writeText("WindSend", "from B")
+                task.clipboard.currentText = "from B"
+                assertSame(controller, task.open())
+                val frame = task.transport.outbound.receive()
+                val kind = (frame.head as SyncFrameHead.Event).payloadKind
+                assertEquals(ClipboardPayload.Text(TextBundle("from B")), ClipboardPayloadCodec.decodeBody(kind, frame.body))
+                assertEquals(1, task.attempts.get())
+            }
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
     fun `primes baseline without leaking preexisting clipboard catches up on resume and suppresses timeline copy echo`() =
         runBlocking {
             val transport = FakeTransport()
@@ -338,7 +437,6 @@ class ClipboardSyncControllerTest {
                 mainDispatcher = Dispatchers.Unconfined,
             )
 
-            controller.startIfNeeded()
             controller.onScreenResumed()
 
             val subFrame = withTimeout(2_000L) { transport.outbound.receive() }
@@ -357,6 +455,7 @@ class ClipboardSyncControllerTest {
 
             // Pre-existing clipboard must NOT have been auto-pushed.
             assertTrue(transport.outbound.tryReceive().isFailure)
+            withTimeout(2_000L) { while (clipboard.watcherAttachCount.get() == 0) delay(1L) }
             assertEquals(1, clipboard.watcherAttachCount.get())
 
             // Simulate desktop sending a remote text event -> applied locally WITHOUT echoing back.
@@ -419,7 +518,6 @@ class ClipboardSyncControllerTest {
                 mainDispatcher = Dispatchers.Unconfined,
             )
             try {
-                controller.startIfNeeded()
                 controller.onScreenResumed()
                 val subscription = withTimeout(2_000L) { transport.outbound.receive().head as SyncFrameHead.Subscribe }
                 val sessionId = subscription.request.sessionId
@@ -438,7 +536,6 @@ class ClipboardSyncControllerTest {
                 controller.onScreenBackgrounded()
                 withTimeout(2_000L) { while (clipboard.watcherDetachCount.get() < 1) delay(5L) }
                 clipboard.writeText("WindSend", "from B")
-                controller.startIfNeeded()
                 controller.onScreenResumed()
                 withTimeout(2_000L) {
                     while (diagnostics.recentEvents().none { it.event == "sync.capture.skipped_app_write" }) delay(5L)
@@ -459,7 +556,6 @@ class ClipboardSyncControllerTest {
                 controller.toggleRunning(false)
                 withTimeout(2_000L) { controller.uiState.first { it.isPausedByUser } }
                 controller.onScreenBackgrounded()
-                controller.startIfNeeded()
                 controller.onScreenResumed()
                 assertEquals(ClipboardSyncUiPhase.PAUSED, controller.uiState.value.phase)
                 assertEquals(ManualClipboardPushOutcome.SessionNotRunning, controller.sendCurrentClipboard())
@@ -488,7 +584,6 @@ class ClipboardSyncControllerTest {
             mainDispatcher = Dispatchers.Unconfined,
         )
 
-        controller.startIfNeeded()
         controller.onScreenResumed()
 
         val firstSub = withTimeout(2_000L) { firstTransport.outbound.receive() }
@@ -633,7 +728,6 @@ class ClipboardSyncControllerTest {
             // 1. Initial entry while a dialog window is still dismissing (unfocused -> focused):
             //    must prime baseline WITHOUT pushing preexisting clipboard text.
             clipboard.currentText = null // Simulates Android 10+ unfocused empty read during dialog close
-            controller.startIfNeeded()
             controller.onScreenResumed(hasWindowFocus = false)
             controller.onWindowFocusChanged(false)
 
@@ -715,7 +809,6 @@ class ClipboardSyncControllerTest {
                 mainDispatcher = Dispatchers.Unconfined,
             )
 
-            controller.startIfNeeded()
             controller.onScreenResumed()
 
             val subFrame = withTimeout(2_000L) { transport.outbound.receive() }

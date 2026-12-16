@@ -16,6 +16,8 @@ import com.doraemon.windsend.protocol.sync.TextBundle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -84,7 +86,11 @@ class AndroidClipboardSyncAdapter(
         }
         // An unfocused window may have no clipboard access yet. Never publish on open.
         return try {
-            val read = clipboardBridge.readForSync()
+            val read = clipboardBridge.readForSync() ?: return false
+            if (read.content == LocalClipboardContent.Empty) {
+                echoFilter.clear()
+                return true
+            }
             val actual = read.revision ?: run {
                 val payload = read.content.payload(maxImageBytes) ?: return false
                 ClipboardRevision.Unversioned(fingerprint(payload))
@@ -111,11 +117,12 @@ class AndroidClipboardSyncAdapter(
         return try {
             // A write can land between the cheap description check and reading ClipData.
             // Decide again on the snapshot before resolving image bytes or enqueueing text.
-            val read = clipboardBridge.readForSync()
+            val read = clipboardBridge.readForSync() ?: return LocalClipboardCapture.Empty
             if (!manual) suppression(read.revision)?.let { return it }
             if (read.content == LocalClipboardContent.Empty) return LocalClipboardCapture.Empty
             val payload = read.content.payload(maxImageBytes) ?: return LocalClipboardCapture.Unsupported
             val fingerprint = fingerprint(payload)
+            currentCoroutineContext().ensureActive()
             val changed = echoFilter.observe(read.revision ?: ClipboardRevision.Unversioned(fingerprint))
             if (!manual && !changed) return LocalClipboardCapture.Unchanged
             LocalClipboardCapture.Captured(ClipboardSnapshot(payload, fingerprint, nowEpochMs(), source))

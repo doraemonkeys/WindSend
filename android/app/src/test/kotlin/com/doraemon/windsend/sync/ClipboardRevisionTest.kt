@@ -16,6 +16,14 @@ class ClipboardRevisionTest {
     private val limit = 1024
 
     @Test
+    fun emptyClipboardIsAValidBaselineForTheFirstExternalCopy() = runBlocking {
+        clipboard.currentText = null
+        assertTrue(adapter.primeBaseline(limit))
+        clipboard.currentText = "first copy"
+        assertTrue(adapter.captureLocalChange(FOREGROUND_CATCH_UP, limit) is LocalClipboardCapture.Captured)
+    }
+
+    @Test
     fun shortcutOrHistoryCopyNeverForwardsToAnotherPeerButExternalRecopyDoes() = runBlocking {
         adapter.primeBaseline(limit)
         clipboard.writeText("WindSend", "from B")

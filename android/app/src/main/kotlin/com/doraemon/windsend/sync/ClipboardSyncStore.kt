@@ -9,18 +9,27 @@ internal data class SyncDestination(val deviceId: String, val placement: SyncPla
 /** One visit to continuous sync, including any screens opened above it. */
 internal class ClipboardSyncPage(initiallyPaused: Boolean = false) {
     @Volatile var isPausedByUser = initiallyPaused
+        @Synchronized set(value) {
+            field = value
+            // Manual timeline copies remain available while paused, but earlier work is retired.
+            if (value && clipboardAccess != null) replaceAccess(SyncClipboardVisit())
+        }
 
-    // An image may finish staging after a round trip through history. Returning must
-    // never reauthorize a write that started before the user left the sync screen.
-    class ClipboardAccess
-    @Volatile var clipboardAccess: ClipboardAccess? = ClipboardAccess()
+    @Volatile var clipboardAccess: SyncClipboardVisit? = SyncClipboardVisit()
         private set
 
+    @Synchronized
     fun show(placement: SyncPlacement) {
-        clipboardAccess = when (placement) {
-            SyncPlacement.CURRENT -> clipboardAccess ?: ClipboardAccess()
-            SyncPlacement.COVERED -> null
+        when (placement) {
+            SyncPlacement.CURRENT -> if (clipboardAccess == null) replaceAccess(SyncClipboardVisit())
+            SyncPlacement.COVERED -> replaceAccess(null)
         }
+    }
+
+    private fun replaceAccess(next: SyncClipboardVisit?) {
+        val previous = clipboardAccess
+        clipboardAccess = next
+        previous?.end()
     }
 }
 
@@ -49,7 +58,10 @@ internal class ClipboardSyncStore(
                 Owner(it.deviceId, ClipboardSyncPage(initiallyPaused = it.deviceId == restoredPausedDeviceId))
             }
         }
-        if (destination != null) owner?.page?.show(destination.placement)
+        if (destination != null) {
+            owner?.page?.show(destination.placement)
+            if (destination.placement == SyncPlacement.COVERED) owner?.controller?.onScreenBackgrounded()
+        }
     }
 
     @Synchronized
@@ -63,7 +75,6 @@ internal class ClipboardSyncStore(
         }
         return createController(profile, current.page).also {
             current.controller = it
-            it.startIfNeeded()
         }
     }
 

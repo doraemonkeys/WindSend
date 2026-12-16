@@ -67,6 +67,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.DiagnosticStats
 import com.doraemon.windsend.diagnostics.PersistedEventHistory
+import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.StartupMetrics
@@ -94,7 +95,7 @@ fun DiagnosticsScreen(
         filterSummary: String,
         deviceNamesById: Map<String, String>,
     ) -> Result<Unit>,
-) {
+) = ProvideAppClipboard {
     val layoutDirection = LocalLayoutDirection.current
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current

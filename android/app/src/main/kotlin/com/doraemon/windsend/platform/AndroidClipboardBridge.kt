@@ -59,9 +59,16 @@ class AndroidClipboardBridge(
         return readContent(clip)
     }
 
-    override suspend fun readForSync(): ClipboardRead {
+    override suspend fun readForSync(): ClipboardRead? {
         val clip = withContext(mainDispatcher) { clipboardManager?.primaryClip }
-            ?: return ClipboardRead(LocalClipboardContent.Empty, null)
+        if (clip == null) {
+            // A denied read also returns null. Treating it as empty would make an old
+            // clipboard look like a fresh external copy on the next focus change.
+            val empty = withContext(mainDispatcher) {
+                clipboardManager?.let { context.readPrimaryClipMetadata(it) } == PrimaryClipMetadata.Empty
+            }
+            return if (empty) ClipboardRead(LocalClipboardContent.Empty, null) else null
+        }
         return ClipboardRead(readContent(clip), clip.description.revision())
     }
 

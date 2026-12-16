@@ -80,8 +80,8 @@ interface ClipboardBridge {
     /** Description only. Avoid triggering the clipboard read notice on every focus change. */
     fun primaryClipRevision(): ClipboardRevision?
 
-    /** Both values must come from the same ClipData, even if a provider suspends. */
-    suspend fun readForSync(): ClipboardRead
+    /** Null means access was unavailable. A snapshot carries the revision of its own ClipData. */
+    suspend fun readForSync(): ClipboardRead?
 
     suspend fun prepareImage(
         fileName: String,

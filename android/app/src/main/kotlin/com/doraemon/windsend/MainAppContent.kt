@@ -104,6 +104,9 @@ internal fun MainAppContent(
     ) -> Result<Unit>,
 ) {
     val route = currentRoute.value
+    val screen = route as? AppRoute.ClipboardSync
+    val hasSyncDevice = screen != null && devices.any { it.id == screen.deviceId }
+    val syncBinding = rememberSyncBinding(graph, currentRoute, screen?.takeIf { hasSyncDevice })
     val localizedResources = LocalResources.current
     val settingsStore = graph.settingsStore
     val localizedContext = LocalContext.current
@@ -490,13 +493,12 @@ internal fun MainAppContent(
                     )
 
                     is AppRoute.ClipboardSync -> {
-                        val hasDevice = devices.any { it.id == current.deviceId }
-                        val controller = remember(current.deviceId, hasDevice) {
-                            if (hasDevice) graph.clipboardSyncStore.acquire(current.deviceId) else null
-                        }
+                        // Keep the last binding for the outgoing animation without acquiring a hidden session.
+                        val outgoing = remember(current) { syncBinding }
+                        val controller = (if (current == route) syncBinding else outgoing).value
+                        if (controller == null && current == route && hasSyncDevice) return@SaveableStateProvider
                         ClipboardSyncScreen(
                             controller = controller,
-                            isCurrentRoute = { currentRoute.value == current },
                             onBack = { onRouteChange(current.parent()) },
                             onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                             onPostFeedback = actions::postFeedback,

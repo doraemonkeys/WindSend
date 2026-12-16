@@ -43,7 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,10 +50,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +59,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -71,9 +67,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doraemon.windsend.R
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
@@ -84,7 +77,6 @@ import com.doraemon.windsend.ui.history.InlineModalFeedback
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -97,7 +89,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ClipboardSyncScreen(
     controller: ClipboardSyncController?,
-    isCurrentRoute: () -> Boolean,
     onBack: () -> Unit,
     onOpenDiagnostics: (query: String) -> Unit,
     onPostFeedback: (ActionFeedback) -> Unit,
@@ -110,9 +101,6 @@ internal fun ClipboardSyncScreen(
     val state by controller.uiState.collectAsState()
     val resources = LocalResources.current
     val layoutDirection = LocalLayoutDirection.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val windowInfo = LocalWindowInfo.current
-    val latestWindowFocused by rememberUpdatedState(windowInfo.isWindowFocused)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -129,35 +117,6 @@ internal fun ClipboardSyncScreen(
             message = message,
             isError = isError,
         )
-    }
-
-    // A notification can resume the Activity before AnimatedContent retires this
-    // screen. Check the live route at callback time as well as during composition.
-    if (isCurrentRoute()) {
-        DisposableEffect(lifecycleOwner, controller) {
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> if (isCurrentRoute()) {
-                        controller.onScreenResumed(hasWindowFocus = latestWindowFocused)
-                    }
-                    Lifecycle.Event.ON_PAUSE -> controller.onScreenBackgrounded()
-                    else -> Unit
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                controller.onScreenBackgrounded()
-            }
-        }
-
-        LaunchedEffect(windowInfo, controller) {
-            snapshotFlow { windowInfo.isWindowFocused }
-                .distinctUntilChanged()
-                .collect { focused ->
-                    if (isCurrentRoute()) controller.onWindowFocusChanged(focused)
-                }
-        }
     }
 
     // Auto-scroll to newest entry only when the user is already near the bottom of the timeline.

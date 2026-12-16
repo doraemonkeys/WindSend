@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates one live continuous clipboard sync session for a single paired device.
@@ -64,6 +65,9 @@ internal class ClipboardSyncController(
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
     private val page: ClipboardSyncPage = ClipboardSyncPage(),
 ) {
+    private enum class OnFocus { PRIME, CATCH_UP, READY }
+
+    private val onFocus = AtomicReference(OnFocus.PRIME)
     private val controllerScope = CoroutineScope(SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.Default)
     private val lifecycleMutex = Mutex()
     private val captureMutex = Mutex()
@@ -73,8 +77,6 @@ internal class ClipboardSyncController(
     @Volatile private var currentDevice: DeviceProfile = initialDevice
     @Volatile private var isScreenForeground: Boolean = false
     @Volatile private var isWindowFocused: Boolean = false
-    @Volatile private var baselinePrimed: Boolean = false
-    @Volatile private var needsCatchUpOnFocus: Boolean = false
     private val isPausedByUser: Boolean get() = page.isPausedByUser
     @Volatile private var activeSession: ClipboardSyncSession? = null
     private var stateCollectJob: Job? = null
@@ -92,22 +94,6 @@ internal class ClipboardSyncController(
     )
     val uiState: StateFlow<ClipboardSyncUiState> = _uiState.asStateFlow()
 
-    fun startIfNeeded() {
-        if (disposed.get() || isPausedByUser) return
-        controllerScope.launch {
-            lifecycleMutex.withLock {
-                if (disposed.get() || activeSession != null || isPausedByUser) return@withLock
-                // Prime baseline without emitting pre-existing clipboard content (privacy + least surprise).
-                baselinePrimed = localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
-                appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
-                spawnSessionLocked()
-                if (isScreenForeground) {
-                    attachForegroundWatcherLocked()
-                }
-            }
-        }
-    }
-
     fun updateDevice(device: DeviceProfile) {
         if (device.id != currentDevice.id) return
         currentDevice = device
@@ -123,70 +109,62 @@ internal class ClipboardSyncController(
         if (disposed.get()) return
         isScreenForeground = true
         isWindowFocused = hasWindowFocus
-        // Lifecycle callbacks received while paused must not run against a later manual restart.
-        if (isPausedByUser) return
-        controllerScope.launch {
-            var shouldCatchUp = false
-            lifecycleMutex.withLock {
-                if (disposed.get() || isPausedByUser || !isScreenForeground) return@withLock
-                ensureForegroundSessionLocked(hasWindowFocus)
-                attachForegroundWatcherLocked()
-                // On Android 10+, primaryClip returns null during ON_RESUME until window focus
-                // arrives; defer catch-up until hasWindowFocus is true to avoid silent drops.
-                if (hasWindowFocus) {
-                    shouldCatchUp = consumeCatchUpOrPrimeLocked()
-                }
-            }
-            if (shouldCatchUp) {
-                runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_CATCH_UP)
-            }
-        }
+        reconcileForeground()
     }
 
     fun onWindowFocusChanged(hasWindowFocus: Boolean) {
-        if (disposed.get()) return
-        val lostFocus = isWindowFocused && !hasWindowFocus
+        if (!isScreenForeground || hasWindowFocus == isWindowFocused || disposed.get()) return
         isWindowFocused = hasWindowFocus
-        if (lostFocus && !isPausedByUser && isScreenForeground) {
-            needsCatchUpOnFocus = true
-        }
-        if (!hasWindowFocus || isPausedByUser) return
-        controllerScope.launch {
-            var shouldCatchUp = false
-            lifecycleMutex.withLock {
-                if (disposed.get() || isPausedByUser || !isScreenForeground || !isWindowFocused) return@withLock
-                ensureForegroundSessionLocked(hasWindowFocus = true)
-                attachForegroundWatcherLocked()
-                shouldCatchUp = consumeCatchUpOrPrimeLocked()
-            }
-            if (shouldCatchUp) {
-                runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_CATCH_UP)
-            }
-        }
+        if (hasWindowFocus) reconcileForeground() else requestCatchUp()
     }
 
     fun onScreenBackgrounded() {
+        if (!isScreenForeground) return
         isScreenForeground = false
         isWindowFocused = false
-        if (!isPausedByUser && !disposed.get()) {
-            needsCatchUpOnFocus = true
-        }
+        requestCatchUp()
         controllerScope.launch {
             lifecycleMutex.withLock {
-                if (!isScreenForeground) {
-                    detachForegroundWatcherLocked()
-                }
+                if (!isScreenForeground) detachForegroundWatcherLocked()
             }
         }
     }
 
-    private suspend fun ensureForegroundSessionLocked(hasWindowFocus: Boolean) {
+    private fun requestCatchUp() {
+        onFocus.compareAndSet(OnFocus.READY, OnFocus.CATCH_UP)
+    }
+
+    private fun hasReadAccess(current: SyncClipboardVisit): Boolean =
+        page.clipboardAccess === current && isScreenForeground && isWindowFocused && !disposed.get() && !isPausedByUser
+
+    private fun reconcileForeground() {
+        if (isPausedByUser || disposed.get() || !isScreenForeground) return
+        val current = page.clipboardAccess ?: return
+        controllerScope.launch {
+            val catchUp = lifecycleMutex.withLock {
+                if (page.clipboardAccess !== current || !isScreenForeground || disposed.get() || isPausedByUser) return@launch
+                ensureForegroundSessionLocked()
+                // Android can deliver ON_RESUME before clipboard reads are available.
+                if (!hasReadAccess(current)) return@launch
+                if (onFocus.get() == OnFocus.PRIME) {
+                    val primed = current.whileActive {
+                        captureMutex.withLock { localAdapter.primeBaseline(effectiveMaxImageBytes()) }
+                    } ?: return@launch
+                    if (!hasReadAccess(current)) return@launch
+                    if (primed) onFocus.set(OnFocus.READY)
+                }
+                attachForegroundWatcherLocked()
+                if (!hasReadAccess(current)) return@launch
+                onFocus.compareAndSet(OnFocus.CATCH_UP, OnFocus.READY)
+            }
+            if (catchUp) runLocalClipboardCapture(current, ClipboardObservationSource.FOREGROUND_CATCH_UP)
+        }
+    }
+
+    private suspend fun ensureForegroundSessionLocked() {
         val current = activeSession
         val currentState = current?.state?.value
         if (current == null) {
-            if (hasWindowFocus && !baselinePrimed) {
-                baselinePrimed = localAdapter.primeBaseline(maxImageBytes = SyncProtocolConstants.DEFAULT_MAX_BODY_BYTES)
-            }
             appendStatusNotice(SyncStatusNoticeKind.SESSION_OPENED)
             spawnSessionLocked()
         } else if (currentState != null &&
@@ -199,17 +177,6 @@ internal class ClipboardSyncController(
             )
             spawnSessionLocked()
         }
-    }
-
-    private suspend fun consumeCatchUpOrPrimeLocked(): Boolean {
-        if (needsCatchUpOnFocus) {
-            needsCatchUpOnFocus = false
-            return true
-        }
-        if (!baselinePrimed) {
-            baselinePrimed = localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
-        }
-        return false
     }
 
     fun toggleRunning(shouldRun: Boolean) {
@@ -228,15 +195,12 @@ internal class ClipboardSyncController(
         controllerScope.launch(start = CoroutineStart.UNDISPATCHED) {
             lifecycleMutex.withLock {
                 if (disposed.get()) return@withLock
-                needsCatchUpOnFocus = false
+                onFocus.set(OnFocus.PRIME)
                 if (shouldRun) {
                     if (isPausedByUser) return@withLock
-                    baselinePrimed = localAdapter.primeBaseline(maxImageBytes = effectiveMaxImageBytes())
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
                     spawnSessionLocked()
-                    if (isScreenForeground) {
-                        attachForegroundWatcherLocked()
-                    }
+                    if (isScreenForeground) reconcileForeground()
                 } else {
                     detachForegroundWatcherLocked()
                     closeActiveSessionLocked(SyncCloseCode.USER_STOPPED)
@@ -261,9 +225,7 @@ internal class ClipboardSyncController(
                 if (session == null || session.state.value.status == ClipboardSyncStatus.CLOSED) {
                     appendStatusNotice(SyncStatusNoticeKind.SESSION_RESUMED)
                     spawnSessionLocked()
-                    if (isScreenForeground) {
-                        attachForegroundWatcherLocked()
-                    }
+                    if (isScreenForeground) reconcileForeground()
                 } else {
                     session.reconnectNow()
                 }
@@ -275,6 +237,7 @@ internal class ClipboardSyncController(
         val text = rawText.trim()
         if (text.isEmpty()) return ManualTextSendOutcome.Empty
         if (disposed.get() || isPausedByUser) return ManualTextSendOutcome.SessionNotRunning
+        val current = page.clipboardAccess ?: return ManualTextSendOutcome.SessionNotRunning
         val session = activeSession ?: return ManualTextSendOutcome.SessionNotRunning
         if (session.state.value.status == ClipboardSyncStatus.CLOSED) {
             return ManualTextSendOutcome.SessionNotRunning
@@ -292,7 +255,7 @@ internal class ClipboardSyncController(
                 // Mirror locally best-effort AFTER enqueue succeeds so Android's ~1 MiB Binder
                 // clipboard limit never blocks sending larger valid text (up to 8 MiB) to desktop
                 // and rejected sends never overwrite the local clipboard.
-                val mirrored = localAdapter.mirrorManualTextSuppressed(text)
+                val mirrored = current.whileActive { localAdapter.mirrorManualTextSuppressed(text) } ?: false
                 ManualTextSendOutcome.Sent(mirroredToLocalClipboard = mirrored)
             }
 
@@ -301,19 +264,17 @@ internal class ClipboardSyncController(
     }
 
     suspend fun sendCurrentClipboard(): ManualClipboardPushOutcome {
-        if (disposed.get() || isPausedByUser) return ManualClipboardPushOutcome.SessionNotRunning
+        val current = page.clipboardAccess?.takeIf { hasReadAccess(it) } ?: return ManualClipboardPushOutcome.SessionNotRunning
         val session = activeSession ?: return ManualClipboardPushOutcome.SessionNotRunning
         if (session.state.value.status == ClipboardSyncStatus.CLOSED) {
             return ManualClipboardPushOutcome.SessionNotRunning
         }
 
         return captureMutex.withLock {
-            when (
-                val captured = localAdapter.captureLocalChange(
-                    source = ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH,
-                    maxImageBytes = effectiveMaxImageBytes(),
-                )
-            ) {
+            val captured = captureWhileVisible(current, ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH)
+                ?: return@withLock ManualClipboardPushOutcome.SessionNotRunning
+            if (!canSync(session)) return@withLock ManualClipboardPushOutcome.SessionNotRunning
+            when (captured) {
                 is LocalClipboardCapture.Captured -> {
                     when (val result = enqueueAndRecordOutgoing(session, captured.snapshot)) {
                         is SyncQueueEnqueueResult.Accepted -> {
@@ -340,7 +301,8 @@ internal class ClipboardSyncController(
 
     suspend fun copyTimelineItem(item: ClipboardSyncTimelineItem.EventItem): Boolean {
         val payload = item.payload ?: return false
-        return localAdapter.copyTimelinePayloadSuppressed(payload)
+        val current = page.clipboardAccess ?: return false
+        return current.whileActive { localAdapter.copyTimelinePayloadSuppressed(payload) } ?: false
     }
 
     suspend fun saveImageItem(item: ClipboardSyncTimelineItem.EventItem): SavedMediaHandle? {
@@ -357,6 +319,7 @@ internal class ClipboardSyncController(
 
     fun dispose() {
         if (!disposed.compareAndSet(false, true)) return
+        page.show(SyncPlacement.COVERED)
         controllerScope.launch {
             lifecycleMutex.withLock {
                 detachForegroundWatcherLocked()
@@ -415,9 +378,13 @@ internal class ClipboardSyncController(
         if (unsubscribeForegroundWatcher != null || isPausedByUser || disposed.get() || page.clipboardAccess == null) return
         val unsub = withContext(mainDispatcher) {
             localAdapter.observeForegroundChanges {
-                if (!disposed.get() && isScreenForeground && !isPausedByUser && page.clipboardAccess != null) {
+                val current = page.clipboardAccess ?: return@observeForegroundChanges
+                if (!hasReadAccess(current)) return@observeForegroundChanges
+                if (onFocus.get() == OnFocus.PRIME) {
+                    reconcileForeground()
+                } else {
                     controllerScope.launch {
-                        runLocalClipboardCapture(ClipboardObservationSource.FOREGROUND_WATCHER)
+                        runLocalClipboardCapture(current, ClipboardObservationSource.FOREGROUND_WATCHER)
                     }
                 }
             }
@@ -433,23 +400,25 @@ internal class ClipboardSyncController(
         }
     }
 
-    private suspend fun runLocalClipboardCapture(source: ClipboardObservationSource) {
-        if (disposed.get() || isPausedByUser) return
+    private suspend fun captureWhileVisible(
+        current: SyncClipboardVisit,
+        source: ClipboardObservationSource,
+    ): LocalClipboardCapture? {
+        if (!hasReadAccess(current)) return null
+        val captured = current.whileActive { localAdapter.captureLocalChange(source, effectiveMaxImageBytes()) }
+        return captured.takeIf { page.clipboardAccess === current && !isPausedByUser && !disposed.get() }
+    }
+
+    private suspend fun runLocalClipboardCapture(current: SyncClipboardVisit, source: ClipboardObservationSource) {
         val session = activeSession ?: return
         if (session.state.value.status == ClipboardSyncStatus.CLOSED) return
 
         captureMutex.withLock {
-            if (page.clipboardAccess == null || !canSync(session)) return
-            when (
-                val captured = localAdapter.captureLocalChange(
-                    source = source,
-                    maxImageBytes = effectiveMaxImageBytes(),
-                )
-            ) {
+            if (!canSync(session)) return@withLock
+            val captured = captureWhileVisible(current, source) ?: return@withLock
+            if (!canSync(session)) return@withLock
+            when (captured) {
                 is LocalClipboardCapture.Captured -> {
-                    // The adapter has committed this external revision. A temporary visit
-                    // must not lose it, but an explicitly stopped session cannot send it.
-                    if (!canSync(session)) return
                     val result = enqueueAndRecordOutgoing(session, captured.snapshot)
                     if (result is SyncQueueEnqueueResult.Accepted &&
                         source == ClipboardObservationSource.FOREGROUND_CATCH_UP
@@ -524,9 +493,11 @@ internal class ClipboardSyncController(
         val session = activeSession ?: return
         if (!canSync(session)) return
         val access = page.clipboardAccess
-        val outcome = localAdapter.applyRemotePayload(event.payload, event.negotiatedHtmlMode) {
-            access != null && access === page.clipboardAccess && canSync(session)
-        }
+        val outcome = access?.whileActive {
+            localAdapter.applyRemotePayload(event.payload, event.negotiatedHtmlMode) {
+                access === page.clipboardAccess && canSync(session)
+            }
+        } ?: RemoteClipboardApplyOutcome.Skipped
         if (!canSync(session)) return
         if (outcome == RemoteClipboardApplyOutcome.Skipped) {
             diagnostics.record(
