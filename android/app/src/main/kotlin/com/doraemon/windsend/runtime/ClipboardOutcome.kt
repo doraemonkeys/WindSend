@@ -10,7 +10,6 @@ import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
-import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
 
 internal enum class ClipboardStatus { SUCCESS, FAILURE, NOTICE, EMPTY }

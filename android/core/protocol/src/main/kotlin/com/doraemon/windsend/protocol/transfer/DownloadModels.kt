@@ -192,6 +192,9 @@ data class DownloadResult(
     val connectionMode: ConnectionMode,
     val savedItems: List<SavedDownloadItem>,
 ) {
+    val onlySkippedEmptyDirs: Boolean
+        get() = fileCount == 0 && createdDirectoryCount == 0 && skippedEmptyDirectoryCount > 0
+
     val totalRequestedDirectoryCount: Int
         get() = createdDirectoryCount + skippedEmptyDirectoryCount
 }

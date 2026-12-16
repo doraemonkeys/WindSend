@@ -73,8 +73,8 @@ import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.ClipboardSyncUiPhase
 import com.doraemon.windsend.sync.ClipboardSyncUiState
 import com.doraemon.windsend.sync.ManualTextSendOutcome
+import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.InlineModalFeedback
-import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.launch

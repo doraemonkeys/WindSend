@@ -2,6 +2,7 @@ package com.doraemon.windsend.runtime
 
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.history.HistoryRetentionPolicy
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.VpnRouting
@@ -31,6 +32,8 @@ data class AppUiSettings(
     val historyMaxDays: Int = HistoryRetentionPolicy.DEFAULT_MAX_DAYS,
     val historyMaxCount: Int = HistoryRetentionPolicy.DEFAULT_MAX_COUNT,
 ) {
+    val saveDirectories = SaveDirectoryConfig(fileTreeUri = fileSaveTreeUri, imageTreeUri = imageSaveTreeUri)
+
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
     }

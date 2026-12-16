@@ -52,12 +52,10 @@ internal class BackgroundShareTracker(
                             err = failed.error,
                         )
                     }
-                    val current = settingsProvider()
                     val notified = TransferNotificationManager.postCompletionNotification(
                         context = applicationContext,
                         outcome = outcome,
-                        fileSaveTreeUri = current.fileSaveTreeUri,
-                        imageSaveTreeUri = current.imageSaveTreeUri,
+                        directories = settingsProvider().saveDirectories,
                         companionTextError = companionErrorText,
                     )
                     diagnostics.record(
@@ -93,12 +91,10 @@ internal class BackgroundShareTracker(
                 }
 
                 is TransferOutcome.Failed -> {
-                    val current = settingsProvider()
                     val notified = TransferNotificationManager.postCompletionNotification(
                         context = applicationContext,
                         outcome = outcome,
-                        fileSaveTreeUri = current.fileSaveTreeUri,
-                        imageSaveTreeUri = current.imageSaveTreeUri,
+                        directories = settingsProvider().saveDirectories,
                     )
                     val localizedError = UserErrorMessageMapper.formatTransferFailure(
                         resources = applicationContext.resources,

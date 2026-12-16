@@ -1,14 +1,20 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackContent
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActionFeedbackTest {
+    private val image = RemoteClip.File("content://saved", "image/png", "pic", 1)
+
     @Test
     fun onlyFreeSpaceAboveTheFabCanHostFeedback() {
         fun fits(bottom: Int, lastVisible: Boolean = true) = hasFeedbackSpace(
@@ -28,7 +34,7 @@ class ActionFeedbackTest {
 
     @Test
     fun allUnwrittenReceiptsOfferLocalRecoveryWithoutAnotherRemoteExchange() {
-        for (clip in listOf(RemoteClip.Text("remote"), RemoteClip.File("content://saved", "image/png", "pic", 1))) {
+        for (clip in listOf(RemoteClip.Text("remote"), image)) {
             for (write in ClipboardWriteResult.entries) {
                 val recovery = ClipboardReceipt.Received(clip, write).recoveryTarget("op")
                 val skipped = write != ClipboardWriteResult.WRITTEN
@@ -42,9 +48,8 @@ class ActionFeedbackTest {
     fun narrowFeedbackReservesSpaceForEveryAvailableAction() {
         val feedback = ActionFeedback(
             id = 1, message = "saved", isError = true, diagnosticOpId = "latest",
-            copyTarget = FeedbackCopyTarget.HistoryText("latest", "preview"),
-            openTarget = FeedbackOpenTarget.History("latest"),
-            shareTarget = FeedbackShareTarget.Text("text"),
+            copyTarget = FeedbackCopyTarget.Available(image, "latest"),
+            content = FeedbackContent.Files(FileActions.forImage(image)),
         )
         assertEquals(4, feedback.actionCount(canOpenDiagnostics = true))
         assertEquals(3, feedback.actionCount(canOpenDiagnostics = false))
@@ -53,10 +58,13 @@ class ActionFeedbackTest {
     @Test
     fun clipboardFailureKeepsSavedFileActionsAndDiagnosticsRespectTheCurrentRoute() {
         val error = ActionFeedback(id = 1, message = "failed", isError = true)
-        val saved = error.copy(shareTarget = FeedbackShareTarget.Files(emptyList(), "image/png"))
+        val saved = error.copy(content = FeedbackContent.Files(FileActions.forImage(image)))
         val failed = error.copy(diagnosticOpId = "failed-op")
 
         assertTrue(saved.hasVisibleActions(canOpenDiagnostics = false))
+        assertEquals(2, saved.actionCount(canOpenDiagnostics = false))
+        assertEquals(1, error.copy(content = FeedbackContent.History("op")).actionCount(false))
+        assertEquals(1, error.copy(content = FeedbackContent.Text("text")).actionCount(false))
         assertTrue(failed.hasVisibleActions(canOpenDiagnostics = true))
         assertFalse(failed.hasVisibleActions(canOpenDiagnostics = false))
         assertFalse(error.hasVisibleActions(canOpenDiagnostics = true))

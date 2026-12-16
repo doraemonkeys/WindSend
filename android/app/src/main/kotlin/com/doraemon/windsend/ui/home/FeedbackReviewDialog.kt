@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.runtime.clipboardPreview
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 
 @Composable
 internal fun FeedbackReviewDialog(

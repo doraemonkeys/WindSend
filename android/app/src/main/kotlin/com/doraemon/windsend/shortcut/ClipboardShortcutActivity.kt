@@ -31,9 +31,7 @@ import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.EntryPoint
-import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.open
-import com.doraemon.windsend.ui.home.share
+import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
 import com.doraemon.windsend.ui.theme.WindSendTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,11 +66,15 @@ class ClipboardShortcutActivity : ComponentActivity() {
                 WindSendTheme(settings.themePreference, settings.colorSeed, settings.useDynamicColor) {
                     val result = (state as? ShortcutState.Finished)?.result
                     val resources = LocalResources.current
-                    val fileActions = remember(result, settings, resources) { result?.fileActions(resources, settings) }
-                    val presentation = result?.presentation(
-                        hasFileActions = fileActions != null,
-                        systemConfirmsCopy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-                    )
+                    val feedback = remember(result, settings.saveDirectories) {
+                        result?.let {
+                            ShortcutFeedback(
+                                it, settings.saveDirectories,
+                                systemConfirmsCopy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                            )
+                        }
+                    }
+                    val presentation = feedback?.presentation
                     LaunchedEffect(state, presentation) {
                         if (state == ShortcutState.Closed || state == ShortcutState.Background) return@LaunchedEffect finish()
                         when (presentation) {
@@ -123,18 +125,12 @@ class ClipboardShortcutActivity : ComponentActivity() {
                         onSelect = session::select,
                         onRetry = session::retry,
                         onSendCurrent = session::sendCurrent,
-                        fileActions = fileActions,
-                        feedbackActions = FeedbackActions(
-                            onCopy = { copySaved() },
-                            onOpen = { target ->
-                                target.open(this).also { if (!it) toast(R.string.feedback_open_failed) }
-                            },
-                            onShare = { target ->
-                                target.share(this, resources.getString(R.string.feedback_share_chooser))
-                                    .also { if (!it) toast(R.string.feedback_share_failed) }
-                            },
-                            onOpenDiagnostics = null,
-                            onDismiss = ::dismiss,
+                        fileActions = feedback?.fileActions,
+                        launchers = FeedbackLaunchers(
+                            context = this,
+                            resources = resources,
+                            onLaunched = ::dismiss,
+                            onFailure = ::toast,
                         ),
                         onCopy = ::copySaved,
                         onBackground = { handoff(HandoffTrigger.USER_REQUEST) },

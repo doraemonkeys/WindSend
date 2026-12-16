@@ -58,7 +58,7 @@ import com.doraemon.windsend.history.TransferHistoryRepository
 import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
-import com.doraemon.windsend.ui.home.ActionFeedback
+import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import kotlinx.coroutines.CancellationException

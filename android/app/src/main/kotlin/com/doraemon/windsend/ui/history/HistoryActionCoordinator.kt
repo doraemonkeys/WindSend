@@ -17,7 +17,7 @@ import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
-import com.doraemon.windsend.ui.home.ActionFeedback
+import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

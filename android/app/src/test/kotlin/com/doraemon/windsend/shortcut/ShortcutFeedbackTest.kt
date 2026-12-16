@@ -1,6 +1,9 @@
 package com.doraemon.windsend.shortcut
 
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.feedback.FileOpenTarget
+import com.doraemon.windsend.feedback.FileShareTarget
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.RemoteClipboard
@@ -19,11 +22,13 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShortcutFeedbackTest {
     private val diagnostics = DiagnosticRecorder()
+    private val directories = SaveDirectoryConfig()
     private val saved = SavedDownloadItem(
         "file.txt", "file.txt", 3, DownloadTargetBucket.FILES, "content://saved/42", "text/plain",
     )
@@ -33,22 +38,56 @@ class ShortcutFeedbackTest {
         savedItems = listOf(saved),
     )
 
-    private fun files(clipboard: DownloadClipboardResult) = ClipboardOutcome.Files(
-        TransferOutcome.Success("id", "Home", TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(result, clipboard)),
+    private fun files(clipboard: DownloadClipboardResult, download: DownloadResult = result) = ClipboardOutcome.Files(
+        TransferOutcome.Success("id", "Home", TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(download, clipboard)),
     )
+
+    private fun ClipboardOutcome.feedback(systemConfirmsCopy: Boolean = true) =
+        ShortcutFeedback(this, directories, systemConfirmsCopy)
 
     @Test
     fun onlyInteractiveResultsHoldTheLauncher() {
         val text = RemoteClip.Text("test")
         val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.WRITTEN))
         val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP))
-        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.presentation(false, true))
-        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.EmptyLocal.presentation(false, true))
-        assertEquals(ShortcutPresentation.SYSTEM_CLIPBOARD, copied.presentation(false, true))
-        assertEquals(ShortcutPresentation.TOAST, copied.presentation(false, false))
-        assertEquals(ShortcutPresentation.INTERACTIVE, deferred.presentation(false, true))
-        assertEquals(ShortcutPresentation.FILE_ACTIONS, files(DownloadClipboardResult.FILE).presentation(true, true))
-        assertEquals(ShortcutPresentation.INTERACTIVE, files(DownloadClipboardResult.FAILED).presentation(true, true))
+        assertNull(copied.feedback().fileActions)
+        assertNull(deferred.feedback().fileActions)
+        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.feedback().presentation)
+        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.EmptyLocal.feedback().presentation)
+        assertEquals(ShortcutPresentation.SYSTEM_CLIPBOARD, copied.feedback().presentation)
+        assertEquals(ShortcutPresentation.TOAST, copied.feedback(systemConfirmsCopy = false).presentation)
+        assertEquals(ShortcutPresentation.INTERACTIVE, deferred.feedback().presentation)
+        assertEquals(ShortcutPresentation.FILE_ACTIONS, files(DownloadClipboardResult.FILE).feedback().presentation)
+        assertEquals(ShortcutPresentation.INTERACTIVE, files(DownloadClipboardResult.FAILED).feedback().presentation)
+    }
+
+    @Test
+    fun savedFilesAndImagesKeepOpenAndShareDuringLocalCopyRecovery() {
+        val image = RemoteClip.File("content://saved/image", "image/png", "photo.png", 10)
+        val copied = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.WRITTEN))
+        assertEquals(ShortcutPresentation.FILE_ACTIONS, copied.feedback().presentation)
+        assertFalse(copied.canCopy)
+
+        val deferred = ClipboardOutcome.Received(ClipboardReceipt.Received(image, ClipboardWriteResult.NEWER_CLIP))
+        val denied = files(DownloadClipboardResult.FAILED)
+        for ((outcome, expectedUri) in listOf(deferred to image.uri, denied to saved.locationUri)) {
+            val feedback = outcome.feedback()
+            val actions = checkNotNull(feedback.fileActions)
+            val file = actions.open as FileOpenTarget.SingleFile
+            assertEquals(expectedUri, file.uri)
+            assertEquals(FileShareTarget(listOf(file.uri), file.mimeType), actions.share)
+            assertTrue(outcome.canCopy)
+            assertEquals(ShortcutPresentation.INTERACTIVE, feedback.presentation)
+        }
+    }
+
+    @Test
+    fun skippedEmptyFoldersKeepTheNoticeWithoutFileButtons() {
+        val empty = result.copy(fileCount = 0, totalBytes = 0, skippedEmptyDirectoryCount = 1, savedItems = emptyList())
+        val skipped = files(DownloadClipboardResult.NOT_APPLICABLE, empty)
+        assertNull(skipped.feedback().fileActions)
+        assertFalse(skipped.canCopy)
+        assertEquals(ShortcutPresentation.INTERACTIVE, skipped.feedback().presentation)
     }
 
     @Test

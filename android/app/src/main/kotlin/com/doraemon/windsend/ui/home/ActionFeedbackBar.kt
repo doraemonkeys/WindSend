@@ -1,6 +1,5 @@
 package com.doraemon.windsend.ui.home
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,7 +8,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,11 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,70 +54,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.doraemon.windsend.R
-import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.runtime.ClipboardReceipt
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackButton
+import com.doraemon.windsend.ui.feedback.FeedbackButtonKind
+import com.doraemon.windsend.ui.feedback.FEEDBACK_BUTTON_VERTICAL_PADDING
+import com.doraemon.windsend.ui.feedback.FeedbackContent
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
+import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
+import com.doraemon.windsend.ui.feedback.FileActionButtons
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.delay
-
-sealed interface FeedbackOpenTarget {
-    data class History(val opId: String) : FeedbackOpenTarget
-
-    data class SingleFile(val uri: Uri, val mimeType: String) : FeedbackOpenTarget
-
-    data class SavedDirectory(
-        val customTreeUri: String?,
-        val isImagesBucket: Boolean,
-    ) : FeedbackOpenTarget
-}
-
-sealed interface FeedbackShareTarget {
-    data class Text(val text: String) : FeedbackShareTarget
-
-    data class Files(val uris: List<Uri>, val mimeType: String) : FeedbackShareTarget
-}
-
-sealed interface FeedbackCopyTarget {
-    val opId: String
-    data class Available(val clip: RemoteClip, override val opId: String) : FeedbackCopyTarget
-    data class HistoryText(override val opId: String, val preview: String) : FeedbackCopyTarget
-}
-
-internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? {
-    if (!needsCopy) return null
-    return when (this) {
-        is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
-        is ClipboardReceipt.TextReference -> FeedbackCopyTarget.HistoryText(opId, preview)
-    }
-}
-
-data class ActionFeedback(
-    val id: Long,
-    val message: String,
-    val isError: Boolean = false,
-    val openTarget: FeedbackOpenTarget? = null,
-    val shareTarget: FeedbackShareTarget? = null,
-    val diagnosticOpId: String? = null,
-    val copyTarget: FeedbackCopyTarget? = null,
-) {
-    fun hasVisibleActions(canOpenDiagnostics: Boolean): Boolean = actionCount(canOpenDiagnostics) > 0
-
-    // A clipboard error does not invalidate the saved file's Open and Share targets.
-    internal fun actionCount(canOpenDiagnostics: Boolean): Int {
-        var count = 0
-        if (copyTarget != null) count++
-        if (openTarget != null) count++
-        if (shareTarget != null) count++
-        if (diagnosticOpId != null && canOpenDiagnostics) count++
-        return count
-    }
-}
 
 internal class FeedbackReviewAction(val selection: FeedbackReview, val open: () -> Unit)
 
 internal class FeedbackActions(
     val onCopy: (FeedbackCopyTarget) -> Unit,
-    val onOpen: (FeedbackOpenTarget) -> Boolean,
-    val onShare: (FeedbackShareTarget) -> Boolean,
+    val onOpenHistory: (String) -> Unit,
+    val launchers: FeedbackLaunchers,
     val onOpenDiagnostics: ((String) -> Unit)?,
     val onDismiss: () -> Unit,
     val review: FeedbackReviewAction? = null,
@@ -150,7 +99,7 @@ internal fun homeFeedbackNeedsTitle(list: LazyListState, feedback: ActionFeedbac
     val requiredPx = with(LocalDensity.current) {
         val message = maxOf(CLOSE_SIZE, typography.bodyMedium.lineHeight.toDp() * BAR_MAX_LINES)
         val buttons = if (feedback.hasVisibleActions(canOpenDiagnostics = true)) {
-            ACTION_GAP + maxOf(MIN_ACTION_SIZE, typography.labelLarge.lineHeight.toDp() + BUTTON_PADDING * 2)
+            ACTION_GAP + maxOf(MIN_ACTION_SIZE, typography.labelLarge.lineHeight.toDp() + FEEDBACK_BUTTON_VERTICAL_PADDING * 2)
         } else 0.dp
         (message + buttons + (BAR_MARGIN + BAR_PADDING) * 2).roundToPx()
     }
@@ -368,52 +317,34 @@ private fun ReviewButton(review: FeedbackReviewAction, color: Color, compact: Bo
 }
 
 @Composable
-internal fun FeedbackButtons(
+private fun FeedbackButtons(
     feedback: ActionFeedback,
     actions: FeedbackActions,
     color: Color,
     showLabels: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    @Composable
-    fun Action(label: String, onClick: () -> Unit, icon: @Composable (String?) -> Unit) {
-        if (showLabels) {
-            TextButton(
-                onClick = onClick,
-                colors = ButtonDefaults.textButtonColors(contentColor = color),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = BUTTON_PADDING),
-            ) {
-                icon(null)
-                Spacer(Modifier.width(6.dp))
-                Text(label)
-            }
-        } else {
-            IconButton(onClick = onClick, modifier = modifier) { icon(label) }
-        }
-    }
-
     feedback.copyTarget?.let { target ->
-        Action(stringResource(R.string.history_action_copy), onClick = { actions.onCopy(target) }) { label ->
-            Icon(painterResource(R.drawable.ic_content_copy), label, Modifier.size(20.dp), tint = color)
+        FeedbackButton(FeedbackButtonKind.COPY, color, showLabels, modifier) { actions.onCopy(target) }
+    }
+    when (val content = feedback.content) {
+        null -> Unit
+        is FeedbackContent.Files -> FileActionButtons(content.actions, actions.launchers, color, showLabels, modifier)
+        is FeedbackContent.History -> FeedbackButton(FeedbackButtonKind.OPEN, color, showLabels, modifier) {
+            actions.onOpenHistory(content.opId)
+            actions.onDismiss()
         }
-    }
-    feedback.openTarget?.let { target ->
-        Action(stringResource(R.string.feedback_action_open), onClick = {
-            if (actions.onOpen(target)) actions.onDismiss()
-        }) { label -> Icon(painterResource(R.drawable.ic_open_in_new), label, Modifier.size(20.dp), tint = color) }
-    }
-    feedback.shareTarget?.let { target ->
-        Action(stringResource(R.string.feedback_action_share), onClick = {
-            if (actions.onShare(target)) actions.onDismiss()
-        }) { label -> Icon(Icons.Outlined.Share, label, Modifier.size(20.dp), tint = color) }
+        is FeedbackContent.Text -> FeedbackButton(FeedbackButtonKind.SHARE, color, showLabels, modifier) {
+            actions.launchers.shareText(content.text)
+        }
     }
     val opId = feedback.diagnosticOpId
     val open = actions.onOpenDiagnostics
     if (opId != null && open != null) {
-        Action(stringResource(R.string.feedback_action_diagnostics), onClick = {
+        FeedbackButton(FeedbackButtonKind.DIAGNOSTICS, color, showLabels, modifier) {
             actions.onDismiss()
             open(opId)
-        }) { label -> Icon(painterResource(R.drawable.ic_bug_report), label, Modifier.size(20.dp), tint = color) }
+        }
     }
 }
 
@@ -422,7 +353,6 @@ private val BAR_MARGIN = 10.dp
 private val BAR_PADDING = 10.dp
 private val CLOSE_SIZE = 32.dp
 private val MIN_ACTION_SIZE = 48.dp
-private val BUTTON_PADDING = 4.dp
 private val ACTION_GAP = 2.dp
 private val TITLE_HEIGHT = 56.dp
 private val COMPACT_TITLE_WIDTH = 320.dp

@@ -21,6 +21,8 @@ import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
 import com.doraemon.windsend.runtime.forRetention
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,14 @@ internal sealed interface ClipboardOrigin {
     data class Copy(override val peer: String) : ClipboardOrigin
     data class Swap(override val peer: String) : ClipboardOrigin
     data class Shortcut(override val peer: String) : ClipboardOrigin
+}
+
+internal fun ClipboardReceipt.Delivery.recoveryTarget(opId: String): FeedbackCopyTarget? {
+    if (!needsCopy) return null
+    return when (this) {
+        is ClipboardReceipt.Received -> FeedbackCopyTarget.Available(clip, opId)
+        is ClipboardReceipt.TextReference -> FeedbackCopyTarget.HistoryText(opId, preview)
+    }
 }
 
 // A reply can arrive between windows. Resolve strings only in the composition displaying it.

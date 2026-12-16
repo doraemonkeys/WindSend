@@ -23,7 +23,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.ui.home.ActionFeedback
+import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackTitle

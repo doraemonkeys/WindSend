@@ -1,12 +1,12 @@
 package com.doraemon.windsend.ui.home
 
 import android.content.res.Resources
-import androidx.core.net.toUri
 import com.doraemon.windsend.R
+import com.doraemon.windsend.feedback.FileActions
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
-import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.clipboardPreview
 import com.doraemon.windsend.runtime.messageId
@@ -14,8 +14,9 @@ import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
-import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackContent
 
 internal data class FailureDetails(val title: String, val reason: String)
 
@@ -24,13 +25,10 @@ internal data class FailureDetails(val title: String, val reason: String)
  * focused on layout and interaction orchestration.
  */
 internal object HomeFeedbackMapper {
-    private const val MAX_QUICK_SHARE_URIS: Int = 50
-
     fun fromTransferOutcome(
         resources: Resources,
         outcome: TransferOutcome,
-        fileSaveTreeUri: String?,
-        imageSaveTreeUri: String?,
+        directories: SaveDirectoryConfig,
     ): ActionFeedback {
         return when (outcome) {
             is TransferOutcome.Success -> when (val completed = outcome.completed) {
@@ -39,53 +37,12 @@ internal object HomeFeedbackMapper {
                     ActionFeedback(id = 0L, message = message)
                 }
 
-                is CompletedTransfer.Downloaded -> {
-                    val res = completed.result
-                    val savedItems = res.savedItems
-                    val allImages = savedItems.isNotEmpty() &&
-                        savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
-                    val openTarget = when {
-                        res.onlySkippedEmptyDirs -> null
-                        res.fileCount == 1 && savedItems.size == 1 -> {
-                            val item = savedItems.first()
-                            FeedbackOpenTarget.SingleFile(
-                                uri = item.locationUri.toUri(),
-                                mimeType = item.mimeType,
-                            )
-                        }
-
-                        else -> FeedbackOpenTarget.SavedDirectory(
-                            customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
-                            isImagesBucket = allImages,
-                        )
-                    }
-                    // Only offer one-tap multi-file share when the entire downloaded batch fits in
-                    // a compact Binder Intent; larger folders still expose "Open folder".
-                    val shareTarget = if (
-                        savedItems.isNotEmpty() &&
-                        res.fileCount <= MAX_QUICK_SHARE_URIS &&
-                        savedItems.size == res.fileCount
-                    ) {
-                        val shareMime = when {
-                            savedItems.size == 1 -> savedItems.first().mimeType
-                            allImages -> "image/*"
-                            else -> "*/*"
-                        }
-                        FeedbackShareTarget.Files(
-                            uris = savedItems.map { it.locationUri.toUri() },
-                            mimeType = shareMime,
-                        )
-                    } else {
-                        null
-                    }
-                    ActionFeedback(
-                        id = 0L,
-                        message = completed.summary(resources, outcome.deviceName),
-                        isError = completed.clipboard == DownloadClipboardResult.FAILED,
-                        openTarget = openTarget,
-                        shareTarget = shareTarget,
-                    )
-                }
+                is CompletedTransfer.Downloaded -> ActionFeedback(
+                    id = 0L,
+                    message = completed.summary(resources, outcome.deviceName),
+                    isError = completed.clipboard == DownloadClipboardResult.FAILED,
+                    content = FileActions.forDownload(completed.result, directories)?.let(FeedbackContent::Files),
+                )
             }
 
             is TransferOutcome.Cancelled -> {
@@ -179,13 +136,13 @@ internal object HomeFeedbackMapper {
             is ClipboardReceipt.Echo -> ActionFeedback(
                 id = 0L,
                 message = resources.getString(R.string.device_sync_same_text, result.text.clipboardPreview()),
-                shareTarget = FeedbackShareTarget.Text(result.text),
+                content = FeedbackContent.Text(result.text),
             )
             is ClipboardReceipt.Received -> receivedFeedback(resources, result, feedback)
             is ClipboardReceipt.TextReference -> ActionFeedback(
                 id = 0L,
                 message = resources.getString(result.write.messageId(image = false)),
-                openTarget = FeedbackOpenTarget.History(feedback.opId),
+                content = FeedbackContent.History(feedback.opId),
                 copyTarget = feedback.copyTarget,
                 isError = result.write == ClipboardWriteResult.FAILED,
             )
@@ -221,18 +178,15 @@ internal object HomeFeedbackMapper {
                 else -> resources.getString(result.write.messageId(image = true))
             }
         }
-        val image = (clip as? RemoteClip.File)?.let { FeedbackOpenTarget.SingleFile(it.uri.toUri(), it.mimeType) }
         return ActionFeedback(
             id = 0L,
             message = message,
             isError = failed,
             diagnosticOpId = feedback.opId.takeIf { failed },
-            openTarget = image,
-            shareTarget = when {
-                image != null -> FeedbackShareTarget.Files(listOf(image.uri), image.mimeType)
+            content = when (clip) {
+                is RemoteClip.File -> FeedbackContent.Files(FileActions.forImage(clip))
                 // A rejected text parcel can exceed the share Intent limit as well.
-                clip is RemoteClip.Text && !failed -> FeedbackShareTarget.Text(clip.value)
-                else -> null
+                is RemoteClip.Text -> if (failed) null else FeedbackContent.Text(clip.value)
             },
             copyTarget = feedback.copyTarget,
         )

@@ -58,11 +58,11 @@ import com.doraemon.windsend.ui.device.DeviceSortScreen
 import com.doraemon.windsend.ui.device.TextComposerScreen
 import com.doraemon.windsend.ui.device.rememberComposerDrafts
 import com.doraemon.windsend.ui.diagnostics.DiagnosticsScreen
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
 import com.doraemon.windsend.ui.history.HistoryScreen
-import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.FeedbackOpenTarget
 import com.doraemon.windsend.ui.home.FeedbackReview
 import com.doraemon.windsend.ui.home.FeedbackReviewAction
 import com.doraemon.windsend.ui.home.FeedbackReviewDialog
@@ -70,8 +70,6 @@ import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
 import com.doraemon.windsend.ui.home.MainActionSession
-import com.doraemon.windsend.ui.home.open
-import com.doraemon.windsend.ui.home.share
 import com.doraemon.windsend.ui.settings.SettingsScreen
 import com.doraemon.windsend.ui.sync.ClipboardSyncScreen
 import com.doraemon.windsend.ui.theme.ThemePreference
@@ -139,9 +137,7 @@ internal fun MainAppContent(
     LaunchedEffect(pending, lifecycle) {
         if (pending.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         actions.showCompletions(graph.completions.drain()) { outcome ->
-            HomeFeedbackMapper.fromTransferOutcome(
-                localizedResources, outcome, settings.fileSaveTreeUri, settings.imageSaveTreeUri,
-            )
+            HomeFeedbackMapper.fromTransferOutcome(localizedResources, outcome, settings.saveDirectories)
         }
     }
 
@@ -181,38 +177,17 @@ internal fun MainAppContent(
     }
     val feedbackActions = FeedbackActions(
         onCopy = actions::copyReceived,
-        onOpen = { target ->
-            val opened = if (target is FeedbackOpenTarget.History) {
-                onRouteChange(route.openHistory(target.opId))
-                true
-            } else {
-                target.open(activityContext)
-            }
-            if (!opened) {
+        onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
+        launchers = FeedbackLaunchers(
+            context = activityContext,
+            resources = localizedResources,
+            onLaunched = { actions.dismiss(entry) },
+            onFailure = { message ->
                 actions.postFeedback(
-                    ActionFeedback(
-                        id = 0L,
-                        message = localizedResources.getString(R.string.feedback_open_failed),
-                        isError = true,
-                    ),
+                    ActionFeedback(id = 0L, message = localizedResources.getString(message), isError = true),
                 )
-            }
-            opened
-        },
-        onShare = { target ->
-            val chooserTitle = localizedResources.getString(R.string.feedback_share_chooser)
-            val shared = target.share(activityContext, chooserTitle)
-            if (!shared) {
-                actions.postFeedback(
-                    ActionFeedback(
-                        id = 0L,
-                        message = localizedResources.getString(R.string.feedback_share_failed),
-                        isError = true,
-                    ),
-                )
-            }
-            shared
-        },
+            },
+        ),
         onOpenDiagnostics = openDiagnostics,
         onDismiss = { actions.dismiss(entry) },
         review = actions.review?.let { selection ->

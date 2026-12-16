@@ -72,9 +72,9 @@ import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.shortcut.ShortcutSettingsRow
 import com.doraemon.windsend.transfer.TransferNotificationManager
+import com.doraemon.windsend.ui.feedback.ActionFeedback
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
-import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.theme.ThemePreference

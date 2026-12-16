@@ -5,8 +5,10 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.PrimaryClipMetadata
 import com.doraemon.windsend.platform.RemoteClip
@@ -30,6 +32,9 @@ import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferHandle
 import com.doraemon.windsend.transfer.TransferId
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.ui.feedback.ActionFeedback
+import com.doraemon.windsend.ui.feedback.FeedbackContent
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -152,10 +157,10 @@ class MainActionSessionTest {
                 DownloadClipboardResult.FAILED,
             ),
         )
+        val result = (download.completed as CompletedTransfer.Downloaded).result
+        val files = checkNotNull(FileActions.forDownload(result, SaveDirectoryConfig()))
         val latest = ActionFeedback(
-            id = 0L, message = "saved", isError = true,
-            openTarget = FeedbackOpenTarget.SavedDirectory(null, false),
-            shareTarget = FeedbackShareTarget.Files(emptyList(), "image/png"),
+            id = 0L, message = "saved", isError = true, content = FeedbackContent.Files(files),
         )
         val batch = listOf(
             file("a", uploadFailure),

@@ -19,6 +19,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
+import com.doraemon.windsend.feedback.FileOpenTarget
+import com.doraemon.windsend.feedback.openTarget
+import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.runtime.AppCompletion
@@ -202,8 +205,7 @@ object TransferNotificationManager {
     fun postCompletionNotification(
         context: Context,
         outcome: TransferOutcome,
-        fileSaveTreeUri: String?,
-        imageSaveTreeUri: String?,
+        directories: SaveDirectoryConfig,
         companionTextError: String? = null,
     ): Boolean {
         if (outcome is TransferOutcome.Cancelled) return false
@@ -228,29 +230,14 @@ object TransferNotificationManager {
                     }
 
                     is CompletedTransfer.Downloaded -> {
-                        val res = completed.result
-                        val savedItems = res.savedItems
-                        val allImages = savedItems.isNotEmpty() &&
-                            savedItems.all { it.bucket == DownloadTargetBucket.IMAGES }
                         val text = completed.summary(context.resources, outcome.deviceName)
-                        val targetPendingIntent = when {
-                            res.onlySkippedEmptyDirs -> createOpenMainAppPendingIntent(context, requestCode)
-
-                            res.fileCount == 1 && savedItems.size == 1 -> {
-                                val item = savedItems.first()
-                                createOpenFilePendingIntent(
-                                    context = context,
-                                    requestCode = requestCode,
-                                    uriString = item.locationUri,
-                                    mimeType = item.mimeType,
-                                )
-                            }
-
-                            else -> createOpenDirectoryPendingIntent(
-                                context = context,
-                                requestCode = requestCode,
-                                customTreeUri = if (allImages) imageSaveTreeUri else fileSaveTreeUri,
-                                isImagesBucket = allImages,
+                        val targetPendingIntent = when (val target = completed.result.openTarget(directories)) {
+                            null -> createOpenMainAppPendingIntent(context, requestCode)
+                            is FileOpenTarget.SingleFile -> createOpenFilePendingIntent(
+                                context, requestCode, target.uri, target.mimeType,
+                            )
+                            is FileOpenTarget.SavedDirectory -> createOpenDirectoryPendingIntent(
+                                context, requestCode, target.treeUri, target.bucket == DownloadTargetBucket.IMAGES,
                             )
                         }
                         Triple(

@@ -2,7 +2,6 @@ package com.doraemon.windsend.transfer
 
 import android.content.res.Resources
 import com.doraemon.windsend.R
-import com.doraemon.windsend.protocol.transfer.DownloadResult
 
 internal val ActiveTransferState.preparationLabel: Int
     get() = when {
@@ -25,9 +24,6 @@ internal fun CompletedTransfer.Uploaded.summary(resources: Resources, deviceName
         TransferFormatting.formatSpeed(result.averageBytesPerSecond),
     )
 }
-
-internal val DownloadResult.onlySkippedEmptyDirs: Boolean
-    get() = fileCount == 0 && createdDirectoryCount == 0 && skippedEmptyDirectoryCount > 0
 
 // Notifications and foreground feedback must agree on what a subsequent Push will send.
 internal fun CompletedTransfer.Downloaded.summary(resources: Resources, deviceName: String): String {

@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.runtime.deferredTextPreview
+import com.doraemon.windsend.ui.feedback.FeedbackCopyTarget
 
 // Identity also protects against stale clicks after a retry of the same operation.
 internal class InterruptedCopy(val origin: ClipboardOrigin, val target: FeedbackCopyTarget)

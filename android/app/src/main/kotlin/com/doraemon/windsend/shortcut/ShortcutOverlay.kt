@@ -52,15 +52,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.feedback.FileActions
 import com.doraemon.windsend.runtime.ClipboardOutcome
 import com.doraemon.windsend.runtime.ClipboardStatus
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.device.DeviceIdentity
 import com.doraemon.windsend.ui.device.TransferProgressStrip
-import com.doraemon.windsend.ui.home.ActionFeedback
-import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.FeedbackButtons
+import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
+import com.doraemon.windsend.ui.feedback.FileActionButtons
 
 @Composable
 internal fun ShortcutOverlay(
@@ -70,8 +70,8 @@ internal fun ShortcutOverlay(
     onSelect: (String, SelectionPolicy) -> Unit,
     onRetry: () -> Unit,
     onSendCurrent: () -> Unit,
-    fileActions: ActionFeedback?,
-    feedbackActions: FeedbackActions,
+    fileActions: FileActions?,
+    launchers: FeedbackLaunchers,
     onCopy: () -> Unit,
     onBackground: () -> Unit,
     onDismiss: () -> Unit,
@@ -176,7 +176,7 @@ internal fun ShortcutOverlay(
                         }
                         if (fileActions != null) {
                             Row {
-                                FeedbackButtons(fileActions, feedbackActions, MaterialTheme.colorScheme.primary, showLabels = true)
+                                FileActionButtons(fileActions, launchers, MaterialTheme.colorScheme.primary, showLabels = true)
                             }
                         }
                         if (state.result.canCopy) Button(onClick = onCopy) {

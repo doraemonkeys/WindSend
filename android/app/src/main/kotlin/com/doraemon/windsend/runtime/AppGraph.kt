@@ -25,7 +25,6 @@ import com.doraemon.windsend.history.SqliteTransferHistoryStore
 import com.doraemon.windsend.history.TransferHistoryRepository
 import com.doraemon.windsend.io.ContentUriUploadResolver
 import com.doraemon.windsend.io.DownloadStorageStore
-import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.AndroidNetworkMonitor
 import com.doraemon.windsend.platform.AppLanguage
@@ -213,7 +212,7 @@ class AppGraph(
                 }
                 when (completion) {
                     is AppCompletion.Files -> TransferNotificationManager.postCompletionNotification(
-                        context, completion.event.outcome, current.fileSaveTreeUri, current.imageSaveTreeUri,
+                        context, completion.event.outcome, current.saveDirectories,
                     )
                     is AppCompletion.Clipboard -> TransferNotificationManager.postClipboardNotification(context, completion)
                 }
@@ -291,13 +290,7 @@ class AppGraph(
         DownloadStorageStore(
             context = applicationContext,
             diagnostics = diagnostics,
-            configProvider = {
-                val current = settings.value
-                SaveDirectoryConfig(
-                    fileTreeUri = current.fileSaveTreeUri,
-                    imageTreeUri = current.imageSaveTreeUri,
-                )
-            },
+            configProvider = { settings.value.saveDirectories },
         )
     }
     val downloadStorageStore: DownloadStorageStore by downloadStorageDelegate
