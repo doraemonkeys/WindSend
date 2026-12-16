@@ -11,6 +11,8 @@ import com.doraemon.windsend.ui.history.HistoryInteraction.Lookup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -187,6 +189,47 @@ class HistoryInteractionsTest {
     }
 
     @Test
+    fun lateResultCannotConsumeAPendingLookupForTheSameOperation() = runTest {
+        val original = Lookup.Incoming("first")
+        val reopened = Lookup.Incoming(original.opId)
+        history.show(original)
+        history.resolveIncoming(original) {
+            history.show(Lookup.Incoming("second"))
+            history.show(reopened)
+            first
+        }
+
+        assertSame(reopened, history.current)
+        assertFalse(history.dismiss(original))
+    }
+
+    @Test
+    fun lateResultCannotRollBackTheReopenedDetailForTheSameOperation() = runTest {
+        val original = Lookup.Incoming("first")
+        val delayed = CompletableDeferred<TransferHistoryEntry>()
+        history.show(original)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            history.resolveIncoming(original) { delayed.await() }
+        }
+
+        val other = Lookup.Incoming("second")
+        history.show(other)
+        history.resolveIncoming(other) { second }
+        assertSame(second, history.detail?.entry)
+
+        val reopened = Lookup.Incoming(original.opId)
+        history.show(reopened)
+        val pinned = first.copy(isPinned = true, pinOrder = 1.0)
+        history.resolveIncoming(reopened) { pinned }
+        val sheet = requireNotNull(history.detail)
+
+        delayed.complete(first)
+        job.join()
+        assertSame(sheet, history.current)
+        assertSame(pinned, sheet.entry)
+    }
+
+    @Test
     fun manualSelectionSupersedesSuccessMissingAndFailedLookupsWithoutFeedback() = runTest {
         for (result in listOf(Result.success(first), Result.success(null), Result.failure(IllegalStateException()))) {
             val pending = Lookup.Incoming("first")
@@ -331,6 +374,52 @@ class HistoryInteractionsTest {
         job.join()
         assertTrue(job.isCancelled)
         assertEquals("first", (rotate().current as Lookup.Incoming).opId)
+    }
+
+    @Test
+    fun rotationResumesOnlyTheReplacementNotificationAfterALateResult() = runTest {
+        val original = Lookup.Incoming("first")
+        val replacement = Lookup.Incoming("second")
+        history.show(original)
+        history.resolveIncoming(original) {
+            history.show(replacement)
+            first
+        }
+        assertSame(replacement, history.current)
+
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+            history.resolveIncoming(replacement) { awaitCancellation() }
+        }
+        assertTrue(pending.isActive)
+        pending.cancelAndJoin()
+
+        val resumed = rotate()
+        resumed.resolveIncoming(resumed.current as Lookup.Incoming) { opId ->
+            assertEquals(replacement.opId, opId)
+            second
+        }
+        assertSame(second, resumed.detail?.entry)
+    }
+
+    @Test
+    fun manualSelectionSupersedesRestoreResultsAndFeedback() = runTest {
+        history.openFromList(first)
+        for (result in listOf(Result.success(first), Result.success(null), Result.failure(IllegalStateException()))) {
+            val restored = rotate()
+            restored.resolve(
+                request = restored.current as Lookup.Restore,
+                incoming = { error("Already consumed") },
+                byId = { id ->
+                    assertEquals(first.id, id)
+                    restored.openFromList(second)
+                    result.getOrThrow()
+                },
+                onMissing = { error("Stale missing feedback") },
+                onFailure = { throw it },
+            )
+            assertSame(second, restored.detail?.entry)
+            assertEquals(second.id, (rotate(restored).current as Lookup.Restore).entryId)
+        }
     }
 
     @Test
