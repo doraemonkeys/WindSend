@@ -5,6 +5,7 @@ import com.doraemon.windsend.platform.ClipboardBridge
 import com.doraemon.windsend.platform.ClipboardRead
 import com.doraemon.windsend.platform.EncodedClipboardImage
 import com.doraemon.windsend.platform.LocalClipboardContent
+import com.doraemon.windsend.platform.PreparedClipboardImage
 import com.doraemon.windsend.protocol.sync.ClipboardRevision
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -65,6 +66,7 @@ internal class FakeClipboard : ClipboardBridge {
     }
 
     override suspend fun readImagePayload(uri: Uri, mimeType: String): EncodedClipboardImage = error("unused")
-    override suspend fun writeImageBytes(fileName: String, bytes: ByteArray, mimeType: String): Uri? = null
+    var onPrepareImage: (suspend () -> PreparedClipboardImage?)? = null
+    override suspend fun prepareImage(fileName: String, bytes: ByteArray, mimeType: String) = onPrepareImage?.invoke()
     override suspend fun writeImageFromUri(sourceUri: Uri, fileName: String, mimeType: String, maxBytes: Long): Uri? = null
 }

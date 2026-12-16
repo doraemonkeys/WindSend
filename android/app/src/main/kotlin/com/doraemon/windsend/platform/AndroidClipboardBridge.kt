@@ -215,11 +215,11 @@ class AndroidClipboardBridge(
     override fun primaryClipRevision(): ClipboardRevision? =
         runCatching { clipboardManager?.primaryClipDescription?.revision() }.getOrNull()
 
-    override suspend fun writeImageBytes(
+    override suspend fun prepareImage(
         fileName: String,
         bytes: ByteArray,
         mimeType: String,
-    ): Uri? {
+    ): PreparedClipboardImage? {
         if (bytes.isEmpty()) return null
         val contentUri = withContext(ioDispatcher) {
             val target = prepareClipboardCacheFile(fileName, mimeType)
@@ -230,7 +230,10 @@ class AndroidClipboardBridge(
             pruneOldCacheFiles(keepFile = target)
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
         }
-        return setClipboardUri(contentUri, mimeType)
+        val opId = currentDiagnosticOpId()
+        return PreparedClipboardImage {
+            if (clipboardManager?.setUriClip(contentUri, mimeType, opId) == true) contentUri.toString() else null
+        }
     }
 
     override suspend fun publish(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult {

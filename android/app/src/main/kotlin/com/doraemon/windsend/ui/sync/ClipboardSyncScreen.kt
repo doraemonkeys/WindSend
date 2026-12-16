@@ -140,14 +140,14 @@ internal fun ClipboardSyncScreen(
                     Lifecycle.Event.ON_RESUME -> if (isCurrentRoute()) {
                         controller.onScreenResumed(hasWindowFocus = latestWindowFocused)
                     }
-                    Lifecycle.Event.ON_PAUSE -> controller.onScreenPaused()
+                    Lifecycle.Event.ON_PAUSE -> controller.onScreenBackgrounded()
                     else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
-                controller.onScreenPaused()
+                controller.onScreenBackgrounded()
             }
         }
 
@@ -465,7 +465,9 @@ private fun SessionStatusBanner(
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 Text(
-                    text = stringResource(R.string.sync_mode_foreground_title),
+                    text = stringResource(
+                        if (state.isPausedByUser) R.string.sync_notice_paused else R.string.sync_mode_foreground_title,
+                    ),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.weight(1f),
@@ -490,7 +492,9 @@ private fun SessionStatusBanner(
                 }
             }
             Text(
-                text = stringResource(R.string.sync_mode_foreground_body),
+                text = stringResource(
+                    if (state.isPausedByUser) R.string.sync_paused_body else R.string.sync_mode_foreground_body,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
             )
@@ -540,6 +544,7 @@ private fun EmptySyncTimeline(
             onReconnect = onReconnect,
             onOpenDiagnostics = onOpenDiagnostics,
         )
+        if (state.isPausedByUser) return@Column
         state.timeline.filterIsInstance<ClipboardSyncTimelineItem.StatusItem>().takeLast(2).forEach { status ->
             ClipboardSyncStatusPill(
                 item = status,

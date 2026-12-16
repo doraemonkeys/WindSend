@@ -1,97 +1,79 @@
 package com.doraemon.windsend.sync
 
-import com.doraemon.windsend.diagnostics.DiagnosticRecorder
-import com.doraemon.windsend.history.TransferHistoryRecorder
-import com.doraemon.windsend.io.SavedMediaHandle
-import com.doraemon.windsend.platform.ClipboardBridge
-import com.doraemon.windsend.protocol.client.WindSendClient
-import com.doraemon.windsend.protocol.device.DeviceActionExecutor
 import com.doraemon.windsend.protocol.device.DeviceProfile
-import com.doraemon.windsend.protocol.sync.ClipboardSyncTransportConnector
-import kotlinx.coroutines.CoroutineScope
+
+internal enum class SyncPlacement { CURRENT, COVERED }
+
+internal data class SyncDestination(val deviceId: String, val placement: SyncPlacement)
+
+/** One visit to continuous sync, including any screens opened above it. */
+internal class ClipboardSyncPage(initiallyPaused: Boolean = false) {
+    @Volatile var isPausedByUser = initiallyPaused
+
+    // An image may finish staging after a round trip through history. Returning must
+    // never reauthorize a write that started before the user left the sync screen.
+    class ClipboardAccess
+    @Volatile var clipboardAccess: ClipboardAccess? = ClipboardAccess()
+        private set
+
+    fun show(placement: SyncPlacement) {
+        clipboardAccess = when (placement) {
+            SyncPlacement.CURRENT -> clipboardAccess ?: ClipboardAccess()
+            SyncPlacement.COVERED -> null
+        }
+    }
+}
 
 /**
- * Strictly lazy in-memory store retaining active [ClipboardSyncController] instances across
- * Activity configuration changes (rotation, split-screen resize) and round-trips to
- * history and diagnostics. Leaving the owning sync page releases the controller.
+ * MainActivity owns one working page. Its intent can exist before device hydration
+ * or behind a restored history screen, without opening a transport or touching the clipboard.
  */
-class ClipboardSyncStore(
-    private val scope: CoroutineScope,
-    private val clipboardBridge: ClipboardBridge,
-    private val client: WindSendClient,
-    private val actionExecutor: DeviceActionExecutor,
+internal class ClipboardSyncStore(
     private val resolveDevice: (String) -> DeviceProfile?,
-    private val localDeviceNameProvider: () -> String,
-    private val awaitTransferEnvironmentReady: suspend (needsNetworkSnapshot: Boolean) -> Unit,
-    private val saveImageHandler: suspend (fileName: String, pngBytes: ByteArray) -> SavedMediaHandle?,
-    private val historyRecorder: TransferHistoryRecorder,
-    private val diagnostics: DiagnosticRecorder,
+    private val createController: (DeviceProfile, ClipboardSyncPage) -> ClipboardSyncController,
 ) {
-    private val lock = Any()
-    private val controllers = LinkedHashMap<String, ClipboardSyncController>()
+    private class Owner(val deviceId: String, val page: ClipboardSyncPage) {
+        var controller: ClipboardSyncController? = null
+    }
 
+    private var owner: Owner? = null
+
+    val pausedDeviceId: String?
+        @Synchronized get() = owner?.takeIf { it.page.isPausedByUser }?.deviceId
+
+    @Synchronized
+    fun present(destination: SyncDestination?, restoredPausedDeviceId: String? = null) {
+        if (owner?.deviceId != destination?.deviceId) {
+            owner?.controller?.dispose()
+            owner = destination?.let {
+                Owner(it.deviceId, ClipboardSyncPage(initiallyPaused = it.deviceId == restoredPausedDeviceId))
+            }
+        }
+        if (destination != null) owner?.page?.show(destination.placement)
+    }
+
+    @Synchronized
     fun acquire(deviceId: String): ClipboardSyncController? {
+        // AnimatedContent can still compose the outgoing page after the user exited.
+        val current = owner?.takeIf { it.deviceId == deviceId && it.page.clipboardAccess != null } ?: return null
         val profile = resolveDevice(deviceId) ?: return null
-        val controller = synchronized(lock) {
-            controllers[deviceId]?.also { existing ->
-                existing.updateDevice(profile)
-            } ?: createController(profile).also { created ->
-                controllers[deviceId] = created
-            }
+        current.controller?.let {
+            it.updateDevice(profile)
+            return it
         }
-        controller.startIfNeeded()
-        return controller
-    }
-
-    fun release(deviceId: String) {
-        val removed = synchronized(lock) { controllers.remove(deviceId) }
-        removed?.dispose()
-    }
-
-    fun releaseAll() {
-        val removed = synchronized(lock) {
-            controllers.values.toList().also { controllers.clear() }
+        return createController(profile, current.page).also {
+            current.controller = it
+            it.startIfNeeded()
         }
-        removed.forEach { it.dispose() }
     }
 
+    @Synchronized
     fun closeForDevice(deviceId: String) {
-        release(deviceId)
+        if (owner?.deviceId == deviceId) present(null)
     }
 
+    @Synchronized
     fun updateDeviceIfActive(profile: DeviceProfile) {
-        val existing = synchronized(lock) { controllers[profile.id] }
-        existing?.updateDevice(profile)
-    }
-
-    private fun createController(initialProfile: DeviceProfile): ClipboardSyncController {
-        val adapter = AndroidClipboardSyncAdapter(clipboardBridge)
-        return ClipboardSyncController(
-            initialDevice = initialProfile,
-            parentScope = scope,
-            localAdapter = adapter,
-            transportConnectorFactory = { buildTransportConnector(initialProfile.id) },
-            historyRecorder = historyRecorder,
-            saveImageHandler = saveImageHandler,
-            diagnostics = diagnostics,
-        )
-    }
-
-    private fun buildTransportConnector(deviceId: String): ClipboardSyncTransportConnector {
-        return ClipboardSyncTransportConnector {
-            val latest = resolveDevice(deviceId)
-            awaitTransferEnvironmentReady(latest == null || latest.canUseRelay || latest.autoSelect)
-            val localName = localDeviceNameProvider()
-            actionExecutor.execute(
-                deviceId = deviceId,
-                actionName = "subscribeClipboard",
-                localDeviceName = localName,
-            ) { profile ->
-                client.openClipboardSyncTransport(
-                    profile = profile,
-                    localDeviceName = localName,
-                )
-            }
-        }
+        owner?.controller?.updateDevice(profile)
     }
 }

@@ -1,11 +1,13 @@
 package com.doraemon.windsend.sync
 
+import com.doraemon.windsend.AppRoute
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryFileItem
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryRecorder
+import com.doraemon.windsend.platform.PreparedClipboardImage
 import com.doraemon.windsend.protocol.ProtocolException
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.sync.ClipboardObservationSource
@@ -22,6 +24,8 @@ import com.doraemon.windsend.protocol.sync.SyncFrameHead
 import com.doraemon.windsend.protocol.sync.SyncHtmlMode
 import com.doraemon.windsend.protocol.sync.TextBundle
 import com.doraemon.windsend.protocol.transfer.ConnectionMode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -31,6 +35,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -68,6 +73,7 @@ class ClipboardSyncControllerTest {
 
     private class RecordingHistory : TransferHistoryRecorder {
         val textRecords = CopyOnWriteArrayList<Pair<HistoryDirection, String>>()
+        val imageRecords = CopyOnWriteArrayList<String?>()
         override fun recordTextAsync(
             direction: HistoryDirection,
             peerDeviceId: String,
@@ -88,7 +94,9 @@ class ClipboardSyncControllerTest {
             locationUri: String?,
             uriAccess: HistoryUriAccess,
             diagnosticOpId: String?,
-        ) = Unit
+        ) {
+            imageRecords.add(locationUri)
+        }
 
         override fun recordFileTransferAsync(
             direction: HistoryDirection,
@@ -120,6 +128,197 @@ class ClipboardSyncControllerTest {
         livenessTickMs = 20L,
         closeFlushTimeoutMs = 300L,
     )
+
+    private inner class SyncTask(scope: CoroutineScope) {
+        val screen = AppRoute.ClipboardSync(testDevice.id)
+        val clipboard = FakeClipboard()
+        val history = RecordingHistory()
+        val transport = FakeTransport()
+        val attempts = AtomicInteger()
+        val store = ClipboardSyncStore({ testDevice.copy(id = it) }) { profile, page ->
+            ClipboardSyncController(
+                initialDevice = profile,
+                page = page,
+                parentScope = scope,
+                localAdapter = clipboard.adapter(),
+                transportConnectorFactory = { { attempts.incrementAndGet(); transport } },
+                historyRecorder = history,
+                sessionConfig = fastConfig,
+                mainDispatcher = Dispatchers.Unconfined,
+            )
+        }
+
+        fun open(): ClipboardSyncController {
+            store.present(screen.syncDestination)
+            return checkNotNull(store.acquire(testDevice.id)).also { it.onScreenResumed() }
+        }
+
+        suspend fun accept(controller: ClipboardSyncController) {
+            val sub = withTimeout(2_000L) { transport.outbound.receive().head as SyncFrameHead.Subscribe }
+            transport.inbound.send(
+                SyncFrame.headOnly(
+                    SyncFrameHead.SubscribeAck(
+                        version = 1,
+                        sessionId = sub.request.sessionId,
+                        accepted = SubscribeAccepted.Start("task"),
+                        capabilities = SyncCapabilities.defaultV1(),
+                    ),
+                ),
+            )
+            withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
+        }
+
+        suspend fun receive(id: Long, text: String) {
+            val body = ClipboardPayloadCodec.encodeBody(ClipboardPayload.Text(TextBundle(text)))
+            transport.inbound.send(SyncFrame(SyncFrameHead.Event(id, ClipboardPayloadKind.TEXT_BUNDLE, body.size), body))
+            assertEquals(SyncFrameHead.Ack(id), withTimeout(2_000L) { transport.outbound.receive().head })
+        }
+    }
+
+    @Test
+    fun `task restoration behind nested screens retains pause until an explicit baseline reset`() = runBlocking {
+        val first = SyncTask(this)
+        val original = first.open()
+        val saved = first.screen.openHistory("result").openDiagnostics("op").save()
+        val restoredRoute = AppRoute.restore(saved)
+        val paused = try {
+            first.accept(original)
+            original.toggleRunning(false)
+            first.store.present(restoredRoute.syncDestination)
+            // Saving can race the old connection's close. No wait for a PAUSED UI update.
+            first.store.pausedDeviceId.also { assertEquals(testDevice.id, it) }
+        } finally {
+            first.store.present(null)
+        }
+
+        val restored = SyncTask(this)
+        try {
+            restored.store.present(restoredRoute.syncDestination, paused)
+            assertNull(restored.store.acquire(testDevice.id))
+            restored.store.present(restoredRoute.parent().syncDestination)
+            assertEquals(testDevice.id, restored.store.pausedDeviceId)
+            val controller = restored.open()
+            controller.onWindowFocusChanged(true)
+            controller.reconnectNow()
+            assertEquals(ClipboardSyncUiPhase.PAUSED, controller.uiState.value.phase)
+            assertEquals(0, restored.attempts.get())
+            assertEquals(0, restored.clipboard.watcherAttachCount.get())
+            assertEquals(ManualClipboardPushOutcome.SessionNotRunning, controller.sendCurrentClipboard())
+            restored.clipboard.currentText = "copied while paused"
+            controller.toggleRunning(true)
+            restored.accept(controller)
+            assertNull(restored.store.pausedDeviceId)
+            assertEquals(1, restored.attempts.get())
+            controller.onScreenBackgrounded()
+            controller.onScreenResumed()
+            restored.receive(1L, "new event")
+            assertEquals(listOf(HistoryDirection.INCOMING to "new event"), restored.history.textRecords)
+        } finally {
+            restored.store.present(null)
+        }
+    }
+
+    @Test
+    fun `saved pause belongs to the same visit only and cannot leak across devices or real exits`() = runBlocking {
+        val task = SyncTask(this)
+        try {
+            task.store.present(task.screen.syncDestination, testDevice.id)
+            val paused = task.open()
+            assertTrue(paused.uiState.value.isPausedByUser)
+            task.store.present(task.screen.openHistory().syncDestination)
+            assertSame(paused, task.open())
+            task.store.closeForDevice(testDevice.id)
+            assertNull(task.store.pausedDeviceId)
+            assertNull(task.store.acquire(testDevice.id))
+            task.store.present(AppRoute.ClipboardSync("other").syncDestination, testDevice.id)
+            assertNull(task.store.pausedDeviceId)
+            task.store.present(task.screen.syncDestination, testDevice.id)
+            task.store.present(AppRoute.Home.syncDestination)
+            assertNull(task.store.acquire(testDevice.id))
+            val fresh = task.open()
+            task.accept(fresh)
+            assertTrue(fresh.uiState.value.isRunning)
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `covered sync still acknowledges and records text without overwriting a history copy`() = runBlocking {
+        val task = SyncTask(this)
+        try {
+            val controller = task.open()
+            task.accept(controller)
+            val sessionId = controller.uiState.value.sessionId
+            val history = task.screen.openHistory("result")
+            task.store.present(history.syncDestination)
+            task.clipboard.writeText("WindSend", "from B")
+            // A notification can reach navigation before Compose unregisters its observer.
+            task.receive(1L, "first")
+            controller.onScreenBackgrounded()
+            task.store.present(history.openDiagnostics("query").syncDestination)
+            task.receive(2L, "second")
+            assertEquals("from B", task.clipboard.currentText)
+            assertEquals(listOf("first", "second"), task.history.textRecords.map { it.second })
+            val items = controller.uiState.value.timeline.filterIsInstance<ClipboardSyncTimelineItem.EventItem>()
+            assertEquals(listOf(1L, 2L), items.map { it.eventId })
+            assertTrue(items.all { it.clipboardOutcome == RemoteClipboardApplyOutcome.Skipped })
+            assertSame(controller, task.open())
+            assertEquals(sessionId, controller.uiState.value.sessionId)
+            assertEquals(1, task.attempts.get())
+            assertEquals(listOf("from B"), task.clipboard.writes)
+            task.receive(3L, "after return")
+            controller.onScreenBackgrounded()
+            task.receive(4L, "in another app")
+            assertEquals(listOf("from B", "after return", "in another app"), task.clipboard.writes)
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `an image prepared across a whole history visit never recovers its permission to publish`() = runBlocking {
+        val task = SyncTask(this)
+        val staged = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val publications = AtomicInteger()
+        task.clipboard.onPrepareImage = {
+            staged.complete(Unit)
+            resume.await()
+            PreparedClipboardImage {
+                publications.incrementAndGet()
+                "content://test/image"
+            }
+        }
+        try {
+            val controller = task.open()
+            task.accept(controller)
+            val body = byteArrayOf(1, 2, 3)
+            suspend fun image(id: Long) {
+                task.transport.inbound.send(SyncFrame(SyncFrameHead.Event(id, ClipboardPayloadKind.IMAGE_PNG, body.size), body))
+            }
+            suspend fun ack(id: Long) {
+                assertEquals(SyncFrameHead.Ack(id), withTimeout(2_000L) { task.transport.outbound.receive().head })
+            }
+            image(1L)
+            withTimeout(2_000L) { staged.await() }
+            task.store.present(task.screen.openHistory().syncDestination)
+            task.clipboard.writeText("WindSend", "keep this")
+            task.open()
+            resume.complete(Unit)
+            ack(1L)
+            assertEquals(0, publications.get())
+            assertEquals("keep this", task.clipboard.currentText)
+            assertTrue(task.history.imageRecords.isEmpty())
+            image(2L)
+            ack(2L)
+            assertEquals(1, publications.get())
+            assertEquals(listOf("content://test/image"), task.history.imageRecords)
+        } finally {
+            resume.complete(Unit)
+            task.store.present(null)
+        }
+    }
 
     @Test
     fun `primes baseline without leaking preexisting clipboard catches up on resume and suppresses timeline copy echo`() =
@@ -183,7 +382,7 @@ class ClipboardSyncControllerTest {
             assertTrue(transport.outbound.tryReceive().isFailure)
 
             // Pause screen -> copy new text in another app -> resume screen triggers catch-up!
-            controller.onScreenPaused()
+            controller.onScreenBackgrounded()
             withTimeout(2_000L) {
                 while (clipboard.watcherDetachCount.get() < 1) {
                     delay(5L)
@@ -236,7 +435,7 @@ class ClipboardSyncControllerTest {
                 )
                 withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
 
-                controller.onScreenPaused()
+                controller.onScreenBackgrounded()
                 withTimeout(2_000L) { while (clipboard.watcherDetachCount.get() < 1) delay(5L) }
                 clipboard.writeText("WindSend", "from B")
                 controller.startIfNeeded()
@@ -247,7 +446,7 @@ class ClipboardSyncControllerTest {
                 assertEquals(sessionId, controller.uiState.value.sessionId)
                 assertTrue(transport.outbound.tryReceive().isFailure)
 
-                controller.onScreenPaused()
+                controller.onScreenBackgrounded()
                 withTimeout(2_000L) { while (clipboard.watcherDetachCount.get() < 2) delay(5L) }
                 clipboard.currentText = "from B"
                 controller.onScreenResumed()
@@ -259,7 +458,7 @@ class ClipboardSyncControllerTest {
 
                 controller.toggleRunning(false)
                 withTimeout(2_000L) { controller.uiState.first { it.isPausedByUser } }
-                controller.onScreenPaused()
+                controller.onScreenBackgrounded()
                 controller.startIfNeeded()
                 controller.onScreenResumed()
                 assertEquals(ClipboardSyncUiPhase.PAUSED, controller.uiState.value.phase)
@@ -307,7 +506,7 @@ class ClipboardSyncControllerTest {
         withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.ACTIVE } }
 
         // User backgrounds app, desktop session TTL expires.
-        controller.onScreenPaused()
+        controller.onScreenBackgrounded()
         firstTransport.inbound.send(SyncFrame.headOnly(SyncFrameHead.Close(SyncCloseCode.SESSION_EXPIRED)))
         withTimeout(2_000L) { controller.uiState.first { it.phase == ClipboardSyncUiPhase.CLOSED } }
 
@@ -380,7 +579,7 @@ class ClipboardSyncControllerTest {
         val applied = adapter.applyRemotePayload(
             ClipboardPayload.Text(TextBundle("from-peer")),
             SyncHtmlMode.FULL,
-        )
+        ) { true }
         assertTrue(applied is RemoteClipboardApplyOutcome.Applied)
         assertEquals(0, watcherFiredCount)
         assertEquals(0, clipboard.reads)
@@ -459,7 +658,7 @@ class ClipboardSyncControllerTest {
             assertTrue("Initial window focus must prime baseline without leaking clipboard", transport.outbound.tryReceive().isFailure)
 
             // 2. App switch (ON_PAUSE -> copy in Chrome -> ON_RESUME unfocused -> window focus gained).
-            controller.onScreenPaused()
+            controller.onScreenBackgrounded()
             clipboard.currentText = null // Simulates Android 10+ blocking primaryClip during ON_RESUME
             controller.onScreenResumed(hasWindowFocus = false)
             kotlinx.coroutines.delay(30L)
@@ -495,7 +694,7 @@ class ClipboardSyncControllerTest {
         val applyOutcome = adapter.applyRemotePayload(
             ClipboardPayload.Text(TextBundle("oversized")),
             SyncHtmlMode.FULL,
-        )
+        ) { true }
         assertTrue(applyOutcome is RemoteClipboardApplyOutcome.Failed)
         assertFalse(adapter.mirrorManualTextSuppressed("oversized"))
         assertFalse(adapter.copyTimelinePayloadSuppressed(ClipboardPayload.Text(TextBundle("oversized"))))

@@ -643,6 +643,7 @@
     <string name="sync_show_less">Show less</string>
     <string name="sync_png_size_kb">PNG image · %1$s KB</string>
     <string name="sync_image_evicted_hint">Image preview released to save memory</string>
+    <string name="sync_clipboard_unchanged">Received without changing your clipboard</string>
     <string name="sync_apply_failed">Failed to apply to local clipboard</string>
     <string name="sync_clipboard_write_failed">Could not write to local clipboard</string>
     <string name="sync_manual_sent_local_clipboard_skipped">Sent to desktop (too large for local clipboard)</string>
@@ -657,6 +658,7 @@
     <string name="sync_notice_resumed">Session restarted</string>
     <string name="sync_notice_active_direct">Connected over direct LAN</string>
     <string name="sync_notice_active_relay">Connected over relay</string>
+    <string name="sync_paused_body">Use the switch at the top right to resume. Items copied while paused won’t be sent automatically.</string>
     <string name="sync_notice_paused">Session paused</string>
     <string name="sync_notice_expired_recovering">Previous session expired; starting a new session…</string>
     <string name="sync_notice_catch_up_captured">Synced latest clipboard change on return</string>

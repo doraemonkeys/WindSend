@@ -1,5 +1,8 @@
 package com.doraemon.windsend
 
+import com.doraemon.windsend.sync.SyncDestination
+import com.doraemon.windsend.sync.SyncPlacement
+
 /** A task has one working page. History and diagnostics can each cover it once. */
 internal sealed interface AppRoute {
     sealed interface Page : AppRoute
@@ -21,7 +24,10 @@ internal sealed interface AppRoute {
             is Diagnostics -> returnRoute.page
         }
 
-    val syncDeviceId: String? get() = (page as? ClipboardSync)?.deviceId
+    val syncDestination: SyncDestination?
+        get() = (page as? ClipboardSync)?.let {
+            SyncDestination(it.deviceId, if (this is ClipboardSync) SyncPlacement.CURRENT else SyncPlacement.COVERED)
+        }
 
     // Bring the requested screen to the front, preserving the other screen as a return
     // destination. A pending lookup belongs only to the visible screen, never its parent.

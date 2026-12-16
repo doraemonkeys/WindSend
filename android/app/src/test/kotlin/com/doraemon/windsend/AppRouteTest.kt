@@ -38,14 +38,14 @@ class AppRouteTest {
         var current: AppRoute = sync
         repeat(20) { index ->
             val diagnostics = roundTrip(current.openDiagnostics("op:$index"))
-            assertEquals("A", diagnostics.syncDeviceId)
+            assertEquals("A", diagnostics.syncDestination?.deviceId)
             assertEquals("op:$index", (diagnostics as AppRoute.Diagnostics).pendingQuery)
             val history = roundTrip(diagnostics.openHistory("other:$index"))
             assertEquals(3, history.depth())
-            assertEquals("A", history.syncDeviceId)
+            assertEquals("A", history.syncDestination?.deviceId)
             assertEquals(AppRoute.Diagnostics(sync), history.parent())
             assertEquals(sync, history.parent().parent())
-            assertNull(history.parent().parent().parent().syncDeviceId)
+            assertNull(history.parent().parent().parent().syncDestination?.deviceId)
             current = history
         }
         val diagnostics = roundTrip(current.openDiagnostics("transfer_history"))

@@ -48,7 +48,7 @@ import com.doraemon.windsend.protocol.transport.TcpRoutes
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
-import com.doraemon.windsend.sync.ClipboardSyncController
+import com.doraemon.windsend.sync.ClipboardSyncFactory
 import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferRegistry
 import com.doraemon.windsend.transfer.ActiveTransferState
@@ -361,8 +361,8 @@ class AppGraph(
         )
     }
     val transferCoordinator: TransferCoordinator by transferCoordinatorDelegate
-    private val clipboardSyncStoreDelegate = lazy {
-        ClipboardSyncStore(
+    private val clipboardSyncFactory by lazy {
+        ClipboardSyncFactory(
             scope = backgroundScope,
             clipboardBridge = clipboardBridge,
             client = client,
@@ -380,7 +380,10 @@ class AppGraph(
             diagnostics = diagnostics,
         )
     }
-    val clipboardSyncStore: ClipboardSyncStore by clipboardSyncStoreDelegate
+    internal val clipboardSyncStore = ClipboardSyncStore(
+        resolveDevice = { deviceRepository.findById(it) },
+        createController = { profile, page -> clipboardSyncFactory.create(profile, page) },
+    )
     private val deviceOperationsDelegate = lazy {
         DeviceOperations(
             backgroundScope = backgroundScope,
@@ -400,16 +403,10 @@ class AppGraph(
             shareShortcuts = shareShortcuts,
             historyRecorder = transferHistoryDelegate,
             awaitTransferEnvironmentReady = ::awaitTransferEnvironmentReady,
-            onDeviceUpdated = { updated ->
-                if (clipboardSyncStoreDelegate.isInitialized()) {
-                    clipboardSyncStore.updateDeviceIfActive(updated)
-                }
-            },
+            onDeviceUpdated = clipboardSyncStore::updateDeviceIfActive,
             onDeviceDeleted = { deviceId ->
                 transferRegistry.cancelDevice(deviceId)
-                if (clipboardSyncStoreDelegate.isInitialized()) {
-                    clipboardSyncStore.closeForDevice(deviceId)
-                }
+                clipboardSyncStore.closeForDevice(deviceId)
             },
         )
     }
@@ -628,22 +625,6 @@ class AppGraph(
             deviceName = deviceName,
             companionText = companionText,
         )
-    }
-
-    fun acquireClipboardSync(deviceId: String): ClipboardSyncController? {
-        return clipboardSyncStore.acquire(deviceId)
-    }
-
-    fun releaseClipboardSync(deviceId: String) {
-        if (clipboardSyncStoreDelegate.isInitialized()) {
-            clipboardSyncStore.release(deviceId)
-        }
-    }
-
-    fun releaseAllClipboardSyncs() {
-        if (clipboardSyncStoreDelegate.isInitialized()) {
-            clipboardSyncStore.releaseAll()
-        }
     }
 
     private val diagnosticExportManager: DiagnosticExportManager by lazy {

@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         val savedRoute = savedInstanceState?.getStringArrayList(SAVED_ROUTE)
         if (savedRoute != null) {
             route = AppRoute.restore(savedRoute)
+            graph.clipboardSyncStore.present(route.syncDestination, savedInstanceState.getString(SAVED_PAUSED_DEVICE))
         } else {
             consumeNotificationIntent(intent)
         }
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
             fields = mapOf(
                 "recreated" to (savedInstanceState != null).toString(),
                 "uiHydrated" to splashGate.initialWasHydrated.toString(),
+                "syncPaused" to (graph.clipboardSyncStore.pausedDeviceId != null).toString(),
             ),
         )
 
@@ -296,6 +298,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putStringArrayList(SAVED_ROUTE, ArrayList(route.save()))
+        outState.putString(SAVED_PAUSED_DEVICE, appGraph.clipboardSyncStore.pausedDeviceId)
         super.onSaveInstanceState(outState)
     }
 
@@ -320,23 +323,24 @@ class MainActivity : ComponentActivity() {
     private fun navigate(next: AppRoute) {
         val previous = route
         if (previous == next) return
+        // Change clipboard access in the same main-thread turn as navigation. Composition
+        // and its disposal callbacks may lag behind notification delivery by a frame.
+        val owner = previous.syncDestination?.deviceId
+        val destination = next.syncDestination
+        appGraph.clipboardSyncStore.present(destination)
         route = next
-        // Session ownership follows the working page, even while an animation keeps both
-        // screens alive. A rotation or a temporary visit must never retire the controller.
-        val owner = previous.syncDeviceId
-        val released = owner?.takeIf { it != next.syncDeviceId }
-        released?.let(appGraph::releaseClipboardSync)
         appGraph.diagnostics.record(
             level = DiagnosticLevel.DEBUG,
             stage = DiagnosticStage.UI,
             event = "ui.route.changed",
             opId = (next as? AppRoute.TransferHistory)?.incomingOpId,
-            deviceId = owner ?: next.syncDeviceId,
+            deviceId = owner ?: destination?.deviceId,
             fields = mapOf(
                 "from" to previous.stateKey().substringBefore(':'),
                 "to" to next.stateKey().substringBefore(':'),
                 "parent" to next.parent().stateKey().substringBefore(':'),
-                "releasedSync" to (released != null).toString(),
+                "releasedSync" to (owner != null && owner != destination?.deviceId).toString(),
+                "syncPlacement" to (destination?.placement?.name ?: "none"),
             ),
         )
     }
@@ -360,7 +364,7 @@ class MainActivity : ComponentActivity() {
         // Release active live clipboard sync connections when MainActivity genuinely finishes,
         // while preserving them across rotation/resize configuration changes.
         if (isFinishing && !isChangingConfigurations && ::appGraph.isInitialized) {
-            appGraph.releaseAllClipboardSyncs()
+            appGraph.clipboardSyncStore.present(null)
         }
         super.onDestroy()
     }
@@ -374,6 +378,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val SAVED_ROUTE = "main.route"
+        private const val SAVED_PAUSED_DEVICE = "main.pausedSyncDevice"
         private const val EXTRA_DIAGNOSTICS_QUERY: String = "com.doraemon.windsend.extra.DIAGNOSTICS_QUERY"
 
         private const val EXTRA_INCOMING_OPERATION = "com.doraemon.windsend.extra.INCOMING_OPERATION"

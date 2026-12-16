@@ -618,6 +618,7 @@
     <string name="sync_show_less">收起</string>
     <string name="sync_png_size_kb">PNG 图片 · %1$s KB</string>
     <string name="sync_image_evicted_hint">图片预览已释放以节省内存</string>
+    <string name="sync_clipboard_unchanged">已接收，未更改本机剪贴板</string>
     <string name="sync_apply_failed">写入本机剪贴板失败</string>
     <string name="sync_clipboard_write_failed">无法写入本机剪贴板</string>
     <string name="sync_manual_sent_local_clipboard_skipped">已发送到桌面端（内容较大，未写入本机剪贴板）</string>
@@ -632,6 +633,7 @@
     <string name="sync_notice_resumed">已重新启动同步会话</string>
     <string name="sync_notice_active_direct">已通过局域网直连激活</string>
     <string name="sync_notice_active_relay">已通过中继通道激活</string>
+    <string name="sync_paused_body">打开右上角的开关即可恢复同步。暂停期间复制的内容不会自动发送。</string>
     <string name="sync_notice_paused">同步会话已暂停</string>
     <string name="sync_notice_expired_recovering">上一会话已过期，正在自动建立新会话…</string>
     <string name="sync_notice_catch_up_captured">返回前台时已补抓并同步最新剪贴板</string>

@@ -50,8 +50,7 @@ sealed interface ClipboardSyncTimelineItem {
         val byteSize: Int = 0,
         val source: ClipboardObservationSource? = null,
         val eventId: Long? = null,
-        val applyFailed: Boolean = false,
-        val applyErrorMessage: String? = null,
+        val clipboardOutcome: RemoteClipboardApplyOutcome? = null,
         val imageEvictedFromMemory: Boolean = false,
     ) : ClipboardSyncTimelineItem {
         val isOutgoing: Boolean get() = direction == SyncEventDirection.OUTGOING
@@ -65,8 +64,7 @@ sealed interface ClipboardSyncTimelineItem {
                 byteSize: Int? = null,
                 source: ClipboardObservationSource? = null,
                 eventId: Long? = null,
-                applyFailed: Boolean = false,
-                applyErrorMessage: String? = null,
+                clipboardOutcome: RemoteClipboardApplyOutcome? = null,
             ): EventItem = when (payload) {
                 is ClipboardPayload.Text -> EventItem(
                     id = id,
@@ -79,8 +77,7 @@ sealed interface ClipboardSyncTimelineItem {
                     byteSize = byteSize ?: payload.bundle.plainText.toByteArray().size,
                     source = source,
                     eventId = eventId,
-                    applyFailed = applyFailed,
-                    applyErrorMessage = applyErrorMessage,
+                    clipboardOutcome = clipboardOutcome,
                 )
 
                 is ClipboardPayload.ImagePng -> EventItem(
@@ -92,8 +89,7 @@ sealed interface ClipboardSyncTimelineItem {
                     byteSize = byteSize ?: payload.byteSize,
                     source = source,
                     eventId = eventId,
-                    applyFailed = applyFailed,
-                    applyErrorMessage = applyErrorMessage,
+                    clipboardOutcome = clipboardOutcome,
                 )
             }
         }
@@ -118,7 +114,6 @@ data class ClipboardSyncUiState(
     val sessionId: String = "",
     val phase: ClipboardSyncUiPhase = ClipboardSyncUiPhase.CONNECTING,
     val transportMode: ConnectionMode? = null,
-    val isPausedByUser: Boolean = false,
     val outboundAckUpTo: Long = 0L,
     val inboundAckUpTo: Long = 0L,
     val pendingOutboundCount: Int = 0,
@@ -129,12 +124,11 @@ data class ClipboardSyncUiState(
     val lastDiagnosticOpId: String? = null,
     val timeline: List<ClipboardSyncTimelineItem> = emptyList(),
 ) {
-    val isRunning: Boolean
-        get() = phase != ClipboardSyncUiPhase.PAUSED && phase != ClipboardSyncUiPhase.CLOSED
+    val isPausedByUser: Boolean get() = phase == ClipboardSyncUiPhase.PAUSED
+    val isRunning: Boolean get() = !isPausedByUser && phase != ClipboardSyncUiPhase.CLOSED
 
     val canReconnectNow: Boolean
-        get() = phase == ClipboardSyncUiPhase.RECONNECTING ||
-            (phase == ClipboardSyncUiPhase.CLOSED && !isPausedByUser)
+        get() = phase == ClipboardSyncUiPhase.RECONNECTING || phase == ClipboardSyncUiPhase.CLOSED
 }
 
 sealed interface ManualTextSendOutcome {

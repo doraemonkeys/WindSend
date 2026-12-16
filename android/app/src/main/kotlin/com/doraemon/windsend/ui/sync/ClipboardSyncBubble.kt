@@ -67,6 +67,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
+import com.doraemon.windsend.sync.RemoteClipboardApplyOutcome
 import com.doraemon.windsend.ui.history.InlineModalFeedback
 import com.doraemon.windsend.ui.history.InlineModalFeedbackBanner
 
@@ -186,13 +187,15 @@ internal fun ClipboardSyncEventBubble(
             }
         }
 
-        if (item.applyFailed) {
+        val outcome = item.clipboardOutcome
+        if (outcome is RemoteClipboardApplyOutcome.Failed || outcome == RemoteClipboardApplyOutcome.Skipped) {
+            val failure = outcome as? RemoteClipboardApplyOutcome.Failed
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = item.applyErrorMessage?.takeIf { it.isNotBlank() }
-                    ?: stringResource(R.string.sync_apply_failed),
+                text = if (failure == null) stringResource(R.string.sync_clipboard_unchanged)
+                    else failure.message?.takeIf { it.isNotBlank() } ?: stringResource(R.string.sync_apply_failed),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
+                color = if (failure == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(
                     start = if (isOutgoing) 0.dp else AVATAR_OFFSET_DP,
                     end = if (isOutgoing) AVATAR_OFFSET_DP else 0.dp,

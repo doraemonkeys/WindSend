@@ -32,6 +32,7 @@ sealed interface LocalClipboardCapture {
 
 sealed interface RemoteClipboardApplyOutcome {
     data class Applied(val imageUriString: String? = null) : RemoteClipboardApplyOutcome
+    data object Skipped : RemoteClipboardApplyOutcome
     data class Failed(val message: String?) : RemoteClipboardApplyOutcome
 }
 
@@ -46,6 +47,7 @@ interface ClipboardSyncLocalAdapter {
     suspend fun applyRemotePayload(
         payload: ClipboardPayload,
         htmlMode: SyncHtmlMode,
+        mayPublish: () -> Boolean,
     ): RemoteClipboardApplyOutcome
 
     /**
@@ -150,7 +152,8 @@ class AndroidClipboardSyncAdapter(
     override suspend fun applyRemotePayload(
         payload: ClipboardPayload,
         htmlMode: SyncHtmlMode,
-    ): RemoteClipboardApplyOutcome = writePayload(payload, htmlMode, REMOTE_IMAGE_FILE_NAME)
+        mayPublish: () -> Boolean,
+    ): RemoteClipboardApplyOutcome = writePayload(payload, htmlMode, REMOTE_IMAGE_FILE_NAME, mayPublish)
 
     override suspend fun mirrorManualTextSuppressed(text: String): Boolean =
         try {
@@ -162,26 +165,30 @@ class AndroidClipboardSyncAdapter(
         }
 
     override suspend fun copyTimelinePayloadSuppressed(payload: ClipboardPayload): Boolean =
-        writePayload(payload, SyncHtmlMode.FULL, TIMELINE_COPY_IMAGE_NAME) is RemoteClipboardApplyOutcome.Applied
+        writePayload(payload, SyncHtmlMode.FULL, TIMELINE_COPY_IMAGE_NAME) { true } is RemoteClipboardApplyOutcome.Applied
 
     private suspend fun writePayload(
         payload: ClipboardPayload,
         htmlMode: SyncHtmlMode,
         imageName: String,
+        mayPublish: () -> Boolean,
     ): RemoteClipboardApplyOutcome = try {
-        when (payload) {
-            is ClipboardPayload.Text -> {
+        if (!mayPublish()) RemoteClipboardApplyOutcome.Skipped else when (payload) {
+            is ClipboardPayload.Text -> withContext(mainDispatcher) {
+                if (!mayPublish()) return@withContext RemoteClipboardApplyOutcome.Skipped
                 val html = payload.bundle.html.takeIf { htmlMode == SyncHtmlMode.FULL }
-                val wrote = withContext(mainDispatcher) {
-                    clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, html)
-                }
-                if (wrote) RemoteClipboardApplyOutcome.Applied()
-                else RemoteClipboardApplyOutcome.Failed("Clipboard rejected text payload")
+                if (clipboardBridge.writeTextWithHtml(CLIP_LABEL, payload.bundle.plainText, html)) {
+                    RemoteClipboardApplyOutcome.Applied()
+                } else RemoteClipboardApplyOutcome.Failed("Clipboard rejected text payload")
             }
             is ClipboardPayload.ImagePng -> {
-                val uri = clipboardBridge.writeImageBytes(imageName, payload.bytes, MIME_PNG)
-                if (uri != null) RemoteClipboardApplyOutcome.Applied(imageUriString = uri.toString())
-                else RemoteClipboardApplyOutcome.Failed("Clipboard rejected image payload")
+                val image = clipboardBridge.prepareImage(imageName, payload.bytes, MIME_PNG)
+                withContext(mainDispatcher) {
+                    // Staging can span a complete visit to a different screen.
+                    if (!mayPublish()) return@withContext RemoteClipboardApplyOutcome.Skipped
+                    image?.publish()?.let { RemoteClipboardApplyOutcome.Applied(it) }
+                        ?: RemoteClipboardApplyOutcome.Failed("Clipboard rejected image payload")
+                }
             }
         }
     } catch (cancel: CancellationException) {

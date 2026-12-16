@@ -51,6 +51,12 @@ data class EncodedClipboardImage(
     }
 }
 
+/** Staging can suspend. Publication is synchronous on the main thread so navigation
+ * cannot interleave between the caller's final eligibility check and setPrimaryClip. */
+fun interface PreparedClipboardImage {
+    fun publish(): String?
+}
+
 interface ClipboardBridge {
     /** Takes one snapshot and resolves it without blocking the caller on content providers. */
     suspend fun readContent(): LocalClipboardContent
@@ -77,11 +83,11 @@ interface ClipboardBridge {
     /** Both values must come from the same ClipData, even if a provider suspends. */
     suspend fun readForSync(): ClipboardRead
 
-    suspend fun writeImageBytes(
+    suspend fun prepareImage(
         fileName: String,
         bytes: ByteArray,
         mimeType: String = "image/png",
-    ): Uri?
+    ): PreparedClipboardImage?
 
     suspend fun writeImageFromUri(
         sourceUri: Uri,

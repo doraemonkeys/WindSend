@@ -492,7 +492,7 @@ internal fun MainAppContent(
                     is AppRoute.ClipboardSync -> {
                         val hasDevice = devices.any { it.id == current.deviceId }
                         val controller = remember(current.deviceId, hasDevice) {
-                            if (hasDevice) graph.acquireClipboardSync(current.deviceId) else null
+                            if (hasDevice) graph.clipboardSyncStore.acquire(current.deviceId) else null
                         }
                         ClipboardSyncScreen(
                             controller = controller,
