@@ -227,10 +227,7 @@ internal fun HistoryDetailSheet(
                         val opId = entry.diagnosticOpId
                         if (!opId.isNullOrBlank() && onOpenDiagnostics != null) {
                             AssistChip(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenDiagnostics(opId)
-                                },
+                                onClick = { onOpenDiagnostics(opId) },
                                 leadingIcon = {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_bug_report),
@@ -289,10 +286,7 @@ internal fun HistoryDetailSheet(
                         onPrimary = {
                             when (primary) {
                                 is HistoryDetailPrimaryAction.CopyText -> onCopyDisplayedText(primary.content)
-                                HistoryDetailPrimaryAction.ResendToDevice -> {
-                                    onDismiss()
-                                    onResend(entry)
-                                }
+                                HistoryDetailPrimaryAction.ResendToDevice -> onResend(entry)
                                 else -> onPrimaryAction(entry)
                             }
                         },
@@ -311,10 +305,7 @@ internal fun HistoryDetailSheet(
                 ) {
                     if (actionPlan.showSeparateResendButton) {
                         OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onResend(entry)
-                            },
+                            onClick = { onResend(entry) },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
@@ -327,10 +318,7 @@ internal fun HistoryDetailSheet(
                         }
                     }
                     TextButton(
-                        onClick = {
-                            onDismiss()
-                            onDelete(entry)
-                        },
+                        onClick = { onDelete(entry) },
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Delete,

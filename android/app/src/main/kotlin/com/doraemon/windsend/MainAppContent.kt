@@ -408,13 +408,12 @@ internal fun MainAppContent(
 
                     is AppRoute.TransferHistory -> HistoryScreen(
                         repository = graph.transferHistory,
-                        // AnimatedContent retains outgoing screens. Cancel a pending lookup on exit
-                        // so completing it cannot navigate back to history after the user has left.
-                        incomingOpId = current.incomingOpId.takeIf { route == current },
+                        diagnostics = graph.diagnostics,
+                        isCurrentRoute = route == current,
+                        incomingOpId = current.incomingOpId,
                         onIncomingHandled = { onRouteChange(current.copy(incomingOpId = null)) },
                         settings = settings,
                         devices = devices,
-                        nextDiagnosticOpId = graph.diagnostics::nextOperationId,
                         onRecordActionFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
                         },
