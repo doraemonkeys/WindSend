@@ -274,6 +274,7 @@ internal fun HistoryScreen(
     Scaffold(
         topBar = {
             HistoryTopBar(
+                interactions = interactions,
                 searchActive = searchActive,
                 rawSearchQuery = rawSearchQuery,
                 searchFocusRequester = searchFocusRequester,
@@ -314,6 +315,7 @@ internal fun HistoryScreen(
             }
 
             HistoryFilterBar(
+                interactions = interactions,
                 directionFilter = directionFilter,
                 peerFilterId = peerFilterId,
                 distinctPeers = distinctPeers,
@@ -393,7 +395,7 @@ internal fun HistoryScreen(
                                         entry = entry,
                                         peerDisplayName = entry.resolvePeerDisplayName(devicesById),
                                         onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                        onOpenDetail = interactions::openFromList,
+                                        interactions = interactions,
                                         onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                         onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                         onShare = { actions.shareEntry(it, ::postToastMessage) },
@@ -401,7 +403,6 @@ internal fun HistoryScreen(
                                         onTogglePin = { item ->
                                             scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                         },
-                                        onRequestDelete = { interactions.show(HistoryInteraction.Delete(it.id)) },
                                         modifier = Modifier.animateItem(),
                                     )
                                 }
@@ -420,7 +421,7 @@ internal fun HistoryScreen(
                                     entry = entry,
                                     peerDisplayName = entry.resolvePeerDisplayName(devicesById),
                                     onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
-                                    onOpenDetail = interactions::openFromList,
+                                    interactions = interactions,
                                     onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
                                     onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
                                     onShare = { actions.shareEntry(it, ::postToastMessage) },
@@ -428,7 +429,6 @@ internal fun HistoryScreen(
                                     onTogglePin = { item ->
                                         scope.launch { repository.setPinned(item.id, !item.isPinned) }
                                     },
-                                    onRequestDelete = { interactions.show(HistoryInteraction.Delete(it.id)) },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -517,7 +517,7 @@ internal fun HistoryScreen(
     }
 
     when (val modal = interactions.current) {
-        HistoryInteraction.Browsing, is HistoryInteraction.Detail -> Unit
+        HistoryInteraction.Browsing, is HistoryInteraction.Detail, is HistoryInteraction.Menu -> Unit
         is HistoryInteraction.Lookup -> LaunchedEffect(modal) {
             interactions.resolve(
                 request = modal,
@@ -637,13 +637,12 @@ private fun CenteredHistoryItem(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
     onPrimaryAction: (TransferHistoryEntry) -> Unit,
-    onOpenDetail: (TransferHistoryEntry) -> Unit,
+    interactions: HistoryInteractions,
     onOpenSavedFolder: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
     onShare: (TransferHistoryEntry) -> Unit,
     onResend: (TransferHistoryEntry) -> Unit,
     onTogglePin: (TransferHistoryEntry) -> Unit,
-    onRequestDelete: (TransferHistoryEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -651,13 +650,21 @@ private fun CenteredHistoryItem(
             entry = entry,
             peerDisplayName = peerDisplayName,
             onPrimaryAction = onPrimaryAction,
-            onOpenDetail = onOpenDetail,
-            onOpenSavedFolder = onOpenSavedFolder,
+            onOpenDetail = interactions::openFromList,
             onOpenFileItem = onOpenFileItem,
-            onShare = onShare,
-            onResend = onResend,
-            onTogglePin = onTogglePin,
-            onRequestDelete = onRequestDelete,
+            trailingControls = {
+                CardTrailingControls(
+                    entry = entry,
+                    interactions = interactions,
+                    onOpenDetail = { interactions.openFromList(entry) },
+                    onPrimaryAction = { onPrimaryAction(entry) },
+                    onOpenSavedFolder = { onOpenSavedFolder(entry) },
+                    onShare = { onShare(entry) },
+                    onResend = { onResend(entry) },
+                    onTogglePin = { onTogglePin(entry) },
+                    onRequestDelete = { interactions.show(HistoryInteraction.Delete(entry.id)) },
+                )
+            },
             modifier = Modifier.centeredMaxContentWidth(),
         )
     }

@@ -40,7 +40,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,9 +74,38 @@ import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 
+@Composable
+private fun HistoryDropdownMenu(
+    interactions: HistoryInteractions,
+    anchor: HistoryMenuAnchor,
+    trigger: @Composable (open: () -> Unit) -> Unit,
+    content: @Composable (select: (() -> Unit) -> Unit) -> Unit,
+) {
+    // Other rows needn't recompose when the active interaction changes elsewhere.
+    val owner = remember(interactions, anchor) {
+        derivedStateOf { interactions.menuAt(anchor) }
+    }.value
+    if (owner != null) {
+        // A lazy row or filter can disappear while its popup is open.
+        DisposableEffect(interactions, owner) {
+            onDispose { interactions.dismiss(owner) }
+        }
+    }
+    Box {
+        trigger { interactions.openMenu(anchor) }
+        DropdownMenu(
+            expanded = owner != null,
+            onDismissRequest = { if (owner != null) interactions.dismiss(owner) },
+        ) {
+            content { action -> if (owner != null) interactions.selectMenuItem(owner, action) }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HistoryTopBar(
+    interactions: HistoryInteractions,
     searchActive: Boolean,
     rawSearchQuery: String,
     searchFocusRequester: FocusRequester,
@@ -85,8 +116,6 @@ internal fun HistoryTopBar(
     onRequestCleanup: () -> Unit,
     onRequestClear: () -> Unit,
 ) {
-    var showTopMenu by remember { mutableStateOf(false) }
-
     TopAppBar(
         title = {
             if (searchActive) {
@@ -145,47 +174,41 @@ internal fun HistoryTopBar(
                         contentDescription = stringResource(R.string.history_search),
                     )
                 }
-                Box {
-                    IconButton(onClick = { showTopMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.history_more_actions),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showTopMenu,
-                        onDismissRequest = { showTopMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.history_menu_cleanup)) },
-                            leadingIcon = {
-                                Icon(painterResource(R.drawable.ic_cleaning_services), contentDescription = null)
-                            },
-                            onClick = {
-                                showTopMenu = false
-                                onRequestCleanup()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = stringResource(R.string.history_menu_clear),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_delete_sweep),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            onClick = {
-                                showTopMenu = false
-                                onRequestClear()
-                            },
-                        )
-                    }
+                HistoryDropdownMenu(
+                    interactions = interactions,
+                    anchor = HistoryMenuAnchor.Toolbar,
+                    trigger = { open ->
+                        IconButton(onClick = open) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.history_more_actions),
+                            )
+                        }
+                    },
+                ) { select ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.history_menu_cleanup)) },
+                        leadingIcon = {
+                            Icon(painterResource(R.drawable.ic_cleaning_services), contentDescription = null)
+                        },
+                        onClick = { select(onRequestCleanup) },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.history_menu_clear),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_delete_sweep),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = { select(onRequestClear) },
+                    )
                 }
             }
         },
@@ -194,6 +217,7 @@ internal fun HistoryTopBar(
 
 @Composable
 internal fun HistoryFilterBar(
+    interactions: HistoryInteractions,
     directionFilter: HistoryDirectionFilter,
     peerFilterId: String?,
     distinctPeers: List<HistoryPeerOption>,
@@ -202,8 +226,6 @@ internal fun HistoryFilterBar(
     onPeerFilterChange: (String?) -> Unit,
     onResetBarFilters: () -> Unit,
 ) {
-    var showDeviceFilterMenu by remember { mutableStateOf(false) }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -249,57 +271,51 @@ internal fun HistoryFilterBar(
         }
 
         if (distinctPeers.isNotEmpty()) {
-            Box {
-                val selectedPeerLabel = peerFilterId?.let { id ->
-                    distinctPeers.firstOrNull { it.deviceId == id }?.resolveDisplayName(devicesById)
-                        ?: devicesById[id]?.name
-                        ?: id
-                } ?: stringResource(R.string.history_filter_device_all)
-                FilterChip(
-                    selected = peerFilterId != null,
-                    onClick = { showDeviceFilterMenu = true },
-                    leadingIcon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_devices),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = selectedPeerLabel,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-                DropdownMenu(
-                    expanded = showDeviceFilterMenu,
-                    onDismissRequest = { showDeviceFilterMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.history_filter_device_all)) },
-                        onClick = {
-                            showDeviceFilterMenu = false
-                            onPeerFilterChange(null)
+            val selectedPeerLabel = peerFilterId?.let { id ->
+                distinctPeers.firstOrNull { it.deviceId == id }?.resolveDisplayName(devicesById)
+                    ?: devicesById[id]?.name
+                    ?: id
+            } ?: stringResource(R.string.history_filter_device_all)
+            HistoryDropdownMenu(
+                interactions = interactions,
+                anchor = HistoryMenuAnchor.DeviceFilter,
+                trigger = { open ->
+                    FilterChip(
+                        selected = peerFilterId != null,
+                        onClick = open,
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_devices),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = selectedPeerLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         },
                     )
-                    HorizontalDivider()
-                    distinctPeers.forEach { peer ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = peer.resolveDisplayName(devicesById),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            onClick = {
-                                showDeviceFilterMenu = false
-                                onPeerFilterChange(peer.deviceId)
-                            },
-                        )
-                    }
+                },
+            ) { select ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.history_filter_device_all)) },
+                    onClick = { select { onPeerFilterChange(null) } },
+                )
+                HorizontalDivider()
+                distinctPeers.forEach { peer ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = peer.resolveDisplayName(devicesById),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = { select { onPeerFilterChange(peer.deviceId) } },
+                    )
                 }
             }
         }
@@ -551,11 +567,10 @@ internal fun MetadataRow(
 @Composable
 internal fun CardTrailingControls(
     entry: TransferHistoryEntry,
-    showMenu: Boolean,
-    onShowMenuChanged: (Boolean) -> Unit,
+    interactions: HistoryInteractions,
     onOpenDetail: () -> Unit,
     onPrimaryAction: () -> Unit,
-    onOpenSavedFolder: (() -> Unit)? = null,
+    onOpenSavedFolder: () -> Unit,
     onShare: () -> Unit,
     onResend: () -> Unit,
     onTogglePin: () -> Unit,
@@ -581,122 +596,102 @@ internal fun CardTrailingControls(
                 modifier = Modifier.size(18.dp),
             )
         }
-        Box {
-            IconButton(
-                onClick = { onShowMenuChanged(true) },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = stringResource(R.string.history_more_actions),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+        HistoryDropdownMenu(
+            interactions = interactions,
+            anchor = HistoryMenuAnchor.Entry(entry.id),
+            trigger = { open ->
+                IconButton(
+                    onClick = open,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = stringResource(R.string.history_more_actions),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            },
+        ) { select ->
+            val primaryLabelRes = when (entry.contentType) {
+                HistoryContentType.TEXT -> R.string.history_action_copy
+                HistoryContentType.IMAGE -> R.string.history_action_preview
+                HistoryContentType.FILE -> R.string.history_action_open
+                HistoryContentType.BATCH -> R.string.history_action_details
+            }
+            val primaryIconRes = when (entry.contentType) {
+                HistoryContentType.TEXT -> R.drawable.ic_content_copy
+                HistoryContentType.IMAGE -> R.drawable.ic_image
+                HistoryContentType.FILE -> R.drawable.ic_open_in_new
+                HistoryContentType.BATCH -> R.drawable.ic_description
+            }
+            val isBatch = entry.contentType == HistoryContentType.BATCH
+            DropdownMenuItem(
+                text = { Text(stringResource(primaryLabelRes)) },
+                leadingIcon = { Icon(painterResource(primaryIconRes), contentDescription = null) },
+                onClick = { select(if (isBatch) onOpenDetail else onPrimaryAction) },
+            )
+            if (!isBatch) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.history_action_details)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_description), contentDescription = null) },
+                    onClick = { select(onOpenDetail) },
                 )
             }
-            DropdownMenu(
-                expanded = showMenu,
-                onDismissRequest = { onShowMenuChanged(false) },
-            ) {
-                val primaryLabelRes = when (entry.contentType) {
-                    HistoryContentType.TEXT -> R.string.history_action_copy
-                    HistoryContentType.IMAGE -> R.string.history_action_preview
-                    HistoryContentType.FILE -> R.string.history_action_open
-                    HistoryContentType.BATCH -> R.string.history_action_details
-                }
-                val primaryIconRes = when (entry.contentType) {
-                    HistoryContentType.TEXT -> R.drawable.ic_content_copy
-                    HistoryContentType.IMAGE -> R.drawable.ic_image
-                    HistoryContentType.FILE -> R.drawable.ic_open_in_new
-                    HistoryContentType.BATCH -> R.drawable.ic_description
-                }
+            if (HistoryActionPolicy.supportsOpenSavedFolder(entry)) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(primaryLabelRes)) },
-                    leadingIcon = { Icon(painterResource(primaryIconRes), contentDescription = null) },
-                    onClick = {
-                        onShowMenuChanged(false)
-                        onPrimaryAction()
-                    },
-                )
-                if (entry.contentType != HistoryContentType.BATCH) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.history_action_details)) },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_description), contentDescription = null) },
-                        onClick = {
-                            onShowMenuChanged(false)
-                            onOpenDetail()
-                        },
-                    )
-                }
-                if (HistoryActionPolicy.supportsOpenSavedFolder(entry) && onOpenSavedFolder != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.history_action_open_folder)) },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null) },
-                        onClick = {
-                            onShowMenuChanged(false)
-                            onOpenSavedFolder()
-                        },
-                    )
-                }
-                if (HistoryActionPolicy.supportsSystemShare(entry)) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.history_action_share)) },
-                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                        onClick = {
-                            onShowMenuChanged(false)
-                            onShare()
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.history_action_resend)) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
-                    onClick = {
-                        onShowMenuChanged(false)
-                        onResend()
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            stringResource(
-                                if (entry.isPinned) R.string.history_action_unpin else R.string.history_action_pin,
-                            ),
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            painterResource(
-                                if (entry.isPinned) R.drawable.ic_push_pin else R.drawable.ic_push_pin_outlined,
-                            ),
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = {
-                        onShowMenuChanged(false)
-                        onTogglePin()
-                    },
-                )
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(R.string.history_action_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    onClick = {
-                        onShowMenuChanged(false)
-                        onRequestDelete()
-                    },
+                    text = { Text(stringResource(R.string.history_action_open_folder)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null) },
+                    onClick = { select(onOpenSavedFolder) },
                 )
             }
+            if (HistoryActionPolicy.supportsSystemShare(entry)) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.history_action_share)) },
+                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                    onClick = { select(onShare) },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.history_action_resend)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_send), contentDescription = null) },
+                onClick = { select(onResend) },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(
+                            if (entry.isPinned) R.string.history_action_unpin else R.string.history_action_pin,
+                        ),
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        painterResource(
+                            if (entry.isPinned) R.drawable.ic_push_pin else R.drawable.ic_push_pin_outlined,
+                        ),
+                        contentDescription = null,
+                    )
+                },
+                onClick = { select(onTogglePin) },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.history_action_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+                onClick = { select(onRequestDelete) },
+            )
         }
     }
 }

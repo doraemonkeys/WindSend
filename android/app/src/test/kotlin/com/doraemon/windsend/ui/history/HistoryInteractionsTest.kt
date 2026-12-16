@@ -28,6 +28,80 @@ class HistoryInteractionsTest {
     private val image = HistoryFileItem(name = "sample.png")
 
     @Test
+    fun openingNotificationRetiresEveryMenuBeforeLookupAndAfterClosingDetail() = runTest {
+        val anchors = listOf(
+            HistoryMenuAnchor.Entry(first.id),
+            HistoryMenuAnchor.Toolbar,
+            HistoryMenuAnchor.DeviceFilter,
+        )
+        for (anchor in anchors) {
+            history.openMenu(anchor)
+            val old = requireNotNull(history.menuAt(anchor))
+            assertSame(Browsing, rotate().current)
+
+            val request = Lookup.Incoming("second")
+            history.show(request)
+            assertNull(history.menuAt(anchor))
+            history.selectMenuItem(old) { error("Old menu fired during lookup") }
+            history.resolveIncoming(request) { second }
+            assertSame(second, history.detail?.entry)
+            assertFalse(history.dismiss(old))
+
+            history.dismiss(requireNotNull(history.detail))
+            assertSame(Browsing, history.current)
+            assertNull(history.menuAt(anchor))
+            history.selectMenuItem(old) { error("Old menu fired after returning to the list") }
+        }
+    }
+
+    @Test
+    fun menuSelectionBelongsToOneOpeningEvenWhenTheSameRowIsReopened() {
+        val anchor = HistoryMenuAnchor.Entry(first.id)
+        history.openMenu(anchor)
+        val old = requireNotNull(history.menuAt(anchor))
+        assertTrue(history.dismiss(old))
+        history.openMenu(anchor)
+        val reopened = requireNotNull(history.menuAt(anchor))
+
+        assertFalse(history.dismiss(old))
+        history.selectMenuItem(old) { error("Stale click") }
+        val confirm = HistoryInteraction.Delete(first.id)
+        history.selectMenuItem(reopened) { history.show(confirm) }
+        history.selectMenuItem(reopened) { error("Duplicate click") }
+        assertFalse(history.dismiss(reopened))
+        assertSame(confirm, history.current)
+    }
+
+    @Test
+    fun listRefreshKeepsTheMenuOnItsRowUntilAnotherSelection() = runTest {
+        history.openMenu(HistoryMenuAnchor.Entry(first.id))
+        val menu = requireNotNull(history.menuAt(HistoryMenuAnchor.Entry(first.id)))
+        history.refreshDetail(null, listOf(second, first.copy(isPinned = true))) { error("No detail to load") }
+        assertSame(menu, history.menuAt(HistoryMenuAnchor.Entry(first.id)))
+        assertNull(history.menuAt(HistoryMenuAnchor.Entry(second.id)))
+
+        history.openFromList(second)
+        history.selectMenuItem(menu) { error("Old row action") }
+        assertSame(second, history.detail?.entry)
+    }
+
+    @Test
+    fun menuOpenedDuringLookupWinsAndConsumesItsSelectionOnce() = runTest {
+        val request = Lookup.Incoming("first")
+        history.show(request)
+        history.resolveIncoming(request) {
+            history.openMenu(HistoryMenuAnchor.DeviceFilter)
+            first
+        }
+
+        val filter = requireNotNull(history.menuAt(HistoryMenuAnchor.DeviceFilter))
+        var selections = 0
+        repeat(2) { history.selectMenuItem(filter) { selections++ } }
+        assertEquals(1, selections)
+        assertSame(Browsing, history.current)
+    }
+
+    @Test
     fun notificationInvalidatesEveryPendingActionEvenBeforeLookupFinishes() = runTest {
         for (pending in listOf(
             HistoryInteraction.Delete(first.id),

@@ -62,16 +62,11 @@ internal fun HistoryItemCard(
     peerDisplayName: String,
     onPrimaryAction: (TransferHistoryEntry) -> Unit,
     onOpenDetail: (TransferHistoryEntry) -> Unit,
-    onOpenSavedFolder: (TransferHistoryEntry) -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
-    onShare: (TransferHistoryEntry) -> Unit,
-    onResend: (TransferHistoryEntry) -> Unit,
-    onTogglePin: (TransferHistoryEntry) -> Unit,
-    onRequestDelete: (TransferHistoryEntry) -> Unit,
+    trailingControls: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    var showMenu by remember { mutableStateOf(false) }
     var batchExpanded by remember(entry.id) { mutableStateOf(false) }
 
     OutlinedCard(
@@ -104,58 +99,16 @@ internal fun HistoryItemCard(
                 ),
         ) {
             when (entry.contentType) {
-                HistoryContentType.TEXT -> TextCardBody(
-                    entry = entry,
-                    peerDisplayName = peerDisplayName,
-                    showMenu = showMenu,
-                    onShowMenuChanged = { showMenu = it },
-                    onOpenDetail = { onOpenDetail(entry) },
-                    onPrimaryAction = { onPrimaryAction(entry) },
-                    onShare = { onShare(entry) },
-                    onResend = { onResend(entry) },
-                    onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { onRequestDelete(entry) },
-                )
-
-                HistoryContentType.IMAGE -> ImageCardBody(
-                    entry = entry,
-                    peerDisplayName = peerDisplayName,
-                    showMenu = showMenu,
-                    onShowMenuChanged = { showMenu = it },
-                    onOpenDetail = { onOpenDetail(entry) },
-                    onPrimaryAction = { onPrimaryAction(entry) },
-                    onShare = { onShare(entry) },
-                    onResend = { onResend(entry) },
-                    onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { onRequestDelete(entry) },
-                )
-
-                HistoryContentType.FILE -> SingleFileCardBody(
-                    entry = entry,
-                    peerDisplayName = peerDisplayName,
-                    showMenu = showMenu,
-                    onShowMenuChanged = { showMenu = it },
-                    onOpenDetail = { onOpenDetail(entry) },
-                    onPrimaryAction = { onPrimaryAction(entry) },
-                    onShare = { onShare(entry) },
-                    onResend = { onResend(entry) },
-                    onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { onRequestDelete(entry) },
-                )
-
+                HistoryContentType.TEXT -> TextCardBody(entry, peerDisplayName, trailingControls)
+                HistoryContentType.IMAGE -> ImageCardBody(entry, peerDisplayName, trailingControls)
+                HistoryContentType.FILE -> SingleFileCardBody(entry, peerDisplayName, trailingControls)
                 HistoryContentType.BATCH -> BatchCardBody(
                     entry = entry,
                     peerDisplayName = peerDisplayName,
                     expanded = batchExpanded,
-                    showMenu = showMenu,
-                    onShowMenuChanged = { showMenu = it },
                     onOpenDetail = { onOpenDetail(entry) },
-                    onOpenSavedFolder = { onOpenSavedFolder(entry) },
                     onOpenFileItem = onOpenFileItem,
-                    onShare = { onShare(entry) },
-                    onResend = { onResend(entry) },
-                    onTogglePin = { onTogglePin(entry) },
-                    onRequestDelete = { onRequestDelete(entry) },
+                    trailingControls = trailingControls,
                 )
             }
         }
@@ -166,14 +119,7 @@ internal fun HistoryItemCard(
 private fun TextCardBody(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
-    showMenu: Boolean,
-    onShowMenuChanged: (Boolean) -> Unit,
-    onOpenDetail: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onShare: () -> Unit,
-    onResend: () -> Unit,
-    onTogglePin: () -> Unit,
-    onRequestDelete: () -> Unit,
+    trailingControls: @Composable () -> Unit,
 ) {
     Column(modifier = Modifier.padding(14.dp)) {
         Row(
@@ -213,17 +159,7 @@ private fun TextCardBody(
                 Spacer(modifier = Modifier.height(2.dp))
                 MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
             }
-            CardTrailingControls(
-                entry = entry,
-                showMenu = showMenu,
-                onShowMenuChanged = onShowMenuChanged,
-                onOpenDetail = onOpenDetail,
-                onPrimaryAction = onPrimaryAction,
-                onShare = onShare,
-                onResend = onResend,
-                onTogglePin = onTogglePin,
-                onRequestDelete = onRequestDelete,
-            )
+            trailingControls()
         }
         Spacer(modifier = Modifier.height(10.dp))
         Surface(
@@ -251,14 +187,7 @@ private fun TextCardBody(
 private fun ImageCardBody(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
-    showMenu: Boolean,
-    onShowMenuChanged: (Boolean) -> Unit,
-    onOpenDetail: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onShare: () -> Unit,
-    onResend: () -> Unit,
-    onTogglePin: () -> Unit,
-    onRequestDelete: () -> Unit,
+    trailingControls: @Composable () -> Unit,
 ) {
     val file = entry.filesPayload.firstItem
     Row(
@@ -289,17 +218,7 @@ private fun ImageCardBody(
             Spacer(modifier = Modifier.height(4.dp))
             MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
         }
-        CardTrailingControls(
-            entry = entry,
-            showMenu = showMenu,
-            onShowMenuChanged = onShowMenuChanged,
-            onOpenDetail = onOpenDetail,
-            onPrimaryAction = onPrimaryAction,
-            onShare = onShare,
-            onResend = onResend,
-            onTogglePin = onTogglePin,
-            onRequestDelete = onRequestDelete,
-        )
+        trailingControls()
     }
 }
 
@@ -307,14 +226,7 @@ private fun ImageCardBody(
 private fun SingleFileCardBody(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
-    showMenu: Boolean,
-    onShowMenuChanged: (Boolean) -> Unit,
-    onOpenDetail: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onShare: () -> Unit,
-    onResend: () -> Unit,
-    onTogglePin: () -> Unit,
-    onRequestDelete: () -> Unit,
+    trailingControls: @Composable () -> Unit,
 ) {
     val file = entry.filesPayload.firstItem
     Row(
@@ -363,17 +275,7 @@ private fun SingleFileCardBody(
             Spacer(modifier = Modifier.height(4.dp))
             MetadataRow(entry = entry, peerDisplayName = peerDisplayName)
         }
-        CardTrailingControls(
-            entry = entry,
-            showMenu = showMenu,
-            onShowMenuChanged = onShowMenuChanged,
-            onOpenDetail = onOpenDetail,
-            onPrimaryAction = onPrimaryAction,
-            onShare = onShare,
-            onResend = onResend,
-            onTogglePin = onTogglePin,
-            onRequestDelete = onRequestDelete,
-        )
+        trailingControls()
     }
 }
 
@@ -382,15 +284,9 @@ private fun BatchCardBody(
     entry: TransferHistoryEntry,
     peerDisplayName: String,
     expanded: Boolean,
-    showMenu: Boolean,
-    onShowMenuChanged: (Boolean) -> Unit,
     onOpenDetail: () -> Unit,
-    onOpenSavedFolder: () -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
-    onShare: () -> Unit,
-    onResend: () -> Unit,
-    onTogglePin: () -> Unit,
-    onRequestDelete: () -> Unit,
+    trailingControls: @Composable () -> Unit,
 ) {
     val resources = LocalResources.current
     val payload = entry.filesPayload
@@ -449,18 +345,7 @@ private fun BatchCardBody(
                     .size(22.dp)
                     .graphicsLayer { rotationZ = chevronRotation },
             )
-            CardTrailingControls(
-                entry = entry,
-                showMenu = showMenu,
-                onShowMenuChanged = onShowMenuChanged,
-                onOpenDetail = onOpenDetail,
-                onPrimaryAction = onOpenDetail,
-                onOpenSavedFolder = onOpenSavedFolder,
-                onShare = onShare,
-                onResend = onResend,
-                onTogglePin = onTogglePin,
-                onRequestDelete = onRequestDelete,
-            )
+            trailingControls()
         }
 
         AnimatedVisibility(visible = expanded && payload.items.isNotEmpty()) {

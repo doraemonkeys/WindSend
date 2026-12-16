@@ -13,9 +13,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal sealed class HistoryMenuAnchor(val traceName: String) {
+    data object Toolbar : HistoryMenuAnchor("toolbar_menu")
+    data object DeviceFilter : HistoryMenuAnchor("device_filter_menu")
+    data class Entry(val entryId: Long) : HistoryMenuAnchor("entry_menu")
+}
+
 // Each opening owns its callbacks. Even reopening the same record must invalidate old work.
 internal sealed class HistoryInteraction(val traceName: String) {
     data object Browsing : HistoryInteraction("browsing")
+    class Menu(val anchor: HistoryMenuAnchor) : HistoryInteraction(anchor.traceName)
     sealed class Lookup(traceName: String) : HistoryInteraction(traceName) {
         class Incoming(val opId: String) : Lookup("incoming")
         class Restore(val entryId: Long) : Lookup("restore")
@@ -73,6 +80,17 @@ internal class HistoryInteractions(
             )
         }
         current = next
+    }
+
+    fun openMenu(anchor: HistoryMenuAnchor) = show(HistoryInteraction.Menu(anchor))
+
+    fun menuAt(anchor: HistoryMenuAnchor): HistoryInteraction.Menu? =
+        (current as? HistoryInteraction.Menu)?.takeIf { it.anchor == anchor }
+
+    // The popup can still receive clicks during its exit animation, even after a new opening
+    // at the same anchor. Only the opening that rendered the item can authorize its action.
+    fun selectMenuItem(owner: HistoryInteraction.Menu, action: () -> Unit) {
+        if (dismiss(owner)) action()
     }
 
     fun openFromList(entry: TransferHistoryEntry) =
