@@ -205,8 +205,6 @@ internal fun DeviceSettingsScreen(
                         trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
                     )
                     HorizontalDivider()
-                    ShortcutSettingsRow(shortcuts, device = device)
-                    HorizontalDivider()
                     ListItem(
                         modifier = Modifier.clickable { activeFieldDialog = InlineFieldEdit.HOST },
                         colors = listItemColorsForEnabled(true),
@@ -447,6 +445,7 @@ internal fun DeviceSettingsScreen(
                     )
                 }
 
+                SettingsSectionCard { ShortcutSettingsRow(shortcuts, existingDevices, device) }
                 SectionHeader(stringResource(R.string.device_settings_section_actions))
                 SettingsSectionCard {
                     SwitchSettingRow(

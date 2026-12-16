@@ -37,7 +37,6 @@ class MainActionSessionTest {
     private fun session(
         copy: suspend (ClipboardRequest) -> ClipboardActionResult = { error("unexpected copy") },
         push: suspend (String) -> ClipboardActionResult = { error("unexpected push") },
-        routeCompletion: (TransferHandle) -> Unit = { error("unexpected transfer") },
         swap: suspend (ClipboardRequest) -> ClipboardReceipt = { error("unexpected swap") },
         ping: suspend (String) -> Unit = { error("unexpected ping") },
         clipboard: RemoteClipboard = RemoteClipboard { _, _ -> error("unexpected publish") },
@@ -47,7 +46,7 @@ class MainActionSessionTest {
                 TransferDirection.DOWNLOAD -> copy(request)
                 TransferDirection.UPLOAD -> push(request.deviceId)
             }
-        }, routeCompletion, swap, ping, clipboard, Dispatchers.Unconfined,
+        }, swap, ping, clipboard, Dispatchers.Unconfined,
     ) { now }
 
     @Test
@@ -146,12 +145,10 @@ class MainActionSessionTest {
         val wait = CompletableDeferred<Unit>()
         val offline = IOException("offline")
         val handle = TransferHandle(TransferId("file"), {}, CompletableDeferred())
-        val routed = mutableListOf<TransferHandle>()
         val actions = session(
             ping = { wait.await() },
             copy = { throw offline },
             push = { ClipboardActionResult.Transfer(handle) },
-            routeCompletion = { routed += it },
         )
         actions.start(other, HomeAction.PING)
         actions.start(peer, HomeAction.COPY)
@@ -167,7 +164,6 @@ class MainActionSessionTest {
         actions.start(peer, HomeAction.PUSH)
         assertNull(actions.runningAction(peer.id))
         assertSame(ping, actions.feedback)
-        assertEquals(listOf(handle), routed)
         actions.close()
     }
 

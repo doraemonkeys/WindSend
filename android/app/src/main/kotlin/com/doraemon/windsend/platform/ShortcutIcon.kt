@@ -9,6 +9,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 
 private const val ADAPTIVE_ICON_DP = 108
+// Direct Share publishes a batch of small badges. Keep its raster budget independent
+// of the density-scaled artwork requested for individual home screen icons.
+internal const val SHARE_BADGE_PX = 108
 private const val GLYPH_RATIO = 0.44f
 
 // Launchers and the Sharesheet apply their own masks. Keep the glyph inside the safe zone.
@@ -16,8 +19,9 @@ internal fun Context.shortcutSymbolBitmap(
     @DrawableRes glyph: Int,
     @ColorInt background: Int,
     @ColorInt foreground: Int,
+    sizePx: Int = adaptiveIconSizePx(),
 ): Bitmap {
-    val bitmap = shortcutBackground(background)
+    val bitmap = shortcutBackground(background, sizePx)
     val canvas = Canvas(bitmap)
     val iconSize = bitmap.width
     val size = (iconSize * GLYPH_RATIO).toInt()
@@ -30,7 +34,7 @@ internal fun Context.shortcutSymbolBitmap(
     return bitmap
 }
 
-internal fun Context.shortcutBackground(@ColorInt color: Int): Bitmap {
-    val size = (ADAPTIVE_ICON_DP * resources.displayMetrics.density).toInt()
-    return createBitmap(size, size).apply { eraseColor(color) }
-}
+private fun Context.adaptiveIconSizePx() = (ADAPTIVE_ICON_DP * resources.displayMetrics.density).toInt()
+
+internal fun Context.shortcutBackground(@ColorInt color: Int, sizePx: Int = adaptiveIconSizePx()): Bitmap =
+    createBitmap(sizePx, sizePx).apply { eraseColor(color) }

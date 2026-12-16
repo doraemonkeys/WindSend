@@ -734,7 +734,7 @@ class TransferCoordinatorTest {
             val uploadOutcome = coordinator.startUpload(
                 deviceId = dev.id,
                 operation = DiagnosticOperationContext("op-up-hist"),
-                emitGlobalCompletionEvent = false,
+                completion = CompletionDestination.CALLER,
                 resolveBatch = { ResolvedUploadBatch(singleFilePlan("notes.txt", ByteArray(512))) },
             ).awaitOutcome()
             assertTrue(uploadOutcome is TransferOutcome.Success)

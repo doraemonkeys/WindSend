@@ -3,6 +3,7 @@ package com.doraemon.windsend.share
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppGraph
+import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferHandle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,7 +26,7 @@ internal class AppShareTransport(private val graph: AppGraph) : ShareTransport {
         graph.startFileUpload(
             deviceId = deviceId,
             uris = files.uris,
-            emitGlobalCompletionEvent = false,
+            completion = CompletionDestination.CALLER,
             operation = operation,
         )
 }

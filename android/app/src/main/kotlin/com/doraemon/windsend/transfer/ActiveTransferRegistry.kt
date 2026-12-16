@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 
 /**
@@ -17,6 +18,40 @@ class ActiveTransferRegistry {
     private val states = MutableStateFlow<Map<String, ActiveTransferState>>(emptyMap())
     val activeTransfers: StateFlow<Map<String, ActiveTransferState>> = states.asStateFlow()
 
+    // A clipboard response may still be text. Keep service membership separate from
+    // device file slots so waiting for it cannot reject a simultaneous file transfer.
+    private val preparations = mutableMapOf<TransferId, Entry>()
+    private val preparing = MutableStateFlow<Map<TransferId, ActiveTransferState>>(emptyMap())
+    internal val serviceChanges = combine(activeTransfers, preparing) { _, _ -> Unit }
+
+    private fun currentSessionId() = jobs.values.firstOrNull()?.sessionId ?: preparations.values.firstOrNull()?.sessionId
+
+    private fun serviceTransfers(): Collection<ActiveTransferState> =
+        if (preparing.value.isEmpty()) states.value.values else states.value.values + preparing.value.values
+
+    internal fun trackPreparation(state: ActiveTransferState, job: Job, onReleased: () -> Unit): () -> Unit {
+        val id = state.transferId
+        synchronized(lock) {
+            val session = currentSessionId() ?: ForegroundSessionId(id.value)
+            preparations[id] = Entry(id, session, job, ReadGrantCandidates.None)
+            preparing.value += id to state
+        }
+        // A file transfer claims its own slot before this job returns. The foreground
+        // service therefore retains its session across the response/transfer boundary.
+        fun release() {
+            synchronized(lock) {
+                if (preparations.remove(id) == null) return
+                preparing.value -= id
+            }
+            onReleased()
+        }
+        val subscription = job.invokeOnCompletion { release() }
+        return {
+            subscription.dispose()
+            release()
+        }
+    }
+
     internal fun claim(
         initial: ActiveTransferState,
         readGrants: ReadGrantCandidates,
@@ -25,7 +60,7 @@ class ActiveTransferRegistry {
         if (initial.deviceId in jobs) return null
         // The first UUID is already unique across idle gaps. Its session outlives that
         // transfer if other devices are still busy, including during a conflated handoff.
-        val sessionId = jobs.values.firstOrNull()?.sessionId ?: ForegroundSessionId(initial.transferId.value)
+        val sessionId = currentSessionId() ?: ForegroundSessionId(initial.transferId.value)
         val job = createLazyJob()
         jobs[initial.deviceId] = Entry(initial.transferId, sessionId, job, readGrants)
         states.update { it + (initial.deviceId to initial) }
@@ -53,15 +88,15 @@ class ActiveTransferRegistry {
     // StateFlow can conflate an empty interval with a replacement on the same device.
     // Read identity and progress together without flattening the URI list on every tick.
     internal fun transfersFor(sessionId: ForegroundSessionId): Collection<ActiveTransferState> = synchronized(lock) {
-        if (jobs.values.firstOrNull()?.sessionId == sessionId) states.value.values else emptyList()
+        if (currentSessionId() == sessionId) serviceTransfers() else emptyList()
     }
 
     fun foregroundSession(): ForegroundTransferSession? = synchronized(lock) {
-        val first = jobs.values.firstOrNull() ?: return null
+        val sessionId = currentSessionId() ?: return null
         ForegroundTransferSession(
-            sessionId = first.sessionId,
-            transfers = states.value.values,
-            grantsByTransfer = jobs.values.associate { it.transferId to it.readGrants },
+            sessionId = sessionId,
+            transfers = serviceTransfers(),
+            grantsByTransfer = (jobs.values + preparations.values).associate { it.transferId to it.readGrants },
         )
     }
 
@@ -73,7 +108,7 @@ class ActiveTransferRegistry {
         // Select once under the lock. Cancelling a lazy job can synchronously release its
         // device and admit a replacement, which must never inherit the original request.
         val targets = synchronized(lock) {
-            jobs.values.mapNotNull { if (it.transferId in transferIds) it.job else null }
+            (jobs.values + preparations.values).mapNotNull { if (it.transferId in transferIds) it.job else null }
         }
         targets.forEach { it.cancelByUser() }
         return targets.size
@@ -81,8 +116,8 @@ class ActiveTransferRegistry {
 
     internal fun cancelSessionOnTimeout(sessionId: ForegroundSessionId) {
         val targets = synchronized(lock) {
-            if (jobs.values.firstOrNull()?.sessionId != sessionId) return
-            jobs.values.map { it.job }
+            if (currentSessionId() != sessionId) return
+            (jobs.values + preparations.values).map { it.job }
         }
         targets.forEach { it.cancel(CancellationException("Transfer foreground service timed out")) }
     }

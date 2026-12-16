@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -11,11 +12,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doraemon.windsend.MainActivity
@@ -25,6 +27,11 @@ import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
 import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.ui.theme.WindSendTheme
+import com.doraemon.windsend.transfer.CompletionDestination
+import com.doraemon.windsend.ui.home.ACTIONABLE_DURATION_MS
+import com.doraemon.windsend.ui.home.FeedbackActions
+import com.doraemon.windsend.ui.home.open
+import com.doraemon.windsend.ui.home.share
 import kotlinx.coroutines.delay
 
 class ClipboardShortcutActivity : ComponentActivity() {
@@ -40,7 +47,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
         val factory = viewModelFactory {
             initializer {
                 val shortcut = if (savedInstanceState == null) ClipboardShortcut.parse(intent.action) else null
-                ShortcutViewModel(graph, shortcut)
+                ShortcutViewModel(graph, shortcut, intent.getStringExtra(ClipboardShortcut.SOLE_DEVICE), application)
             }
         }
         session = ViewModelProvider.create(this, factory)[ShortcutViewModel::class].session ?: return finish()
@@ -51,18 +58,23 @@ class ClipboardShortcutActivity : ComponentActivity() {
             val settings by graph.settings.collectAsState()
             val state by session.state.collectAsState()
             val accessibility = LocalAccessibilityManager.current
-            LaunchedEffect(state) {
-                val result = (state as? ShortcutState.Finished)?.result
-                if (result?.status == ShortcutStatus.SUCCESS) {
-                    val timeout = accessibility?.calculateRecommendedTimeoutMillis(
-                        SUCCESS_DURATION_MS, containsText = true, containsIcons = true,
-                    ) ?: SUCCESS_DURATION_MS
-                    delay(timeout)
-                    finish()
-                } else if (state == ShortcutState.Closed) finish()
-            }
             ProvideAppLocale(settings.appLanguage) {
                 WindSendTheme(settings.themePreference, settings.colorSeed, settings.useDynamicColor) {
+                    val result = (state as? ShortcutState.Finished)?.result
+                    val resources = LocalResources.current
+                    val fileActions = remember(result, settings, resources) { result?.fileActions(resources, settings) }
+                    LaunchedEffect(state) {
+                        if (state == ShortcutState.Closed) return@LaunchedEffect finish()
+                        val duration = when (result?.status) {
+                            ShortcutStatus.SUCCESS -> if (fileActions == null) SUCCESS_DURATION_MS else ACTIONABLE_DURATION_MS
+                            ShortcutStatus.EMPTY -> EMPTY_DURATION_MS
+                            else -> return@LaunchedEffect
+                        }
+                        delay(accessibility?.calculateRecommendedTimeoutMillis(
+                            duration, containsText = true, containsIcons = true, containsControls = fileActions != null,
+                        ) ?: duration)
+                        finish()
+                    }
                     val transfer = state as? ShortcutState.Transferring
                     val active = if (transfer == null) null else {
                         graph.activeTransfers.collectAsState().value[transfer.device.id]?.takeIf {
@@ -75,8 +87,22 @@ class ClipboardShortcutActivity : ComponentActivity() {
                         active = active,
                         onSelect = session::select,
                         onRetry = session::retry,
-                        onCancel = session::cancelTransfer,
-                        onBackground = { background(showFeedback = true) },
+                        onSendCurrent = session::sendCurrent,
+                        fileActions = fileActions,
+                        feedbackActions = FeedbackActions(
+                            onCopy = { copySaved() },
+                            onOpen = { target ->
+                                target.open(this).also { if (!it) toast(R.string.feedback_open_failed) }
+                            },
+                            onShare = { target ->
+                                target.share(this, resources.getString(R.string.feedback_share_chooser))
+                                    .also { if (!it) toast(R.string.feedback_share_failed) }
+                            },
+                            onOpenDiagnostics = null,
+                            onDismiss = ::dismiss,
+                        ),
+                        onCopy = ::copySaved,
+                        onCancel = session::cancel,
                         onDismiss = ::dismiss,
                         onOpenApp = {
                             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -94,46 +120,94 @@ class ClipboardShortcutActivity : ComponentActivity() {
         if (::session.isInitialized) session.focusChanged(hasFocus)
     }
 
+    private fun copySaved() {
+        val app = graph
+        val id = session.sessionId
+        session.copySaved { result, at ->
+            result.copySaved(app.clipboardBridge, app.clipboardBridge, at, app.diagnostics, id)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!::session.isInitialized) return
-        if (session.state.value is ShortcutState.Transferring) background(showFeedback = false)
-        else graph.transferForegroundController.onUserLeavingForeground()
+        if (inFlight()) background(leaving = true)
+        else {
+            graph.transferForegroundController.onUserLeavingForeground()
+            if (session.state.value == ShortcutState.Opening) dismiss()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Locking the screen or covering the task need not produce a leave hint.
+        if (::session.isInitialized && !isChangingConfigurations && !isFinishing && inFlight()) {
+            background(leaving = true)
+        }
+    }
+
+    private fun inFlight() = when (session.state.value) {
+        is ShortcutState.Running, is ShortcutState.Transferring -> true
+        else -> false
     }
 
     private fun dismiss() {
-        if (session.state.value is ShortcutState.Transferring) {
-            background(showFeedback = true)
-        } else {
+        if (inFlight()) background(leaving = false)
+        else {
             session.close()
             finish()
         }
     }
 
-    private fun background(showFeedback: Boolean) {
-        val accepted = session.background()
-        if (showFeedback) {
-            val message = if (accepted) R.string.shortcut_background else R.string.share_background_handoff_failed
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: Int) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    private fun background(leaving: Boolean) {
+        val accepted = session.background(leaving)
+        when {
+            !accepted && leaving -> toast(R.string.shortcut_background_unavailable)
+            !accepted -> toast(R.string.share_background_handoff_failed)
+            !leaving -> toast(R.string.shortcut_background)
         }
-        if (accepted) finish()
+        if (accepted || leaving) finish()
     }
 
     private companion object {
         const val SUCCESS_DURATION_MS = 1_100L
+        const val EMPTY_DURATION_MS = 1_800L
     }
 }
 
-private class ShortcutViewModel(graph: AppGraph, shortcut: ClipboardShortcut?) : ViewModel() {
-    val session = shortcut?.let {
+private class ShortcutViewModel(
+    graph: AppGraph,
+    shortcut: ClipboardShortcut?,
+    soleDeviceAtPin: String?,
+    app: Application,
+) : ViewModel() {
+    val session = shortcut?.let { launch ->
         ShortcutSession(
-            scope = viewModelScope,
-            shortcut = it,
+            scope = graph.shortcutScope,
+            shortcut = launch,
+            soleDeviceAtPin = soleDeviceAtPin,
             devices = graph.deviceStoreState,
             reload = { graph.retryDeviceLoad().join() },
-            execute = { direction, request -> graph.deviceOperations.runClipboardAction(direction, request) },
+            readClipboard = { graph.clipboardBridge.readContent() },
+            execute = { request, action ->
+                when (action) {
+                    ShortcutAction.Fetch -> graph.deviceOperations.copyFromDevice(request, CompletionDestination.CALLER)
+                    is ShortcutAction.Push -> graph.deviceOperations.pushClipboardToDevice(
+                        request.deviceId, action.content, CompletionDestination.CALLER,
+                    )
+                }
+            },
+            protectRequest = { device, job, opId ->
+                graph.transferCoordinator.protectClipboardRequest(device, launch.direction, job, opId) { id ->
+                    graph.transferForegroundController.promoteForBackgroundHandoff(id, "shortcut_request")
+                }
+            },
             promote = { graph.transferForegroundController.promoteForBackgroundHandoff(it, "shortcut_handoff") },
-            routeCompletion = { graph.transferCoordinator.routeCompletion(it) },
+            reportBackground = { result ->
+                Toast.makeText(app, result.message(app.resources), Toast.LENGTH_LONG).show()
+            },
             diagnostics = graph.diagnostics,
         )
     }

@@ -48,6 +48,7 @@ import com.doraemon.windsend.share.ShareShortcutPublisher
 import com.doraemon.windsend.sync.ClipboardSyncController
 import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferRegistry
+import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferCompletionRouter
 import com.doraemon.windsend.transfer.TransferCoordinator
@@ -137,6 +138,10 @@ class AppGraph(
     private val backgroundScope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler,
     )
+
+    // A shortcut may leave while the peer is still deciding between text and files.
+    // Its main-thread continuation must outlive the window after a background handoff.
+    internal val shortcutScope = CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate)
 
     private val _pendingCrashNotice = MutableStateFlow<CrashMarker?>(null)
     val pendingCrashNotice: StateFlow<CrashMarker?> = _pendingCrashNotice.asStateFlow()
@@ -522,7 +527,7 @@ class AppGraph(
     fun startFileUpload(
         deviceId: String,
         uris: List<Uri>,
-        emitGlobalCompletionEvent: Boolean = true,
+        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
         uriAccess: HistoryUriAccess = HistoryUriAccess.TEMPORARY,
     ): TransferHandle {
@@ -530,7 +535,7 @@ class AppGraph(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFiles(uris = uris, uriAccess = uriAccess) },
             startKind = TransferStartKind.FILE_UPLOAD,
-            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+            completion = completion,
             operation = operation,
             sourceUriStrings = uris.map(Uri::toString),
         )
@@ -539,14 +544,12 @@ class AppGraph(
     fun startFolderUpload(
         deviceId: String,
         treeUri: Uri,
-        emitGlobalCompletionEvent: Boolean = true,
         operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
         return transferCoordinator.startUpload(
             deviceId = deviceId,
             resolveBatch = { uploadResolver.resolveFolder(treeUri) },
             startKind = TransferStartKind.FOLDER_UPLOAD,
-            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
             operation = operation,
             sourceUriStrings = listOf(treeUri.toString()),
         )

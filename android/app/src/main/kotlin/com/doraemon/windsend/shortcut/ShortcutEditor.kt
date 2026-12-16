@@ -57,6 +57,7 @@ internal fun ShortcutEditor(
     shortcut: ClipboardShortcut,
     deviceName: String?,
     pinned: ShortcutAppearance?,
+    currentSoleDeviceId: String?,
     busy: Boolean,
     setBusy: (Boolean) -> Unit,
     onPublished: () -> Unit,
@@ -64,7 +65,7 @@ internal fun ShortcutEditor(
     val direction = shortcut.direction
     val defaults = ShortcutAppearance.default(direction)
     val initial = pinned ?: defaults
-    val defaultLabel = LocalContext.current.defaultShortcutLabel(direction, deviceName)
+    val defaultLabel = LocalContext.current.shortcutLabel(shortcut, deviceName)
     var name by rememberSaveable { mutableStateOf(initial.customName.orEmpty()) }
     var rgb by rememberSaveable { mutableStateOf(initial.background.rgbHex()) }
     var iconKey by rememberSaveable { mutableStateOf(initial.artwork.key) }
@@ -91,7 +92,7 @@ internal fun ShortcutEditor(
         }
     }
 
-    ShortcutPreview(bitmap, style.label(defaultLabel), direction, missing)
+    ShortcutPreview(bitmap, LocalContext.current.shortcutLabel(shortcut, deviceName, style), direction, missing)
     OutlinedTextField(
         value = name,
         onValueChange = {
@@ -154,7 +155,7 @@ internal fun ShortcutEditor(
                 scope.launch {
                     setBusy(true)
                     try {
-                        feedback = when (shortcuts.publish(shortcut, deviceName, style)) {
+                        feedback = when (shortcuts.publish(shortcut, deviceName, style, currentSoleDeviceId, pinned)) {
                             PublishResult.REQUESTED -> null
                             PublishResult.UPDATED -> R.string.shortcut_saved
                             PublishResult.REJECTED -> if (pinned == null) R.string.shortcut_pin_failed

@@ -12,15 +12,15 @@ import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.onlySkippedEmptyDirs
 import com.doraemon.windsend.transfer.summary
 
-internal enum class ShortcutStatus { SUCCESS, FAILURE, NOTICE }
+internal enum class ShortcutStatus { SUCCESS, FAILURE, NOTICE, EMPTY }
 
 internal sealed class ShortcutResult(val status: ShortcutStatus) {
     data object Pushed : ShortcutResult(ShortcutStatus.SUCCESS)
-    data object EmptyLocal : ShortcutResult(ShortcutStatus.FAILURE)
+    data object EmptyLocal : ShortcutResult(ShortcutStatus.EMPTY)
     data class Error(val cause: Exception) : ShortcutResult(ShortcutStatus.FAILURE)
     data class Received(val receipt: ClipboardReceipt) : ShortcutResult(
         when (receipt) {
-            ClipboardReceipt.Empty -> ShortcutStatus.FAILURE
+            ClipboardReceipt.Empty -> ShortcutStatus.EMPTY
             is ClipboardReceipt.Received -> if (receipt.write == ClipboardWriteResult.WRITTEN) {
                 ShortcutStatus.SUCCESS
             } else ShortcutStatus.NOTICE

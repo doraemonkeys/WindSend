@@ -241,7 +241,7 @@ internal fun SettingsScreen(
                         },
                     )
                     HorizontalDivider()
-                    ShortcutSettingsRow(shortcuts, device = null)
+                    ShortcutSettingsRow(shortcuts, devices)
                     HorizontalDivider()
                     ListItem(
                         modifier = Modifier.clickable {

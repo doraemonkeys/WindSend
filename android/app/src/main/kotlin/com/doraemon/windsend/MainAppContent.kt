@@ -38,7 +38,6 @@ import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.platform.FileActionLauncher
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.UserErrorMessageMapper
@@ -59,8 +58,8 @@ import com.doraemon.windsend.ui.history.HistoryScreen
 import com.doraemon.windsend.ui.home.ActionFeedback
 import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
-import com.doraemon.windsend.ui.home.FeedbackOpenTarget
-import com.doraemon.windsend.ui.home.FeedbackShareTarget
+import com.doraemon.windsend.ui.home.open
+import com.doraemon.windsend.ui.home.share
 import com.doraemon.windsend.ui.home.FeedbackTimeout
 import com.doraemon.windsend.ui.home.HomeFeedbackMapper
 import com.doraemon.windsend.ui.home.HomeScreen
@@ -101,15 +100,16 @@ internal fun MainAppContent(
     val settingsStore = graph.settingsStore
     val localizedContext = LocalContext.current
     val shortcuts = remember(localizedContext, graph) { LauncherShortcuts(localizedContext, graph.diagnostics) }
-    val shortcutNames = remember(devices) { devices.associate { it.id to it.name } }
-    LaunchedEffect(shortcutNames, shortcuts) { shortcuts.refreshLabels(shortcutNames) }
+    if (startupMetrics.firstFrameMillis != null && deviceStoreState is DeviceStoreState.Ready) {
+        val shortcutNames = remember(devices) { devices.associate { it.id to it.name } }
+        LaunchedEffect(shortcutNames, shortcuts) { shortcuts.refreshLabels(shortcutNames) }
+    }
     // Keep only app-scoped dependencies across windows. Device and clipboard services stay
     // lazy so taking ownership of actions doesn't move initialization onto the first frame.
     val actions = retain {
         MainActionSession(
             diagnostics = graph.diagnostics,
             clipboardAction = { direction, request -> graph.deviceOperations.runClipboardAction(direction, request) },
-            routeCompletion = { graph.transferCoordinator.routeCompletion(it) },
             swap = { graph.deviceOperations.syncClipboardWithDevice(it) },
             ping = { graph.deviceOperations.pingDevice(it) },
             clipboard = { clip, started -> graph.clipboardBridge.publish(clip, started) },
@@ -185,19 +185,7 @@ internal fun MainAppContent(
     val feedbackActions = FeedbackActions(
         onCopy = actions::copyReceived,
         onOpen = { target ->
-            val opened = when (target) {
-                is FeedbackOpenTarget.SingleFile -> {
-                    FileActionLauncher.openFile(activityContext, target.uri, target.mimeType)
-                }
-
-                is FeedbackOpenTarget.SavedDirectory -> {
-                    FileActionLauncher.openSavedDirectory(
-                        context = activityContext,
-                        customTreeUriString = target.customTreeUri,
-                        isImagesBucket = target.isImagesBucket,
-                    )
-                }
-            }
+            val opened = target.open(activityContext)
             if (!opened) {
                 actions.postFeedback(
                     ActionFeedback(
@@ -211,20 +199,7 @@ internal fun MainAppContent(
         },
         onShare = { target ->
             val chooserTitle = localizedResources.getString(R.string.feedback_share_chooser)
-            val shared = when (target) {
-                is FeedbackShareTarget.Text -> {
-                    FileActionLauncher.shareText(activityContext, target.text, chooserTitle)
-                }
-
-                is FeedbackShareTarget.Files -> {
-                    FileActionLauncher.shareFiles(
-                        activityContext,
-                        target.uris,
-                        target.mimeType,
-                        chooserTitle,
-                    )
-                }
-            }
+            val shared = target.share(activityContext, chooserTitle)
             if (!shared) {
                 actions.postFeedback(
                     ActionFeedback(

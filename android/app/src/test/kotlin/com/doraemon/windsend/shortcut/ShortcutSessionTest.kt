@@ -4,6 +4,7 @@ import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.platform.ClipboardWriteResult
+import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.ClipboardActionResult
@@ -32,12 +33,17 @@ class ShortcutSessionTest {
     private val automatic = ClipboardShortcut(TransferDirection.UPLOAD, ShortcutTarget.Automatic)
     private val direct = ClipboardShortcut(TransferDirection.DOWNLOAD, ShortcutTarget.Device(desktop.id))
     private val actions = mutableListOf<Pair<TransferDirection, ClipboardRequest>>()
-    private val routed = mutableListOf<TransferHandle>()
+    private val routed = mutableListOf<TransferId>()
+    private val pushes = mutableListOf<LocalClipboardContent>()
+    private val backgroundResults = mutableListOf<ShortcutResult>()
+    private var local = LocalClipboardContent.Text("original")
+    private var reads = 0
+    private var protected = 0
     private var now = 10L
     private var accepted = false
     private val outcome = CompletableDeferred<TransferOutcome>()
     private var cancelled = false
-    private val handle = TransferHandle(TransferId("files"), { cancelled = true }, outcome)
+    private val handle = TransferHandle(TransferId("files"), { cancelled = true }, outcome) { routed += TransferId("files") }
 
     private fun CoroutineScope.session(
         shortcut: ClipboardShortcut = automatic,
@@ -46,15 +52,20 @@ class ShortcutSessionTest {
     ) = ShortcutSession(
         scope = this,
         shortcut = shortcut,
+        soleDeviceAtPin = desktop.id,
         devices = devices,
         reload = reload,
-        execute = { direction, request ->
+        readClipboard = { reads++; local },
+        execute = { request, action ->
             assertNotNull(currentDiagnosticOpId())
+            if (action is ShortcutAction.Push) pushes += action.content
+            val direction = if (action == ShortcutAction.Fetch) TransferDirection.DOWNLOAD else TransferDirection.UPLOAD
             actions += direction to request
             result()
         },
         promote = { id -> assertEquals(handle.transferId, id); accepted },
-        routeCompletion = { routed += it },
+        protectRequest = { _, job, _ -> assertTrue(job.isActive); protected++; accepted },
+        reportBackground = { backgroundResults += it },
         diagnostics = DiagnosticRecorder(),
         nowMillis = { now },
     )
@@ -62,7 +73,7 @@ class ShortcutSessionTest {
     @Test
     fun launcherIdsAreDisjointAndMalformedTargetsNeverBecomeAutomatic() {
         val shortcuts = TransferDirection.entries.flatMap { direction ->
-            listOf(ShortcutTarget.Automatic, ShortcutTarget.Device("a:b"), ShortcutTarget.Device("a"))
+            listOf(ShortcutTarget.Automatic, ShortcutTarget.Choose, ShortcutTarget.Device("a:b"), ShortcutTarget.Device("a"))
                 .map { ClipboardShortcut(direction, it) }
         }
         assertEquals(shortcuts.size, shortcuts.map { it.id }.toSet().size)
@@ -90,6 +101,18 @@ class ShortcutSessionTest {
         yield()
         assertEquals(listOf(TransferDirection.UPLOAD to ClipboardRequest("id", 10L)), actions)
         assertEquals(ShortcutState.Finished(desktop, ShortcutResult.Pushed), session.state.value)
+    }
+
+    @Test
+    fun addingAPeerBeforeFocusRequiresSelectionWithoutReadingClipboard() = runTest {
+        val session = session()
+        yield()
+        devices.value = DeviceStoreState.Ready(listOf(desktop, other))
+        session.focusChanged(true)
+        yield()
+        assertEquals(ShortcutState.Choose(listOf(desktop, other)), session.state.value)
+        assertEquals(0, reads)
+        assertTrue(actions.isEmpty())
     }
 
     @Test
@@ -166,7 +189,7 @@ class ShortcutSessionTest {
         session.close()
         assertFalse(session.background())
         assertFalse(cancelled)
-        assertEquals(listOf(handle), routed)
+        assertEquals(listOf(handle.transferId), routed)
         assertEquals(ShortcutState.Closed, session.state.value)
     }
 
@@ -175,7 +198,7 @@ class ShortcutSessionTest {
         val session = session { ClipboardActionResult.Transfer(handle) }
         session.focusChanged(true)
         yield()
-        session.cancelTransfer()
+        session.cancel()
         assertTrue(cancelled)
         outcome.complete(TransferOutcome.Cancelled(desktop.id, desktop.name, TransferDirection.UPLOAD))
         yield()
@@ -184,7 +207,7 @@ class ShortcutSessionTest {
     }
 
     @Test
-    fun alreadyCompletedTransferShowsFailureAndRetryReadsTheNewClipboard() = runTest {
+    fun alreadyCompletedTransferShowsFailureAndRetryPreservesOriginalClipboard() = runTest {
         val failed = TransferOutcome.Failed(desktop.id, desktop.name, TransferDirection.UPLOAD)
         outcome.complete(failed)
         val session = session {
@@ -192,10 +215,13 @@ class ShortcutSessionTest {
         }
         session.focusChanged(true)
         yield()
-        assertEquals(ShortcutState.Finished(desktop, ShortcutResult.TransferFailed(failed)), session.state.value)
+        assertEquals(ShortcutState.Finished(desktop, ShortcutResult.TransferFailed(failed), PushSource.TEXT), session.state.value)
+        local = LocalClipboardContent.Text("replacement")
         now++
         session.retry()
         yield()
+        assertEquals(1, reads)
+        assertEquals(List(2) { LocalClipboardContent.Text("original") }, pushes)
         assertEquals(ShortcutState.Finished(desktop, ShortcutResult.Pushed), session.state.value)
         assertEquals(listOf(10L, 11L), actions.map { it.second.requestedAtMillis })
         assertTrue(routed.isEmpty())
@@ -212,5 +238,102 @@ class ShortcutSessionTest {
         session.retry()
         yield()
         assertEquals(1, actions.size)
+    }
+
+    @Test
+    fun automaticNeverGrantsUnattendedAccessToANewSolePeer() {
+        val snapshot = DeviceStoreState.Ready(listOf(other))
+        val choose = ShortcutState.Choose(listOf(other))
+        assertEquals(choose, ShortcutTarget.Automatic.resolve(snapshot, desktop.id))
+        assertEquals(choose, ShortcutTarget.Automatic.resolve(snapshot, null))
+        assertEquals(choose, ShortcutTarget.Choose.resolve(snapshot, other.id))
+        assertEquals(ShortcutState.Running(other), ShortcutTarget.Automatic.resolve(snapshot, other.id))
+    }
+
+    @Test
+    fun sendingCurrentIsExplicitAndRetainsTheRecipient() = runTest {
+        val session = session {
+            if (pushes.size == 1) throw IOException("offline")
+            ClipboardActionResult.Pushed
+        }
+        session.focusChanged(true)
+        yield()
+        local = LocalClipboardContent.Text("replacement")
+        devices.value = DeviceStoreState.Ready(listOf(other, desktop))
+        session.sendCurrent()
+        yield()
+        assertEquals(listOf(LocalClipboardContent.Text("original"), local), pushes)
+        assertEquals(listOf(desktop.id, desktop.id), actions.map { it.second.deviceId })
+    }
+
+    @Test
+    fun leavingWhileWaitingForThePeerProtectsAndRoutesALateDownloadExactlyOnce() = runTest {
+        val reply = CompletableDeferred<ClipboardActionResult>()
+        val session = session(direct) { reply.await() }
+        session.focusChanged(true)
+        yield()
+        accepted = true
+        assertTrue(session.background(leaving = true))
+        assertEquals(1, protected)
+        session.close()
+        reply.complete(ClipboardActionResult.Transfer(handle))
+        yield()
+        handle.releaseToApplication()
+        assertEquals(listOf(handle.transferId), routed)
+        assertTrue(backgroundResults.isEmpty())
+        assertEquals(ShortcutState.Closed, session.state.value)
+    }
+
+    @Test
+    fun explicitCancellationDoesNotHandOffANonCooperativeLateTransfer() = runTest {
+        lateinit var session: ShortcutSession
+        session = session(direct) {
+            session.cancel()
+            ClipboardActionResult.Transfer(handle)
+        }
+        session.focusChanged(true)
+        yield()
+        assertTrue(cancelled)
+        assertTrue(routed.isEmpty())
+        assertTrue(backgroundResults.isEmpty())
+        assertEquals(ShortcutState.Closed, session.state.value)
+    }
+
+    @Test
+    fun forcedLeaveStillReportsTextIfTheServiceIsRefused() = runTest {
+        val reply = CompletableDeferred<ClipboardActionResult>()
+        val session = session { reply.await() }
+        session.focusChanged(true)
+        yield()
+        assertFalse(session.background())
+        assertTrue(session.state.value is ShortcutState.Running)
+        assertFalse(session.background(leaving = true))
+        session.close()
+        reply.complete(ClipboardActionResult.Pushed)
+        yield()
+        assertEquals(listOf(ShortcutResult.Pushed), backgroundResults)
+        assertEquals(ShortcutState.Closed, session.state.value)
+    }
+
+    @Test
+    fun localRecoveryDoesNotFetchAgainAndEmptyIsNeutral() = runTest {
+        val session = session(direct) {
+            ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.NEWER_CLIP)
+        }
+        session.focusChanged(true)
+        yield()
+        now++
+        session.copySaved { result, at ->
+            assertEquals(11L, at)
+            assertTrue(result.canCopy)
+            ShortcutResult.Received(ClipboardReceipt.Received(RemoteClip.Text("remote"), ClipboardWriteResult.WRITTEN))
+        }
+        yield()
+        val result = (session.state.value as ShortcutState.Finished).result
+        assertFalse(result.canCopy)
+        assertEquals(ShortcutStatus.SUCCESS, result.status)
+        assertEquals(1, actions.size)
+        assertEquals(ShortcutStatus.EMPTY, ShortcutResult.Received(ClipboardReceipt.Empty).status)
+        assertEquals(ShortcutStatus.EMPTY, ShortcutResult.EmptyLocal.status)
     }
 }

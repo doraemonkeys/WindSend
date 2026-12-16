@@ -17,7 +17,6 @@ import com.doraemon.windsend.runtime.ClipboardActionResult
 import com.doraemon.windsend.runtime.ClipboardReceipt
 import com.doraemon.windsend.runtime.ClipboardRequest
 import com.doraemon.windsend.transfer.TransferDirection
-import com.doraemon.windsend.transfer.TransferHandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -54,7 +53,6 @@ internal data class FeedbackEntry(val id: Long, val message: FeedbackMessage)
 internal class MainActionSession(
     private val diagnostics: DiagnosticRecorder,
     private val clipboardAction: suspend (TransferDirection, ClipboardRequest) -> ClipboardActionResult,
-    private val routeCompletion: (TransferHandle) -> Unit,
     private val swap: suspend (ClipboardRequest) -> ClipboardReceipt,
     private val ping: suspend (String) -> Unit,
     private val clipboard: RemoteClipboard,
@@ -132,10 +130,7 @@ internal class MainActionSession(
                 is ClipboardReceipt -> FeedbackMessage.Clipboard(result, opId)
                 ClipboardActionResult.EmptyLocal -> FeedbackMessage.EmptyClipboard
                 ClipboardActionResult.Pushed -> FeedbackMessage.Pushed(peer)
-                is ClipboardActionResult.Transfer -> {
-                    routeCompletion(result.handle)
-                    null
-                }
+                is ClipboardActionResult.Transfer -> null
             }
         }
         HomeAction.SWAP, HomeAction.PULL_SWAP ->

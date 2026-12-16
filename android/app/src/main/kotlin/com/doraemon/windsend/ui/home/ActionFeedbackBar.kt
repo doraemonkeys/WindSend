@@ -290,7 +290,7 @@ private fun FeedbackRow(
 }
 
 @Composable
-private fun FeedbackButtons(
+internal fun FeedbackButtons(
     feedback: ActionFeedback,
     actions: FeedbackActions,
     color: Color,
@@ -349,4 +349,4 @@ private val TITLE_HEIGHT = 56.dp
 private val COMPACT_TITLE_WIDTH = 320.dp
 private val LABELED_ACTIONS_MIN_WIDTH = 600.dp
 private const val SIMPLE_DURATION_MS: Long = 3_500L
-private const val ACTIONABLE_DURATION_MS: Long = 6_500L
+internal const val ACTIONABLE_DURATION_MS: Long = 6_500L

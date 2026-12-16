@@ -36,7 +36,7 @@ internal class TransferServiceLifecycle(
         var lastPublishedAtMs = elapsedMs()
         var lastPublished = initial
         val observer = scope.launch {
-            registry.activeTransfers
+            registry.serviceChanges
                 .map { registry.transfersFor(sessionId) }
                 .takeWhile { it.isNotEmpty() }
                 .collect { current ->

@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -68,11 +69,34 @@ class TransferCoordinator(
     private val _completionEvents = MutableSharedFlow<TransferCompletionEvent>(extraBufferCapacity = 16)
     val completionEvents: SharedFlow<TransferCompletionEvent> = _completionEvents.asSharedFlow()
 
+    internal fun protectClipboardRequest(
+        device: DeviceProfile,
+        direction: TransferDirection,
+        job: Job,
+        opId: String,
+        promote: (TransferId) -> Boolean,
+    ): Boolean {
+        val id = TransferId(UUID.randomUUID().toString())
+        val state = ActiveTransferState(
+            id, device.id, device.name, direction, TransferPhase.PREPARING, TransferStartKind.CLIPBOARD_REQUEST,
+        )
+        val release = registry.trackPreparation(state, job) { notifyLifecycleChanged(id, opId) }
+        // Rejected voluntary handoffs leave the same job interactive. Do not publish
+        // a second preparation if the user retries or the response becomes a file.
+        var accepted = false
+        try {
+            accepted = promote(id)
+            return accepted
+        } finally {
+            if (!accepted) release()
+        }
+    }
+
     fun startUpload(
         deviceId: String,
         resolveBatch: suspend () -> ResolvedUploadBatch,
         startKind: TransferStartKind = TransferStartKind.FILE_UPLOAD,
-        emitGlobalCompletionEvent: Boolean = true,
+        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
         sourceUriStrings: List<String> = emptyList(),
     ): TransferHandle {
@@ -82,7 +106,7 @@ class TransferCoordinator(
             startKind = startKind,
             initialTotalBytes = 0L,
             initialTotalFiles = 0,
-            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+            completion = completion,
             operation = operation,
             readGrants = ReadGrantCandidates.fromSources(sourceUriStrings),
         ) { transferId, diagnosticOpId, profile ->
@@ -100,7 +124,7 @@ class TransferCoordinator(
         deviceId: String,
         plan: DownloadPlan,
         requestedAtMillis: Long = System.currentTimeMillis(),
-        emitGlobalCompletionEvent: Boolean = true,
+        completion: CompletionDestination = CompletionDestination.APPLICATION,
         operation: DiagnosticOperationContext? = null,
     ): TransferHandle {
         return launchDeviceTransfer(
@@ -109,7 +133,7 @@ class TransferCoordinator(
             startKind = TransferStartKind.DOWNLOAD,
             initialTotalBytes = plan.totalBytes,
             initialTotalFiles = plan.totalFiles,
-            emitGlobalCompletionEvent = emitGlobalCompletionEvent,
+            completion = completion,
             operation = operation,
         ) { transferId, diagnosticOpId, profile ->
             executeDownload(
@@ -120,14 +144,6 @@ class TransferCoordinator(
                 deviceName = profile.name,
                 plan = plan,
             )
-        }
-    }
-
-    // A foreground owner can hand off even a transfer that finished before the UI attached.
-    // Await on the application scope so closing the window cannot discard the result.
-    fun routeCompletion(handle: TransferHandle) {
-        scope.launch {
-            dispatchCompletionEvent(TransferCompletionEvent(handle.transferId, handle.awaitOutcome()))
         }
     }
 
@@ -146,7 +162,7 @@ class TransferCoordinator(
         startKind: TransferStartKind,
         initialTotalBytes: Long,
         initialTotalFiles: Int,
-        emitGlobalCompletionEvent: Boolean,
+        completion: CompletionDestination,
         operation: DiagnosticOperationContext?,
         readGrants: ReadGrantCandidates = ReadGrantCandidates.None,
         runTransfer: suspend (transferId: TransferId, diagnosticOpId: String, profile: DeviceProfile) -> TransferOutcome,
@@ -182,14 +198,23 @@ class TransferCoordinator(
 
         fun deliver(outcome: TransferOutcome) {
             outcomeDeferred.complete(outcome)
-            if (emitGlobalCompletionEvent) {
+            if (completion == CompletionDestination.APPLICATION) {
                 dispatchCompletionEvent(TransferCompletionEvent(transferId = transferId, outcome = outcome))
+            }
+        }
+
+        fun handle(cancel: () -> Unit): TransferHandle {
+            if (completion == CompletionDestination.APPLICATION) return TransferHandle(transferId, cancel, outcomeDeferred)
+            return TransferHandle(transferId, cancel, outcomeDeferred) {
+                scope.launch {
+                    dispatchCompletionEvent(TransferCompletionEvent(transferId, outcomeDeferred.await()))
+                }
             }
         }
 
         fun reject(reason: Rejection): TransferHandle {
             deliver(rejection(reason))
-            return TransferHandle(transferId, {}, outcomeDeferred)
+            return handle {}
         }
 
         if (initialDevices == DeviceStoreState.Failed) return reject(Rejection.LOAD_FAILED)
@@ -283,11 +308,7 @@ class TransferCoordinator(
         }
         job.start()
 
-        return TransferHandle(
-            transferId = transferId,
-            cancelAction = { cancelTransfer(transferId) },
-            outcomeDeferred = outcomeDeferred,
-        )
+        return handle { cancelTransfer(transferId) }
     }
 
     private suspend fun executeUpload(

@@ -49,6 +49,9 @@ import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.device.DeviceIdentity
 import com.doraemon.windsend.ui.device.TransferProgressStrip
+import com.doraemon.windsend.ui.home.ActionFeedback
+import com.doraemon.windsend.ui.home.FeedbackActions
+import com.doraemon.windsend.ui.home.FeedbackButtons
 
 @Composable
 internal fun ShortcutOverlay(
@@ -57,8 +60,11 @@ internal fun ShortcutOverlay(
     active: ActiveTransferState?,
     onSelect: (String) -> Unit,
     onRetry: () -> Unit,
+    onSendCurrent: () -> Unit,
+    fileActions: ActionFeedback?,
+    feedbackActions: FeedbackActions,
+    onCopy: () -> Unit,
     onCancel: () -> Unit,
-    onBackground: () -> Unit,
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
 ) {
@@ -87,13 +93,14 @@ internal fun ShortcutOverlay(
                         when (state) {
                             is ShortcutState.Running -> {
                                 Detail(state.device.name)
-                                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                                TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
+                                TextButton(onClick = onDismiss) { Text(stringResource(R.string.share_continue_background)) }
                             }
                             is ShortcutState.Transferring -> {
                                 Detail(state.device.name)
                                 if (active != null) {
                                     TransferProgressStrip(active, onCancel)
-                                    TextButton(onClick = onBackground) {
+                                    TextButton(onClick = onDismiss) {
                                         Text(stringResource(R.string.share_continue_background))
                                     }
                                 }
@@ -113,24 +120,44 @@ internal fun ShortcutOverlay(
                     }
                     is ShortcutState.Finished -> {
                         val status = state.result.status
+                        val canRetry = !upload || state.original != null
                         ResultMark(status)
                         val message = state.result.message(LocalResources.current)
                         when (status) {
-                            ShortcutStatus.SUCCESS -> {
+                            ShortcutStatus.SUCCESS, ShortcutStatus.EMPTY -> {
                                 Title(message)
                                 if (state.result !is ShortcutResult.Files) Detail(state.device.name)
                             }
                             ShortcutStatus.NOTICE -> {
                                 Title(stringResource(R.string.shortcut_notice))
                                 Detail(message)
-                                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
                             }
                             ShortcutStatus.FAILURE -> {
                                 Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
                                 Detail(state.device.name)
                                 Detail(message)
-                                Actions(R.string.common_retry, onRetry, onDismiss)
+                                if (state.original == PushSource.URI) Detail(stringResource(R.string.shortcut_source_hint))
+                                if (canRetry) {
+                                    val retry = if (upload) R.string.shortcut_retry_original else R.string.common_retry
+                                    Actions(retry, onRetry, onDismiss)
+                                }
+                                if (upload) TextButton(onClick = onSendCurrent) {
+                                    Text(stringResource(R.string.shortcut_send_current))
+                                }
                             }
+                        }
+                        if (fileActions != null) {
+                            Row {
+                                FeedbackButtons(fileActions, feedbackActions, MaterialTheme.colorScheme.primary, showLabels = true)
+                            }
+                        }
+                        if (state.result.canCopy) Button(onClick = onCopy) {
+                            Text(stringResource(R.string.history_action_copy))
+                        }
+                        if (status == ShortcutStatus.NOTICE || fileActions != null ||
+                            (status == ShortcutStatus.FAILURE && !canRetry)
+                        ) {
+                            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
                         }
                     }
                     ShortcutState.NoDevices, ShortcutState.Removed, is ShortcutState.LoadFailed -> {
@@ -198,7 +225,7 @@ private fun ResultMark(status: ShortcutStatus) {
     val (background, glyph) = when (status) {
         ShortcutStatus.SUCCESS -> SuccessGreen to Icons.Outlined.Check
         ShortcutStatus.FAILURE -> MaterialTheme.colorScheme.error to Icons.Outlined.Close
-        ShortcutStatus.NOTICE -> MaterialTheme.colorScheme.primary to Icons.Outlined.Info
+        ShortcutStatus.NOTICE, ShortcutStatus.EMPTY -> MaterialTheme.colorScheme.primary to Icons.Outlined.Info
     }
     val scale = remember(status) { Animatable(0.6f) }
     LaunchedEffect(scale) { scale.animateTo(1f, tween(RESULT_ANIMATION_MS)) }

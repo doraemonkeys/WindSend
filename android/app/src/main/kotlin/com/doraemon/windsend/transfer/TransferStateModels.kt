@@ -5,6 +5,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.UploadResult
 import kotlinx.coroutines.Deferred
+import java.util.concurrent.atomic.AtomicReference
 
 @JvmInline
 value class TransferId(val value: String)
@@ -107,12 +108,23 @@ data class TransferCompletionEvent(
     val outcome: TransferOutcome,
 )
 
-class TransferHandle(
+enum class CompletionDestination { APPLICATION, CALLER }
+
+class TransferHandle internal constructor(
     val transferId: TransferId,
     private val cancelAction: () -> Unit,
     private val outcomeDeferred: Deferred<TransferOutcome>,
+    onRelease: (() -> Unit)? = null,
 ) {
     fun cancel() = cancelAction()
 
-    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await()
+    // The window may leave after the IO job finished but before its continuation runs.
+    // Cancellation of an outstanding await must leave ownership available for handoff.
+    private val release = AtomicReference(onRelease)
+
+    fun releaseToApplication() {
+        release.getAndSet(null)?.invoke()
+    }
+
+    suspend fun awaitOutcome(): TransferOutcome = outcomeDeferred.await().also { release.set(null) }
 }

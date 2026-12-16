@@ -26,6 +26,7 @@ import com.doraemon.windsend.protocol.discovery.LanDiscoveryService
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.share.ShareShortcutPublisher
+import com.doraemon.windsend.transfer.CompletionDestination
 import com.doraemon.windsend.transfer.TransferCoordinator
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferStartKind
@@ -238,11 +239,14 @@ class DeviceOperations(
         direction: TransferDirection,
         request: ClipboardRequest,
     ): ClipboardActionResult = when (direction) {
-        TransferDirection.UPLOAD -> pushClipboardToDevice(request.deviceId)
+        TransferDirection.UPLOAD -> pushClipboardToDevice(request.deviceId, clipboardBridge.readContent())
         TransferDirection.DOWNLOAD -> copyFromDevice(request)
     }
 
-    private suspend fun copyFromDevice(request: ClipboardRequest): ClipboardActionResult {
+    internal suspend fun copyFromDevice(
+        request: ClipboardRequest,
+        completion: CompletionDestination = CompletionDestination.APPLICATION,
+    ): ClipboardActionResult {
         val (deviceId, requestedAtMillis) = request
         awaitEnvironmentForDevice(deviceId)
         val localName = localDeviceName
@@ -266,7 +270,7 @@ class DeviceOperations(
                     requestedAtMillis = requestedAtMillis,
                     deviceId = deviceId,
                     plan = plan,
-                    emitGlobalCompletionEvent = false,
+                    completion = completion,
                     operation = opId?.let { DiagnosticOperationContext(it) },
                 )
                 ClipboardActionResult.Transfer(handle)
@@ -304,8 +308,11 @@ class DeviceOperations(
      * Uses `pasteText` for plain text and zero-copy `pasteFile` for clipboard images or file URIs
      * (never `syncClipboard`, which swaps and wastes bandwidth PNG-encoding the desktop clipboard).
      */
-    private suspend fun pushClipboardToDevice(deviceId: String): ClipboardActionResult {
-        val content = clipboardBridge.readContent()
+    internal suspend fun pushClipboardToDevice(
+        deviceId: String,
+        content: LocalClipboardContent,
+        completion: CompletionDestination = CompletionDestination.APPLICATION,
+    ): ClipboardActionResult {
         return when (content) {
             LocalClipboardContent.Empty -> ClipboardActionResult.EmptyLocal
 
@@ -327,7 +334,7 @@ class DeviceOperations(
                         )
                     },
                     startKind = TransferStartKind.CLIPBOARD_IMAGE,
-                    emitGlobalCompletionEvent = false,
+                    completion = completion,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = listOf(content.uri.toString()),
                 )
@@ -339,7 +346,7 @@ class DeviceOperations(
                     deviceId = deviceId,
                     resolveBatch = { uploadResolver.resolveFiles(content.uris) },
                     startKind = TransferStartKind.FILE_UPLOAD,
-                    emitGlobalCompletionEvent = false,
+                    completion = completion,
                     operation = coroutineContext[DiagnosticOperationContext],
                     sourceUriStrings = content.uris.map { it.toString() },
                 )

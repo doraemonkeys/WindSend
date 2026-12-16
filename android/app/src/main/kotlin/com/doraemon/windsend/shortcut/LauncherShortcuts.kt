@@ -35,9 +35,17 @@ private fun ShortcutInfo.appearance(direction: TransferDirection) = ShortcutAppe
     direction, extras?.getString(CUSTOM_NAME), extras?.getString(BACKGROUND), extras?.getString(ARTWORK),
 )
 
-internal fun Context.defaultShortcutLabel(direction: TransferDirection, deviceName: String?): String {
-    val action = getString(direction.label)
-    return if (deviceName == null) action else getString(R.string.shortcut_device_label, action, deviceName)
+internal fun Context.shortcutLabel(
+    shortcut: ClipboardShortcut,
+    deviceName: String?,
+    appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
+): String {
+    val action = appearance.label(getString(shortcut.direction.label))
+    return when (shortcut.target) {
+        ShortcutTarget.Automatic -> getString(R.string.shortcut_auto_label, action)
+        ShortcutTarget.Choose -> getString(R.string.shortcut_choose_label, action)
+        is ShortcutTarget.Device -> appearance.customName ?: getString(R.string.shortcut_device_label, action, requireNotNull(deviceName))
+    }
 }
 
 internal class LauncherShortcuts(
@@ -87,6 +95,8 @@ internal class LauncherShortcuts(
         shortcut: ClipboardShortcut,
         deviceName: String?,
         appearance: ShortcutAppearance,
+        currentSoleDeviceId: String?,
+        pinned: ShortcutAppearance? = null,
     ): PublishResult = withContext(Dispatchers.IO) {
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.UI,
@@ -99,11 +109,16 @@ internal class LauncherShortcuts(
             ),
         )
         try {
-            val info = build(shortcut, deviceName, appearance)
             val result = publication.withLock {
                 val launcher = manager
-                // Re-read at save time. The launcher may have removed the shortcut during editing.
-                if (launcher.pinnedShortcuts.any { it.id == info.id }) {
+                val existing = launcher.pinnedShortcuts.find { it.id == shortcut.id }
+                // A stale quick-add or editor must not overwrite another pin or recreate a removed one.
+                if (existing?.appearance(shortcut.direction) != pinned) return@withLock PublishResult.REJECTED
+                // Editing artwork must never authorize a replacement peer, even for an unbound pin.
+                val soleId = if (existing == null) currentSoleDeviceId
+                else existing.intent?.getStringExtra(ClipboardShortcut.SOLE_DEVICE)
+                val info = build(shortcut, deviceName, appearance, soleId)
+                if (existing != null) {
                     if (launcher.updateShortcuts(listOf(info))) PublishResult.UPDATED else PublishResult.REJECTED
                 } else if (launcher.isRequestPinShortcutSupported && launcher.requestPinShortcut(info, null)) {
                     PublishResult.REQUESTED
@@ -126,11 +141,15 @@ internal class LauncherShortcuts(
         shortcut: ClipboardShortcut,
         deviceName: String?,
         appearance: ShortcutAppearance,
+        soleDeviceAtPin: String?,
     ): ShortcutInfo {
-        val label = appearance.label(context.defaultShortcutLabel(shortcut.direction, deviceName))
+        val label = context.shortcutLabel(shortcut, deviceName, appearance)
         val bitmap = requireNotNull(icons.render(appearance.background, appearance.artwork))
         val intent = Intent(context, ClipboardShortcutActivity::class.java).apply {
             action = shortcut.id
+            if (shortcut.target == ShortcutTarget.Automatic && soleDeviceAtPin != null) {
+                putExtra(ClipboardShortcut.SOLE_DEVICE, soleDeviceAtPin)
+            }
             // Each tap owns a fresh transient task. Never clear the user's main app stack.
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -152,12 +171,11 @@ internal class LauncherShortcuts(
                     val shortcut = ClipboardShortcut.parse(info.id) ?: return@mapNotNull null
                     val style = info.appearance(shortcut.direction)
                     used += style.artwork
-                    if (style.customName != null) return@mapNotNull null
                     val name = when (val target = shortcut.target) {
-                        ShortcutTarget.Automatic -> null
+                        ShortcutTarget.Automatic, ShortcutTarget.Choose -> null
                         is ShortcutTarget.Device -> deviceNames[target.id] ?: return@mapNotNull null
                     }
-                    val label = context.defaultShortcutLabel(shortcut.direction, name)
+                    val label = context.shortcutLabel(shortcut, name, style)
                     if (info.shortLabel?.toString() == label) return@mapNotNull null
                     ShortcutInfo.Builder(context, info.id).setShortLabel(label).setLongLabel(label).build()
                 }

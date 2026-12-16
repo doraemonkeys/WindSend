@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
  * foreground service or allow a brief flicker-free grace window for instant transfers.
  */
 enum class TransferStartKind {
+    CLIPBOARD_REQUEST,
     CLIPBOARD_IMAGE,
     FILE_UPLOAD,
     FOLDER_UPLOAD,

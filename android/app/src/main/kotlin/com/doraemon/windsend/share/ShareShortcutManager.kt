@@ -12,6 +12,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.platform.SHARE_BADGE_PX
 import com.doraemon.windsend.platform.shortcutSymbolBitmap
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import kotlinx.coroutines.CoroutineScope
@@ -236,6 +237,7 @@ class AndroidShareShortcutPublisher(
      */
     private fun renderDeviceShortcutIcon(isRelayOnly: Boolean): IconCompat {
         val bitmap = context.shortcutSymbolBitmap(
+            sizePx = SHARE_BADGE_PX,
             glyph = if (isRelayOnly) R.drawable.ic_cloud else R.drawable.ic_computer,
             background = if (isRelayOnly) RELAY_BADGE_BG_COLOR else DIRECT_BADGE_BG_COLOR,
             foreground = if (isRelayOnly) RELAY_BADGE_FG_COLOR else DIRECT_BADGE_FG_COLOR,

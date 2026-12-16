@@ -62,6 +62,38 @@ class TransferServiceLifecycleTest {
     }
 
     @Test
+    fun pendingClipboardRequestProtectsLateFileWithoutClaimingTheDeviceSlot() = runTest {
+        val f = Fixture(backgroundScope)
+        val job = Job()
+        var released = 0
+        f.registry.trackPreparation(first.copy(phase = TransferPhase.PREPARING), job) { released++ }
+        assertTrue(f.registry.activeTransfers.value.isEmpty())
+        f.service.start(firstSession, 1)
+        runCurrent()
+        f.claim(replacement)
+        job.complete()
+        runCurrent()
+        assertEquals(1, released)
+        assertEquals(firstSession, f.registry.foregroundSession()?.sessionId)
+        assertEquals(listOf(listOf(replacement)), f.published)
+        f.finish(replacement)
+        runCurrent()
+        assertEquals("stop first 1", f.events.last())
+    }
+
+    @Test
+    fun cancellingAPreparationDoesNotCancelAnExistingFileOnThatDevice() = runTest {
+        val f = Fixture(backgroundScope)
+        val file = f.claim(first)
+        val pending = Job()
+        f.registry.trackPreparation(replacement, pending) {}
+        assertEquals(1, f.registry.cancelTransfers(setOf(replacement.transferId)))
+        assertTrue(pending.isCancelled)
+        assertTrue(file.isActive)
+        assertEquals(listOf(first), f.registry.transfersFor(firstSession).toList())
+    }
+
+    @Test
     fun finishWhilePublishingRemovesNotificationAfterLastPostAndIgnoresFutureTransfers() = runTest {
         val f = Fixture(backgroundScope)
         f.claim(first)
