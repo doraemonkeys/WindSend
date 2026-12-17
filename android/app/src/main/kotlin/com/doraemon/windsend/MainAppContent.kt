@@ -26,14 +26,19 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.RetainedEffect
 import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -256,7 +261,12 @@ internal fun MainAppContent(
             },
             label = "mainRouteTransition",
         ) { current ->
-            saveableStateHolder.SaveableStateProvider(key = current.stateKey()) {
+            val isCurrentScreen = current.stateKey() == route.stateKey()
+            RouteTransitionSlot(
+                saveableStateHolder = saveableStateHolder,
+                stateKey = current.stateKey(),
+                isCurrentRoute = isCurrentScreen,
+            ) {
                 when (current) {
                     AppRoute.Home -> HomeScreen(
                         isDarkTheme = effectiveDark,
@@ -319,6 +329,7 @@ internal fun MainAppContent(
                         if (activeSession != null) {
                             BackupScreen(
                                 session = activeSession,
+                                isCurrentRoute = isCurrentScreen,
                                 deviceStoreState = deviceStoreState,
                                 settings = settings,
                                 onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
@@ -512,7 +523,7 @@ internal fun MainAppContent(
                         // Keep the last binding for the outgoing animation without acquiring a hidden session.
                         val outgoing = remember(current) { syncBinding }
                         val controller = (if (current == route) syncBinding else outgoing).value
-                        if (controller == null && current == route && hasSyncDevice) return@SaveableStateProvider
+                        if (controller == null && current == route && hasSyncDevice) return@RouteTransitionSlot
                         ClipboardSyncScreen(
                             controller = controller,
                             onBack = { onRouteChange(current.parent()) },
@@ -572,6 +583,35 @@ private fun recordPickerDiagnostic(
 }
 
 private class OutgoingSessionRef<T>(var value: T? = null)
+
+@Composable
+private fun RouteTransitionSlot(
+    saveableStateHolder: SaveableStateHolder,
+    stateKey: String,
+    isCurrentRoute: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val isOutgoing by rememberUpdatedState(!isCurrentRoute)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                // Swallow stray pointer input on outgoing screens during the 200ms route animation
+                // without dimming their controls or blocking touches on the incoming screen above.
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (isOutgoing) {
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            }
+            .then(if (isCurrentRoute) Modifier else Modifier.clearAndSetSemantics {}),
+    ) {
+        saveableStateHolder.SaveableStateProvider(key = stateKey, content = content)
+    }
+}
 
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160

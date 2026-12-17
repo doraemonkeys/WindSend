@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -106,16 +107,19 @@ internal class BackupSession(
         hasExportableDevices && (explicitIncludeDevices ?: true)
 
     fun updateIncludeDevices(checked: Boolean) {
+        if (!scope.isActive) return
         explicitIncludeDevices = checked
         notice = null
     }
 
     fun updateIncludeSettings(checked: Boolean) {
+        if (!scope.isActive) return
         includeSettings = checked
         notice = null
     }
 
     fun updateEncrypt(enabled: Boolean) {
+        if (!scope.isActive) return
         encrypt = enabled
         exportPassword = ""
         exportConfirmation = ""
@@ -123,22 +127,25 @@ internal class BackupSession(
     }
 
     fun updateExportPassword(value: String) {
+        if (!scope.isActive) return
         exportPassword = value
         notice = null
     }
 
     fun updateExportConfirmation(value: String) {
+        if (!scope.isActive) return
         exportConfirmation = value
         notice = null
     }
 
     fun updateUnlockPassword(value: String) {
+        if (!scope.isActive) return
         unlockPassword = value
     }
 
     // Reattaching to an open system picker after rotation must not create a second document.
     fun consumeSavePickerLaunch(saveStep: BackupStep.Save): Boolean {
-        if (step !== saveStep || savePickerLaunchedFor === saveStep) return false
+        if (!scope.isActive || step !== saveStep || savePickerLaunchedFor === saveStep) return false
         savePickerLaunchedFor = saveStep
         return true
     }
@@ -147,7 +154,7 @@ internal class BackupSession(
         get() = progress != null || step is BackupStep.Save
 
     fun prepare(hasExportableDevices: Boolean) {
-        if (isBusy) return
+        if (!scope.isActive || isBusy) return
         val devices = isIncludeDevicesSelected(hasExportableDevices)
         val settings = includeSettings
         val password = if (encrypt) exportPassword.toCharArray() else null
@@ -168,6 +175,7 @@ internal class BackupSession(
     }
 
     fun save(uri: String?) {
+        if (!scope.isActive) return
         val pending = step as? BackupStep.Save
         if (pending == null) {
             // The OS may have killed the process while CreateDocument was open and returned a
@@ -204,7 +212,7 @@ internal class BackupSession(
     }
 
     fun open(uri: String?) {
-        if (uri == null || isBusy) return
+        if (!scope.isActive || uri == null || isBusy) return
         operationId = diagnostics.nextOperationId()
         unlockPassword = ""
         runStep(
@@ -223,6 +231,7 @@ internal class BackupSession(
     }
 
     fun unlock() {
+        if (!scope.isActive || progress != null) return
         val locked = step as? BackupStep.Unlock ?: return
         val password = unlockPassword.toCharArray()
         runStep("restore.unlock", R.string.backup_reading, R.string.backup_invalid, workDispatcher = cryptoDispatcher) {
@@ -235,6 +244,7 @@ internal class BackupSession(
     }
 
     fun confirm(plan: RestorePlan) {
+        if (!scope.isActive || progress != null) return
         if (operationId == null) operationId = diagnostics.nextOperationId()
         runStep(
             event = "restore.commit",
@@ -285,7 +295,9 @@ internal class BackupSession(
         ioError: Int = fallback,
         action: suspend () -> StepTransition,
     ) {
-        if (progress != null) return
+        // Outgoing route animations keep a retired session attached briefly; never mutate
+        // state or emit an orphaned *.started diagnostic event onto a cancelled scope.
+        if (!scope.isActive || progress != null) return
         progress = progressLabel
         notice = null
         error = null
@@ -306,6 +318,7 @@ internal class BackupSession(
                 }
                 record("$event.completed")
             } catch (cancelled: CancellationException) {
+                record("$event.cancelled")
                 throw cancelled
             } catch (failure: Exception) {
                 record("$event.failed", failure = failure)
@@ -330,6 +343,7 @@ internal class BackupSession(
     }
 
     fun pickerFallback(fallbackAction: String, failure: Throwable?) {
+        if (!scope.isActive) return
         diagnostics.record(
             level = DiagnosticLevel.WARN,
             stage = DiagnosticStage.STORAGE,
@@ -343,6 +357,7 @@ internal class BackupSession(
     }
 
     fun pickerFailed(failure: Throwable) {
+        if (!scope.isActive) return
         val opId = operationId ?: diagnostics.nextOperationId().also { operationId = it }
         record("picker.failed", failure = failure)
         (step as? BackupStep.Save)?.bytes?.fill(0)
@@ -355,10 +370,12 @@ internal class BackupSession(
     }
 
     fun dismissError() {
+        if (!scope.isActive) return
         error = null
     }
 
     fun reset() {
+        if (!scope.isActive) return
         (step as? BackupStep.Save)?.bytes?.fill(0)
         savePickerLaunchedFor = null
         unlockPassword = ""

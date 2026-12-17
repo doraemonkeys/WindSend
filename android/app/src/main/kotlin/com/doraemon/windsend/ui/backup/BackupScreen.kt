@@ -68,6 +68,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun BackupScreen(
     session: BackupSession,
+    isCurrentRoute: Boolean,
     deviceStoreState: DeviceStoreState,
     settings: AppUiSettings,
     onOpenDiagnostics: (String) -> Unit,
@@ -92,10 +93,15 @@ internal fun BackupScreen(
             if (step is BackupStep.Unlock || step is BackupStep.Review) session.reset() else onBack()
         }
     }
-    BackHandler(enabled = busy || step is BackupStep.Unlock || step is BackupStep.Review, onBack = back)
+    // BackupSession stays alive while covered by Diagnostics or History, so only the foreground
+    // route may intercept Back, auto-launch CreateDocument, or host the error AlertDialog.
+    BackHandler(
+        enabled = isCurrentRoute && (busy || step is BackupStep.Unlock || step is BackupStep.Review),
+        onBack = back,
+    )
 
-    LaunchedEffect(step) {
-        if (step is BackupStep.Save && session.consumeSavePickerLaunch(step)) {
+    LaunchedEffect(isCurrentRoute, step) {
+        if (isCurrentRoute && step is BackupStep.Save && session.consumeSavePickerLaunch(step)) {
             val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
             val outcome = FilePickerLaunchCoordinator.launchGuarded(
                 primary = { save.launch("WindSend-$date.json") },
@@ -211,26 +217,28 @@ internal fun BackupScreen(
         }
     }
 
-    session.error?.let { err ->
-        AlertDialog(
-            onDismissRequest = session::dismissError,
-            text = { Text(stringResource(err.messageRes)) },
-            dismissButton = err.opId?.let { opId ->
-                {
-                    TextButton(
-                        onClick = {
-                            session.dismissError()
-                            onOpenDiagnostics(opId)
-                        },
-                    ) {
-                        Text(stringResource(R.string.feedback_action_diagnostics))
+    if (isCurrentRoute) {
+        session.error?.let { err ->
+            AlertDialog(
+                onDismissRequest = session::dismissError,
+                text = { Text(stringResource(err.messageRes)) },
+                dismissButton = err.opId?.let { opId ->
+                    {
+                        TextButton(
+                            onClick = {
+                                session.dismissError()
+                                onOpenDiagnostics(opId)
+                            },
+                        ) {
+                            Text(stringResource(R.string.feedback_action_diagnostics))
+                        }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = session::dismissError) { Text(stringResource(R.string.common_close)) }
-            },
-        )
+                },
+                confirmButton = {
+                    TextButton(onClick = session::dismissError) { Text(stringResource(R.string.common_close)) }
+                },
+            )
+        }
     }
 }
 

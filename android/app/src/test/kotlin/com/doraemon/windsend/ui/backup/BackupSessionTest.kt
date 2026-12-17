@@ -17,6 +17,7 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PortableSettings
 import com.doraemon.windsend.runtime.SettingsRestoreResult
 import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -306,17 +307,102 @@ class BackupSessionTest {
         assertEquals(restored.opId, refreshEvents.single().opId)
     }
 
+    @Test
+    fun closedSessionIgnoresActionsDraftEditsAndPickerDiagnostics() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+        val backup = BackupContents(
+            createdAtMillis = 10L,
+            source = "Old Phone",
+            appVersion = "0.9.5",
+            devices = listOf(peer),
+            settings = PortableSettings.from(AppUiSettings(themePreference = ThemePreference.DARK)),
+        )
+        val plan = backup.plan(emptyList(), RestoreSelection(backup))
+
+        session.updateExportPassword("secret-pass")
+        session.updateExportConfirmation("secret-pass")
+        session.prepare(hasExportableDevices = true)
+        session.save("content://backup/exported")
+        assertEquals(BackupNotice.Exported, session.notice)
+
+        session.close()
+        val eventsAfterClose = diagnostics.recentEvents().size
+        docs.files["content://backup/other"] = BackupArchive.encode(backup, null)
+
+        session.prepare(hasExportableDevices = true)
+        session.open("content://backup/other")
+        session.save("content://backup/orphan")
+        session.unlock()
+        session.confirm(plan)
+        session.pickerFallback("android.intent.action.GET_CONTENT", IOException("unavailable"))
+        session.pickerFailed(IOException("picker failed"))
+        session.updateIncludeDevices(false)
+        session.updateIncludeSettings(false)
+        session.updateEncrypt(false)
+        session.updateExportPassword("should-not-store")
+        session.updateExportConfirmation("should-not-store")
+        session.updateUnlockPassword("should-not-store")
+        session.reset()
+        session.dismissError()
+
+        assertFalse(session.consumeSavePickerLaunch(BackupStep.Save(byteArrayOf(1))))
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(BackupNotice.Exported, session.notice)
+        assertNull(session.progress)
+        assertNull(session.error)
+        assertTrue(session.includeSettings)
+        assertTrue(session.encrypt)
+        assertTrue(session.isIncludeDevicesSelected(hasExportableDevices = true))
+        assertEquals("", session.exportPassword)
+        assertEquals("", session.exportConfirmation)
+        assertEquals("", session.unlockPassword)
+        assertTrue(docs.deleted.isEmpty())
+        assertEquals(eventsAfterClose, diagnostics.recentEvents().size)
+    }
+
+    @Test
+    fun closingDuringInFlightStepCancelsWorkAndRecordsCancelledDiagnostic() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val gate = CompletableDeferred<Unit>()
+        val session = createSession(docs = docs, diagnostics = diagnostics, awaitDevicesGate = gate)
+
+        session.updateEncrypt(false)
+        session.prepare(hasExportableDevices = true)
+        assertEquals(R.string.backup_preparing, session.progress)
+
+        session.close()
+        assertNull(session.progress)
+
+        val events = diagnostics.recentEvents()
+        val started = events.single { it.event == "backup.export.prepare.started" }
+        val cancelled = events.single { it.event == "backup.export.prepare.cancelled" }
+        assertNotNull(started.opId)
+        assertEquals(started.opId, cancelled.opId)
+
+        val countAfterCancel = events.size
+        session.prepare(hasExportableDevices = true)
+        assertNull(session.progress)
+        assertEquals(countAfterCancel, diagnostics.recentEvents().size)
+    }
+
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
         localeRefreshError: Throwable? = null,
+        awaitDevicesGate: CompletableDeferred<Unit>? = null,
     ): BackupSession {
         val service = BackupService(
             documents = docs,
             devices = object : BackupDeviceStore {
                 private var stored = listOf(peer)
-                override suspend fun awaitReadyDevices(): List<DeviceProfile> = stored
+                override suspend fun awaitReadyDevices(): List<DeviceProfile> {
+                    awaitDevicesGate?.await()
+                    return stored
+                }
                 override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
                     stored = devices
                     return stored
