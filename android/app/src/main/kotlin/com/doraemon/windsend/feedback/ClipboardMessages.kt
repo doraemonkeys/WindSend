@@ -8,6 +8,8 @@ import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 
 // Launcher and notification surfaces can be visible outside the app. A receipt may
 // select a label here, but its text, preview, and image name are never format arguments.
@@ -34,4 +36,25 @@ internal fun ClipboardReceipt.summaryMessageId(): Int = when (this) {
                 if (image) R.string.received_image_clipboard_failed else R.string.device_copy_text_clipboard_failed
         }
     }
+}
+
+internal fun ClipboardOutcome.SavedCopy.copyMessage(resources: Resources): String =
+    outcome.copyMessage(resources, source.item)
+
+internal fun DownloadClipboardResult.copyMessage(resources: Resources, item: SavedDownloadItem): String =
+    resources.getString(copyMessageId(item), item.displayName)
+
+@StringRes
+internal fun DownloadClipboardResult.copyMessageId(item: SavedDownloadItem): Int = when (this) {
+    DownloadClipboardResult.TEXT -> R.string.history_copied_text
+    DownloadClipboardResult.FILE -> if (item.mimeType.startsWith("image/", ignoreCase = true)) {
+        R.string.history_copied_image
+    } else {
+        R.string.history_copied_file
+    }
+    DownloadClipboardResult.NEWER_CLIP -> R.string.history_kept_newer_clipboard
+    DownloadClipboardResult.UNVERIFIED_CLIP -> R.string.download_copy_unverified
+    DownloadClipboardResult.SOURCE_UNAVAILABLE -> R.string.download_copy_unavailable
+    DownloadClipboardResult.CONTENT_READ_FAILED -> R.string.download_copy_read_failed
+    DownloadClipboardResult.WRITE_FAILED -> R.string.sync_clipboard_write_failed
 }

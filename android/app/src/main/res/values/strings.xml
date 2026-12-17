@@ -182,6 +182,9 @@
     <string name="transfer_received_newer_clip">Kept newer clipboard, file saved · %1$s (%2$s)</string>
     <string name="transfer_received_unverified_clip">File saved · Clipboard unavailable · %1$s (%2$s)</string>
     <string name="transfer_received_clipboard_failed">Copy failed, file saved · %1$s (%2$s)</string>
+    <string name="download_copy_unavailable">Cannot access file. Check its location and permissions · %1$s</string>
+    <string name="download_copy_read_failed">Could not read the entire file. Nothing copied · %1$s</string>
+    <string name="download_copy_unverified">Could not verify the clipboard. Nothing copied.</string>
     <string name="transfer_target_device">the selected device</string>
     <string name="transfer_cancelled">Cancelled upload to %1$s</string>
     <string name="transfer_download_cancelled">Cancelled download from %1$s</string>

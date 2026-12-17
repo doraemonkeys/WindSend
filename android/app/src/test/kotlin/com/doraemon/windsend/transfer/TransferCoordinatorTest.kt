@@ -747,7 +747,7 @@ class TransferCoordinatorTest {
             ).awaitOutcome()
             assertTrue(downloadOutcome is TransferOutcome.Success)
             val completed = (downloadOutcome as TransferOutcome.Success).completed as CompletedTransfer.Downloaded
-            assertEquals(DownloadClipboardResult.FAILED, completed.clipboard)
+            assertEquals(DownloadClipboardResult.WRITE_FAILED, completed.clipboard)
             assertArrayEquals(fileBytes, File(outputRoot, "files/report.txt").readBytes())
 
             val snapshot = synchronized(recordedTransfers) { recordedTransfers.toList() }

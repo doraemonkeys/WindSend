@@ -177,6 +177,9 @@
     <string name="transfer_received_newer_clip">保留了新剪贴板，文件已保存 · %1$s（%2$s）</string>
     <string name="transfer_received_unverified_clip">剪贴板不可用，仅保存文件 · %1$s（%2$s）</string>
     <string name="transfer_received_clipboard_failed">复制失败，文件已保存 · %1$s（%2$s）</string>
+    <string name="download_copy_unavailable">无法访问文件，请检查文件位置和访问权限 · %1$s</string>
+    <string name="download_copy_read_failed">无法完整读取文件，未复制 · %1$s</string>
+    <string name="download_copy_unverified">无法核验剪贴板，未复制</string>
     <string name="transfer_target_device">所选设备</string>
     <string name="transfer_cancelled">已取消向 %1$s 上传</string>
     <string name="transfer_download_cancelled">已取消从 %1$s 下载</string>

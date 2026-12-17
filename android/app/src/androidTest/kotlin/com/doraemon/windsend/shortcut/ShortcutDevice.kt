@@ -145,8 +145,12 @@ internal class ShortcutDevice(
                 val root = activity.window.decorView as ViewGroup
                 val semantics = root.descendants.filterIsInstance<ViewRootForTest>().firstOrNull()
                     ?.semanticsOwner?.rootSemanticsNode ?: return@withContext null
-                if (alsoVisible.any { semantics.button(context.getString(it)) == null }) return@withContext null
-                val click = semantics.button(text) ?: return@withContext null
+                // The device card also says "Copy" but starts a new remote request.
+                val actions = if (host == MainActivity::class.java) {
+                    semantics.feedbackRegion() ?: return@withContext null
+                } else semantics
+                if (alsoVisible.any { actions.button(context.getString(it)) == null }) return@withContext null
+                val click = actions.button(text) ?: return@withContext null
                 check(click()) { "Click failed: $text" }
             }
         }
@@ -183,6 +187,10 @@ internal class ShortcutDevice(
         }
         return children.firstNotNullOfOrNull { it.textLayout(text) }
     }
+
+    private fun SemanticsNode.feedbackRegion(): SemanticsNode? =
+        if (config.getOrNull(SemanticsProperties.LiveRegion) != null) this
+        else children.firstNotNullOfOrNull { it.feedbackRegion() }
 
     private fun SemanticsNode.button(text: String): (() -> Boolean)? {
         // The home bar uses icon buttons when three labels would no longer fit.

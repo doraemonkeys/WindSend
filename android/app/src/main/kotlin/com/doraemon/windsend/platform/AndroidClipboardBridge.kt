@@ -245,13 +245,26 @@ class AndroidClipboardBridge(
 
     override suspend fun publish(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult {
         val uri = item.locationUri.toUri()
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return DownloadClipboardResult.FAILED
-        val clip = withContext(ioDispatcher) {
-            context.contentResolver.openInputStream(uri)?.use { prepareDownloadClip(item, it) }
-        } ?: return DownloadClipboardResult.FAILED
-
-        val result = publishWithMirror(clip, requestedAtMillis, ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES)
-        return clip.downloadResult(result)
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return DownloadClipboardResult.SOURCE_UNAVAILABLE
+        val read = withContext(ioDispatcher) {
+            readDownloadClip(item) { context.contentResolver.openInputStream(uri) }
+        }
+        val clip = when (read) {
+            is DownloadClipRead.Ready -> read.clip
+            is DownloadClipRead.Failed -> {
+                diagnostics?.record(
+                    level = DiagnosticLevel.WARN, stage = DiagnosticStage.CLIPBOARD,
+                    event = "clipboard.download.read_failed", opId = currentDiagnosticOpId(),
+                    fields = buildMap {
+                        put("outcome", read.outcome.name)
+                        read.error?.let { put("errorType", it.javaClass.simpleName) }
+                    },
+                )
+                return read.outcome
+            }
+        }
+        val write = publishWithMirror(clip, requestedAtMillis, ClipboardBridge.DEFAULT_MAX_CLIPBOARD_MIRROR_BYTES)
+        return clip.downloadResult(write)
     }
 
     override suspend fun publish(clip: RemoteClip, requestedAtMillis: Long): ClipboardWriteResult {

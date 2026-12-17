@@ -154,10 +154,14 @@ private fun ClipboardOutcome.completionFields(background: Boolean): Map<String, 
                 "received"
             }
         }
+        is ClipboardOutcome.SavedCopy -> {
+            put("localWriteResult", result.outcome.name)
+            "local_copy"
+        }
         is ClipboardOutcome.Files -> when (val transfer = result.outcome.completed) {
             is CompletedTransfer.Uploaded -> "uploaded"
             is CompletedTransfer.Downloaded -> {
-                put("localWriteResult", transfer.clipboard.name)
+                put("localWriteResult", transfer.clipboard.traceName)
                 "downloaded"
             }
         }

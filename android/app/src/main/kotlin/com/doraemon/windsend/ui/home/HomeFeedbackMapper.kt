@@ -6,12 +6,12 @@ import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.clipboardPreview
 import com.doraemon.windsend.feedback.ClipboardOrigin
 import com.doraemon.windsend.feedback.FileActions
+import com.doraemon.windsend.feedback.copyMessage
 import com.doraemon.windsend.feedback.summaryMessageId
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.transfer.CompletedTransfer
-import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
 import com.doraemon.windsend.transfer.summary
@@ -34,11 +34,19 @@ internal object HomeFeedbackMapper {
         return ActionFeedback(
             id = 0L,
             message = summary,
-            isError = download?.clipboard == DownloadClipboardResult.FAILED,
+            isError = download?.clipboard?.failed == true,
             copyTarget = transfer.copyTarget,
             content = download?.let { FileActions.forDownload(it.result, transfer.directories) }?.let(FeedbackContent::Files),
         )
     }
+
+    fun fromSavedCopy(message: FeedbackMessage.SavedCopy, summary: String) = ActionFeedback(
+        id = 0L,
+        message = summary,
+        isError = message.receipt.outcome.failed,
+        copyTarget = message.copyTarget,
+        content = FeedbackContent.Files(FileActions.forSavedItem(message.receipt.source.item)),
+    )
 
     fun fromPartialText(partial: FeedbackMessage.PartialText, summary: String) = ActionFeedback(
         id = 0L,
@@ -61,6 +69,7 @@ internal object HomeFeedbackMapper {
         val feedback = when (val message = entry.message) {
             is FeedbackMessage.Ready -> message.feedback
             is FeedbackMessage.Transfer -> fromTransfer(message, message.outcome.summary(resources))
+            is FeedbackMessage.SavedCopy -> fromSavedCopy(message, message.receipt.copyMessage(resources))
             is FeedbackMessage.Cancelled -> cancelled(resources, message.outcome)
             is FeedbackMessage.Clipboard -> fromReceipt(resources, message)
             is FeedbackMessage.Ping -> ActionFeedback(

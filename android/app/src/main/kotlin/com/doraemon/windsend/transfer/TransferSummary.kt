@@ -38,8 +38,10 @@ internal fun CompletedTransfer.Downloaded.summary(resources: Resources, deviceNa
         DownloadClipboardResult.FILE -> R.string.transfer_received_file_copied
         DownloadClipboardResult.NEWER_CLIP -> R.string.transfer_received_newer_clip
         DownloadClipboardResult.UNVERIFIED_CLIP -> R.string.transfer_received_unverified_clip
-        DownloadClipboardResult.FAILED -> R.string.transfer_received_clipboard_failed
-        DownloadClipboardResult.NOT_APPLICABLE -> null
+        DownloadClipboardResult.SOURCE_UNAVAILABLE -> R.string.download_copy_unavailable
+        DownloadClipboardResult.CONTENT_READ_FAILED -> R.string.download_copy_read_failed
+        DownloadClipboardResult.WRITE_FAILED -> R.string.transfer_received_clipboard_failed
+        DownloadPublication.NotApplicable -> null
     }
     if (message != null) {
         return resources.getString(

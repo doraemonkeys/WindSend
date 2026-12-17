@@ -1,5 +1,6 @@
 package com.doraemon.windsend.ui.home
 
+import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.copySource
@@ -26,8 +27,15 @@ internal sealed interface FeedbackMessage {
         val directories: SaveDirectoryConfig,
     ) : Receipt {
         override val offer = CopySource.SavedFile.from(outcome)?.let {
-            CopyOffer.Download(outcome.deviceName, opId, it, directories)
+            CopyOffer.Download(outcome.deviceName, opId, it)
         }
+    }
+    class SavedCopy(
+        val receipt: ClipboardOutcome.SavedCopy,
+        override val opId: String,
+        peer: String,
+    ) : Receipt {
+        override val offer = receipt.retrySource?.let { CopyOffer.Download(peer, opId, it) }
     }
     data class Cancelled(val outcome: TransferOutcome.Cancelled) : FeedbackMessage
     // A fragment may be several MiB. Only the detail view needs its body, on explicit request.

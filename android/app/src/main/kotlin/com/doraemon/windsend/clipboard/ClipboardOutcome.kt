@@ -1,6 +1,7 @@
 package com.doraemon.windsend.clipboard
 
 import com.doraemon.windsend.platform.OperationFailure
+import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
 
@@ -13,7 +14,10 @@ internal sealed interface ClipboardOutcome {
     // A local retry can update a receipt or a saved download, never start or fail a transfer.
     sealed interface LocalResult : ClipboardOutcome
     data class Reply(val receipt: ClipboardReceipt) : Immediate, LocalResult
-    data class Files(val outcome: TransferOutcome.Success) : LocalResult
+    data class Files(val outcome: TransferOutcome.Success) : ClipboardOutcome
+    data class SavedCopy(val source: CopySource.SavedFile, val outcome: DownloadClipboardResult) : LocalResult {
+        val retrySource get() = source.takeUnless { outcome.copied }
+    }
 
     // A rejected local clipboard write after receipt never authorizes another network operation.
     sealed interface Failure : ClipboardOutcome {

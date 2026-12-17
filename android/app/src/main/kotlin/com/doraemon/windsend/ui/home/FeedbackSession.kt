@@ -203,7 +203,7 @@ internal class FeedbackSession(
         is RecoveryResult.Failed -> FeedbackMessage.Failed(recovery.failure, target.opId)
         RecoveryResult.PartialText -> FeedbackMessage.PartialText(target.opId)
         RecoveryResult.TextUnavailable -> FeedbackMessage.TextUnavailable
-        is RecoveryResult.Download -> FeedbackMessage.Transfer(recovery.outcome, target.opId, recovery.directories)
+        is RecoveryResult.Download -> FeedbackMessage.SavedCopy(recovery.copy, target.opId, peer)
         is RecoveryResult.Reply -> FeedbackMessage.Clipboard(recovery.receipt, target.opId, recovery.origin)
     }
 

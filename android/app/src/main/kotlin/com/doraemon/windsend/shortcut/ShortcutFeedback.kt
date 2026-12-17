@@ -5,6 +5,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.feedback.FileActions
+import com.doraemon.windsend.feedback.copyMessage
 import com.doraemon.windsend.feedback.summaryWithoutPreview
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.RemoteClip
@@ -29,6 +30,7 @@ internal class ShortcutFeedback(
             is ClipboardReceipt.Echo -> ShortcutStatus.NOTICE
             is ClipboardReceipt.Delivery -> if (receipt.copied) ShortcutStatus.SUCCESS else ShortcutStatus.NOTICE
         }
+        is ClipboardOutcome.SavedCopy -> if (result.outcome.copied) ShortcutStatus.SUCCESS else ShortcutStatus.NOTICE
         is ClipboardOutcome.Files -> {
             val download = result.outcome.completed as? CompletedTransfer.Downloaded
             if (download != null && (download.result.onlySkippedEmptyDirs || download.clipboard.copySkippedOrFailed)) {
@@ -38,6 +40,7 @@ internal class ShortcutFeedback(
     }
 
     val fileActions: FileActions? = when (result) {
+        is ClipboardOutcome.SavedCopy -> FileActions.forSavedItem(result.source.item)
         is ClipboardOutcome.Files -> (result.outcome.completed as? CompletedTransfer.Downloaded)?.let {
             FileActions.forDownload(it.result, directories)
         }
@@ -61,6 +64,7 @@ internal class ShortcutFeedback(
         is ClipboardOutcome.Immediate -> result.summaryWithoutPreview(resources)
         is ClipboardOutcome.TransferFailed -> UserErrorMessageMapper.formatTransferFailure(resources, result.outcome)
         is ClipboardOutcome.Files -> result.outcome.summary(resources)
+        is ClipboardOutcome.SavedCopy -> result.copyMessage(resources)
     }
 
     fun toast(resources: Resources, peer: String): String {

@@ -62,7 +62,7 @@ class DownloadClipboardTest {
             listOf(folder),
         )
         for (selection in selections) {
-            assertEquals(DownloadClipboardResult.NOT_APPLICABLE, clipboard.submit(selection))
+            assertEquals(DownloadPublication.NotApplicable, clipboard.submit(selection))
         }
     }
 

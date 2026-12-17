@@ -3,6 +3,7 @@ package com.doraemon.windsend.feedback
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.LocalCopy
@@ -13,10 +14,8 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.IncomingRecord
-import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
@@ -25,7 +24,7 @@ import kotlinx.coroutines.withContext
 
 internal sealed interface RecoveryResult {
     data class Reply(val receipt: ClipboardReceipt, val origin: ClipboardOrigin) : RecoveryResult
-    data class Download(val outcome: TransferOutcome.Success, val directories: SaveDirectoryConfig) : RecoveryResult
+    data class Download(val copy: ClipboardOutcome.SavedCopy) : RecoveryResult
     data object PartialText : RecoveryResult
     data object TextUnavailable : RecoveryResult
     data class Failed(val failure: OperationFailure) : RecoveryResult
@@ -178,10 +177,7 @@ internal class CopyRecovery(
     private suspend fun publish(offer: CopyOffer, attempt: Attempt, at: Long): RecoveryResult {
         val opId = offer.target.opId
         val reply = when (offer) {
-            is CopyOffer.Download -> {
-                val result = localCopy.publishFile(offer.source, at)
-                return RecoveryResult.Download(result.outcome, offer.directories)
-            }
+            is CopyOffer.Download -> return RecoveryResult.Download(localCopy.publishFile(offer.source, at))
             is CopyOffer.Reply -> offer
         }
         val clip = when (val source = reply.source) {

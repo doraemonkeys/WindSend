@@ -27,23 +27,17 @@ internal sealed interface CopySource {
 
     class SavedFile private constructor(
         val item: SavedDownloadItem,
-        private val transfer: TransferOutcome.Success,
-        private val download: CompletedTransfer.Downloaded,
+        override val history: IncomingRecord?,
     ) : Local {
-        override val history get() = download.history
-
-        fun withWrite(write: DownloadClipboardResult) =
-            ClipboardOutcome.Files(transfer.copy(completed = download.copy(clipboard = write)))
-
         companion object {
             fun from(transfer: TransferOutcome): SavedFile? {
                 if (transfer !is TransferOutcome.Success) return null
                 val download = transfer.completed as? CompletedTransfer.Downloaded ?: return null
-                // NOT_APPLICABLE also covers a folder containing one file. A bounded list alone
+                // NotApplicable also covers a folder containing one file. A bounded list alone
                 // cannot establish that the original request was for a standalone file.
                 if (!download.clipboard.copySkippedOrFailed || download.result.fileCount != 1) return null
                 val item = download.result.savedItems.singleOrNull() ?: return null
-                return SavedFile(item, transfer, download)
+                return SavedFile(item, download.history)
             }
         }
     }
@@ -63,6 +57,7 @@ internal val ClipboardOutcome.localCopySource: CopySource.Local?
     get() = when (this) {
         is ClipboardOutcome.Reply -> receipt.copySource as? CopySource.Local
         is ClipboardOutcome.Files -> CopySource.SavedFile.from(outcome)
+        is ClipboardOutcome.SavedCopy -> retrySource
         else -> null
     }
 
@@ -79,20 +74,27 @@ internal class LocalCopy(
         }
 
     suspend fun publishClip(source: CopySource.ReceivedClip, requestedAtMillis: Long): ClipboardOutcome.Reply {
-        val write = attempt("received", ClipboardWriteResult.FAILED) {
+        val write = attempt("received", ClipboardWriteResult.FAILED, { it == ClipboardWriteResult.FAILED }) {
             clipboard.publish(source.clip, requestedAtMillis)
         }
         return ClipboardOutcome.Reply(ClipboardReceipt.Received(source.clip, write, source.history))
     }
 
     suspend fun publishSavedItem(item: SavedDownloadItem, requestedAtMillis: Long): DownloadClipboardResult =
-        attempt("download", DownloadClipboardResult.FAILED) { downloads.publish(item, requestedAtMillis) }
+        attempt("download", DownloadClipboardResult.WRITE_FAILED, DownloadClipboardResult::failed) {
+            downloads.publish(item, requestedAtMillis)
+        }
 
-    suspend fun publishFile(source: CopySource.SavedFile, requestedAtMillis: Long): ClipboardOutcome.Files {
-        return source.withWrite(publishSavedItem(source.item, requestedAtMillis))
+    suspend fun publishFile(source: CopySource.SavedFile, requestedAtMillis: Long): ClipboardOutcome.SavedCopy {
+        return ClipboardOutcome.SavedCopy(source, publishSavedItem(source.item, requestedAtMillis))
     }
 
-    private suspend fun <T : Enum<T>> attempt(kind: String, failed: T, write: suspend () -> T): T {
+    private suspend fun <T : Enum<T>> attempt(
+        kind: String,
+        fallback: T,
+        isFailure: (T) -> Boolean,
+        write: suspend () -> T,
+    ): T {
         var exception: Exception? = null
         val result = try {
             write()
@@ -100,10 +102,10 @@ internal class LocalCopy(
             throw cancel
         } catch (error: Exception) {
             exception = error
-            failed
+            fallback
         }
         diagnostics.record(
-            level = if (result == failed) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
+            level = if (isFailure(result)) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
             stage = DiagnosticStage.CLIPBOARD, event = "clipboard.recovery.publish", opId = currentDiagnosticOpId(),
             fields = buildMap {
                 put("source", kind)

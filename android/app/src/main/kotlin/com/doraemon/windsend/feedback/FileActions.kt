@@ -4,6 +4,7 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 
 internal sealed interface FileOpenTarget {
     data class SingleFile(val uri: String, val mimeType: String) : FileOpenTarget
@@ -31,6 +32,8 @@ internal class FileActions private constructor(val open: FileOpenTarget, val sha
         private const val MAX_QUICK_SHARE_URIS = 50
 
         fun forImage(image: RemoteClip.File): FileActions = single(FileOpenTarget.SingleFile(image.uri, image.mimeType))
+
+        fun forSavedItem(item: SavedDownloadItem) = single(FileOpenTarget.SingleFile(item.locationUri, item.mimeType))
 
         fun forDownload(result: DownloadResult, directories: SaveDirectoryConfig): FileActions? {
             return when (val target = result.openTarget(directories)) {

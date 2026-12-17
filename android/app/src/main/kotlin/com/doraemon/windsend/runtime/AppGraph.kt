@@ -213,7 +213,7 @@ class AppGraph internal constructor(
         diagnostics = diagnostics,
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
         onBackgroundCopy = { completion ->
-            copyRecovery.defer(completion.copyOffer(settings.value.saveDirectories), "background")
+            copyRecovery.defer(completion.copyOffer(), "background")
         },
         postBackgroundNotification = { completion ->
             val current = settings.value

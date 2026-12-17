@@ -8,21 +8,34 @@ import com.doraemon.windsend.protocol.transfer.DownloadResult
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import kotlinx.coroutines.CancellationException
 
-enum class DownloadClipboardResult {
-    NOT_APPLICABLE,
+// Only the original plan can rule out a clipboard action. An explicit copy always has a result.
+sealed interface DownloadPublication {
+    val failed: Boolean
+    val traceName: String
+
+    data object NotApplicable : DownloadPublication {
+        override val failed = false
+        override val traceName = "NOT_APPLICABLE"
+    }
+
+    val copySkippedOrFailed get() = this is DownloadClipboardResult && !copied
+}
+
+enum class DownloadClipboardResult : DownloadPublication {
     TEXT,
     FILE,
     NEWER_CLIP,
     UNVERIFIED_CLIP,
-    FAILED;
+    SOURCE_UNAVAILABLE,
+    CONTENT_READ_FAILED,
+    WRITE_FAILED;
 
     val copied get() = this == TEXT || this == FILE
-
-    val copySkippedOrFailed: Boolean
-        get() = when (this) {
-            NEWER_CLIP, UNVERIFIED_CLIP, FAILED -> true
-            NOT_APPLICABLE, TEXT, FILE -> false
-        }
+    override val traceName get() = name
+    override val failed get() = when (this) {
+        SOURCE_UNAVAILABLE, CONTENT_READ_FAILED, WRITE_FAILED -> true
+        TEXT, FILE, NEWER_CLIP, UNVERIFIED_CLIP -> false
+    }
 }
 
 fun interface DownloadClipboard {
@@ -40,22 +53,22 @@ internal suspend fun DownloadClipboard.publishIfStandalone(
     diagnostics: DiagnosticRecorder,
     opId: String,
     deviceId: String,
-): DownloadClipboardResult {
-    if (!plan.isStandaloneFile || result.fileCount != 1) return DownloadClipboardResult.NOT_APPLICABLE
+): DownloadPublication {
+    if (!plan.isStandaloneFile || result.fileCount != 1) return DownloadPublication.NotApplicable
 
     val item = result.savedItems.singleOrNull()
     var failure: Exception? = null
     val outcome = try {
-        if (item == null) DownloadClipboardResult.FAILED else publish(item, requestedAtMillis)
+        if (item == null) DownloadClipboardResult.SOURCE_UNAVAILABLE else publish(item, requestedAtMillis)
     } catch (err: CancellationException) {
         throw err
     } catch (err: Exception) {
         // Storage has committed. A revoked URI or clipboard denial must not trigger a retry.
         failure = err
-        DownloadClipboardResult.FAILED
+        DownloadClipboardResult.WRITE_FAILED
     }
     diagnostics.record(
-        level = if (outcome == DownloadClipboardResult.FAILED) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
+        level = if (outcome.failed) DiagnosticLevel.WARN else DiagnosticLevel.INFO,
         stage = DiagnosticStage.CLIPBOARD,
         event = "clipboard.download.publish",
         opId = opId,

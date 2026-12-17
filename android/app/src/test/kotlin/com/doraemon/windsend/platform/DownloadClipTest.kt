@@ -3,10 +3,12 @@ package com.doraemon.windsend.platform
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.transfer.DownloadClipboardResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 
@@ -57,6 +59,57 @@ class DownloadClipTest {
         for (size in listOf(24, 26)) {
             assertThrows(IOException::class.java) {
                 prepareDownloadClip(sample, ByteArray(size) { 'a'.code.toByte() }.inputStream())
+            }
+        }
+    }
+
+    @Test
+    fun lostSourceIsReportedFromOneOpenWithoutTryingToWrite() {
+        val missing = listOf<() -> InputStream?>(
+            { null }, { throw FileNotFoundException() }, { throw SecurityException() },
+        )
+        for (provider in missing) {
+            var opens = 0
+            val result = readDownloadClip(sample) {
+                opens++
+                provider()
+            } as DownloadClipRead.Failed
+            assertEquals(DownloadClipboardResult.SOURCE_UNAVAILABLE, result.outcome)
+            assertEquals(1, opens)
+        }
+    }
+
+    @Test
+    fun openedTextThatChangesOrFailsMidReadDoesNotReachTheClipboard() {
+        val broken = object : InputStream() {
+            override fun read(): Int = throw IOException("provider disconnected")
+        }
+        for (input in listOf(ByteArray(24).inputStream(), ByteArray(26).inputStream(), broken)) {
+            val result = readDownloadClip(sample) { input } as DownloadClipRead.Failed
+            assertEquals(DownloadClipboardResult.CONTENT_READ_FAILED, result.outcome)
+        }
+    }
+
+    @Test
+    fun successfulReadOpensTheProviderOnlyOnce() {
+        val text = "a".repeat(sample.sizeBytes.toInt())
+        var opens = 0
+        val result = readDownloadClip(sample) {
+            opens++
+            text.byteInputStream()
+        } as DownloadClipRead.Ready
+        assertEquals(1, opens)
+        assertEquals(RemoteClip.Text(text), result.clip)
+    }
+
+    @Test
+    fun cancelledReadIsNeverTranslatedIntoAFileError() {
+        val cancelled = object : InputStream() {
+            override fun read(): Int = throw CancellationException()
+        }
+        for (open in listOf<() -> InputStream>({ throw CancellationException() }, { cancelled })) {
+            assertThrows(CancellationException::class.java) {
+                readDownloadClip(sample, open)
             }
         }
     }
@@ -120,7 +173,7 @@ class DownloadClipTest {
         for (clip in listOf(file, text)) {
             assertEquals(DownloadClipboardResult.NEWER_CLIP, clip.downloadResult(ClipboardWriteResult.NEWER_CLIP))
             assertEquals(DownloadClipboardResult.UNVERIFIED_CLIP, clip.downloadResult(ClipboardWriteResult.UNVERIFIED_CLIP))
-            assertEquals(DownloadClipboardResult.FAILED, clip.downloadResult(ClipboardWriteResult.FAILED))
+            assertEquals(DownloadClipboardResult.WRITE_FAILED, clip.downloadResult(ClipboardWriteResult.FAILED))
         }
     }
 

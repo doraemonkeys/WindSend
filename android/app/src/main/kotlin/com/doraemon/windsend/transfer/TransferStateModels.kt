@@ -53,7 +53,7 @@ sealed interface CompletedTransfer {
 
     data class Downloaded(
         val result: DownloadResult,
-        val clipboard: DownloadClipboardResult,
+        val clipboard: DownloadPublication,
         val history: IncomingRecord? = null,
     ) : CompletedTransfer
 }

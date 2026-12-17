@@ -30,6 +30,7 @@ import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
+import com.doraemon.windsend.transfer.DownloadPublication
 import com.doraemon.windsend.transfer.TransferCompletionEvent
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferId
@@ -109,16 +110,21 @@ class FeedbackSessionTest {
     )
 
     private fun downloaded(
-        write: DownloadClipboardResult,
+        write: DownloadPublication,
         opId: String? = "download",
         result: DownloadResult = download,
     ) = TransferOutcome.Success(
         peer.id, peer.name, TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(result, write), opId,
     )
 
+    private fun FeedbackSession.savedCopyOutcome() = (feedback?.message as FeedbackMessage.SavedCopy).receipt.outcome
+
     private fun FeedbackSession.fileFeedback(): ActionFeedback {
-        val transfer = feedback?.message as FeedbackMessage.Transfer
-        val mapped = HomeFeedbackMapper.fromTransfer(transfer, "summary")
+        val mapped = when (val message = feedback?.message) {
+            is FeedbackMessage.Transfer -> HomeFeedbackMapper.fromTransfer(message, "transfer")
+            is FeedbackMessage.SavedCopy -> HomeFeedbackMapper.fromSavedCopy(message, "copy")
+            else -> error("Missing file feedback")
+        }
         val actions = (mapped.content as FeedbackContent.Files).actions
         assertEquals(FileOpenTarget.SingleFile(saved.locationUri, saved.mimeType), actions.open)
         assertEquals(FileShareTarget(listOf(saved.locationUri), saved.mimeType), actions.share)
@@ -143,7 +149,7 @@ class FeedbackSessionTest {
             )
             val router = CompletionRouter(
                 { false }, { status }, diagnostics,
-                onBackgroundCopy = { recovery.defer(it.copyOffer(SaveDirectoryConfig()), "background") },
+                onBackgroundCopy = { recovery.defer(it.copyOffer(), "background") },
             )
             router.route(file("id", downloaded(DownloadClipboardResult.NEWER_CLIP)))
             val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
@@ -180,7 +186,7 @@ class FeedbackSessionTest {
         val recovery = CopyRecovery(diagnostics, localCopy, { error("unexpected lookup") }) { now }
         val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
         val completion = file("id", downloaded(DownloadClipboardResult.NEWER_CLIP))
-        recovery.defer(completion.copyOffer(SaveDirectoryConfig()), "background")
+        recovery.defer(completion.copyOffer(), "background")
         val choice = results.interruptedCopies.single()
         val id = choice.target.opId
         val failed = recovery.withCopyClaim(id) { at ->
@@ -188,9 +194,9 @@ class FeedbackSessionTest {
             assertEquals(id, currentDiagnosticOpId())
             assertNull(recovery.withCopyClaim(id) { error("duplicate history write") })
             results.copyInterrupted(choice)
-            DownloadClipboardResult.FAILED
+            DownloadClipboardResult.WRITE_FAILED
         }
-        assertEquals(DownloadClipboardResult.FAILED, failed)
+        assertEquals(DownloadClipboardResult.WRITE_FAILED, failed)
         assertSame(choice, results.interruptedCopies.single())
         val written = recovery.withCopyClaim(id) { DownloadClipboardResult.FILE }
         assertEquals(DownloadClipboardResult.FILE, written)
@@ -203,7 +209,7 @@ class FeedbackSessionTest {
     @Test
     fun lateLaunchCannotRestoreAnAlreadyCopiedDownloadOrCloseItsUpdatedBar() {
         val results = session(downloads = DownloadClipboard { _, _ -> DownloadClipboardResult.FILE })
-        results.showCompletions(listOf(file("id", downloaded(DownloadClipboardResult.FAILED))), SaveDirectoryConfig())
+        results.showCompletions(listOf(file("id", downloaded(DownloadClipboardResult.WRITE_FAILED))), SaveDirectoryConfig())
         val original = checkNotNull(results.feedback)
         results.copyReceived(checkNotNull(results.fileFeedback().copyTarget))
         val copied = checkNotNull(results.feedback)
@@ -271,11 +277,11 @@ class FeedbackSessionTest {
     fun onlyUnwrittenStandaloneDownloadsAreProtectedInThePendingQueue() {
         val results = session()
         val unavailable = listOf(
-            downloaded(DownloadClipboardResult.NOT_APPLICABLE, result = download.copy(createdDirectoryCount = 1)),
+            downloaded(DownloadPublication.NotApplicable, result = download.copy(createdDirectoryCount = 1)),
             downloaded(DownloadClipboardResult.TEXT),
             downloaded(DownloadClipboardResult.FILE),
-            downloaded(DownloadClipboardResult.FAILED, result = download.copy(fileCount = 2)),
-            downloaded(DownloadClipboardResult.FAILED, result = download.copy(savedItems = emptyList())),
+            downloaded(DownloadClipboardResult.WRITE_FAILED, result = download.copy(fileCount = 2)),
+            downloaded(DownloadClipboardResult.WRITE_FAILED, result = download.copy(savedItems = emptyList())),
         )
         for (outcome in unavailable) {
             val passive = file("passive", outcome)
@@ -302,7 +308,7 @@ class FeedbackSessionTest {
             assertEquals("download", currentDiagnosticOpId())
             writes += item to at
             when (writes.size) {
-                1 -> throw SecurityException("permission revoked")
+                1 -> DownloadClipboardResult.SOURCE_UNAVAILABLE
                 2 -> DownloadClipboardResult.NEWER_CLIP
                 else -> DownloadClipboardResult.TEXT
             }
@@ -319,16 +325,16 @@ class FeedbackSessionTest {
         results.copyReceived(stale)
         val failed = results.fileFeedback()
         assertTrue(failed.isError)
-        assertEquals(downloaded(DownloadClipboardResult.FAILED), (results.feedback?.message as FeedbackMessage.Transfer).outcome)
+        assertEquals(DownloadClipboardResult.SOURCE_UNAVAILABLE, results.savedCopyOutcome())
         results.copyReceived(stale)
         assertEquals(1, writes.size)
         val retry = ++now
         results.copyReceived(checkNotNull(failed.copyTarget))
-        assertEquals(downloaded(DownloadClipboardResult.NEWER_CLIP), (results.feedback?.message as FeedbackMessage.Transfer).outcome)
+        assertEquals(DownloadClipboardResult.NEWER_CLIP, results.savedCopyOutcome())
         val finalTap = ++now
         results.copyReceived(checkNotNull(results.fileFeedback().copyTarget))
         assertEquals(listOf(saved to tap, saved to retry, saved to finalTap), writes)
-        assertEquals(downloaded(DownloadClipboardResult.TEXT), (results.feedback?.message as FeedbackMessage.Transfer).outcome)
+        assertEquals(DownloadClipboardResult.TEXT, results.savedCopyOutcome())
         assertNull(results.fileFeedback().copyTarget)
         assertEquals(2, results.fileFeedback().actionCount(false))
         assertTrue(results.interruptedCopies.isEmpty())
@@ -360,7 +366,7 @@ class FeedbackSessionTest {
         repeat(2) { results.copyInterrupted(choice) }
         results.postFeedback(ActionFeedback(0L, "newer"))
         val latest = results.feedback
-        result.complete(DownloadClipboardResult.FAILED)
+        result.complete(DownloadClipboardResult.WRITE_FAILED)
         assertEquals(1, calls)
         assertSame(latest, results.feedback)
         val retained = results.interruptedCopies.single()
@@ -377,7 +383,7 @@ class FeedbackSessionTest {
         val write = CompletableDeferred<DownloadClipboardResult>()
         var calls = 0
         val results = session(downloads = DownloadClipboard { _, _ -> calls++; write.await() })
-        val blocked = file("transfer", downloaded(DownloadClipboardResult.FAILED, opId = null))
+        val blocked = file("transfer", downloaded(DownloadClipboardResult.WRITE_FAILED, opId = null))
         results.showCompletions(listOf(blocked), SaveDirectoryConfig())
         val copy = checkNotNull(results.fileFeedback().copyTarget)
         assertEquals("transfer", copy.opId)
@@ -404,7 +410,7 @@ class FeedbackSessionTest {
     @Test
     fun earlierFailuresKeepTheirOwnDiagnosticsAndTheLatestFileNeedsARealSavedItemToRecover() {
         val results = session()
-        val missing = downloaded(DownloadClipboardResult.FAILED, result = download.copy(savedItems = emptyList()))
+        val missing = downloaded(DownloadClipboardResult.WRITE_FAILED, result = download.copy(savedItems = emptyList()))
         val batch = listOf(
             file("a", uploadFailure),
             AppCompletion.Clipboard("shortcut", "Desk", clipboardError),
@@ -480,12 +486,12 @@ class FeedbackSessionTest {
 
     @Test
     fun updatingCurrentDownloadPreservesTheBatchUntilItIsReplaced() {
-        for (write in listOf(DownloadClipboardResult.FILE, DownloadClipboardResult.FAILED)) {
+        for (write in listOf(DownloadClipboardResult.FILE, DownloadClipboardResult.WRITE_FAILED)) {
             val results = session(downloads = DownloadClipboard { _, _ -> write })
             results.showCompletions(
                 listOf(
                     file("a", uploadFailure),
-                    file("b", downloaded(DownloadClipboardResult.FAILED, "earlier")),
+                    file("b", downloaded(DownloadClipboardResult.WRITE_FAILED, "earlier")),
                     file("c", downloaded(DownloadClipboardResult.NEWER_CLIP)),
                 ),
                 SaveDirectoryConfig(),
@@ -496,7 +502,7 @@ class FeedbackSessionTest {
             assertSame(original.earlier, results.feedback?.earlier)
             assertEquals("upload", results.review?.failures?.single()?.diagnosticOpId)
             assertEquals("earlier", results.review?.copies?.single()?.target?.opId)
-            assertEquals(write == DownloadClipboardResult.FAILED, results.fileFeedback().copyTarget != null)
+            assertEquals(write == DownloadClipboardResult.WRITE_FAILED, results.fileFeedback().copyTarget != null)
             results.postFeedback(ActionFeedback(0L, "unrelated"))
             assertTrue(results.review?.failures.isNullOrEmpty())
             results.close()

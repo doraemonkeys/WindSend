@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.history
 
 import com.doraemon.windsend.R
+import com.doraemon.windsend.feedback.copyMessageId
 import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryDirectionFilter
@@ -15,7 +16,6 @@ import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
 import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
 import com.doraemon.windsend.transfer.DownloadClipboardResult
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -183,24 +183,21 @@ class HistoryUiPolicyTest {
     }
 
     @Test
-    fun downloadFeedbackUsesTheWrittenTypeAndOnlyProbesUnreadableFilesOnFailure() = runBlocking {
+    fun downloadFeedbackUsesTheWrittenTypeAndTheOriginalFailureWithoutProbingAgain() {
         val entry = sampleEntry(HistoryContentType.FILE, HistoryDirection.INCOMING, HistoryFilesPayload(listOf(download)))
         val target = checkNotNull(HistoryActionPolicy.detailActionPlan(entry).downloadCopy)
         val image = target.copy(item = target.item.copy(mimeType = "IMAGE/PNG"))
-        suspend fun message(result: DownloadClipboardResult, copy: HistoryDownloadCopy = target) =
-            copy.feedbackFor(result) { error("unexpected provider read") }
+        fun message(result: DownloadClipboardResult, copy: HistoryDownloadCopy = target) = result.copyMessageId(copy.item)
 
         assertEquals(R.string.history_copied_text, message(DownloadClipboardResult.TEXT))
         // Undecodable text is published as a file, regardless of its declared MIME type.
         assertEquals(R.string.history_copied_file, message(DownloadClipboardResult.FILE))
         assertEquals(R.string.history_copied_image, message(DownloadClipboardResult.FILE, image))
         assertEquals(R.string.history_kept_newer_clipboard, message(DownloadClipboardResult.NEWER_CLIP))
-        assertEquals(R.string.sync_clipboard_write_failed, message(DownloadClipboardResult.UNVERIFIED_CLIP))
-        assertEquals(R.string.sync_clipboard_write_failed, target.feedbackFor(DownloadClipboardResult.FAILED) { true })
-        assertEquals(R.string.history_file_unavailable, target.feedbackFor(DownloadClipboardResult.FAILED) {
-            assertEquals(download.locationUri, it)
-            false
-        })
+        assertEquals(R.string.download_copy_unverified, message(DownloadClipboardResult.UNVERIFIED_CLIP))
+        assertEquals(R.string.sync_clipboard_write_failed, message(DownloadClipboardResult.WRITE_FAILED))
+        assertEquals(R.string.download_copy_unavailable, message(DownloadClipboardResult.SOURCE_UNAVAILABLE))
+        assertEquals(R.string.download_copy_read_failed, message(DownloadClipboardResult.CONTENT_READ_FAILED))
     }
 
     @Test

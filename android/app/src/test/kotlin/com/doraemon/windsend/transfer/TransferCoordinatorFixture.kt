@@ -43,7 +43,7 @@ internal fun createCoordinator(
     devices: MutableStateFlow<DeviceStoreState> = MutableStateFlow(DeviceStoreState.Ready(profiles.values.toList())),
     connector: SessionConnector,
     destinationFactoryProvider: () -> DownloadDestinationFactory = { error("Unexpected download destination") },
-    downloadClipboard: DownloadClipboard = DownloadClipboard { _, _ -> DownloadClipboardResult.FAILED },
+    downloadClipboard: DownloadClipboard = DownloadClipboard { _, _ -> DownloadClipboardResult.WRITE_FAILED },
     awaitEnvironmentReady: suspend (DeviceProfile) -> Unit = {},
     onTransferLifecycleChanged: () -> Unit = {},
     diagnostics: DiagnosticRecorder = DiagnosticRecorder(),

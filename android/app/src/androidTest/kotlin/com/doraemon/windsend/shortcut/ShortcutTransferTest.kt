@@ -189,6 +189,67 @@ class ShortcutTransferTest {
     }
 
     @Test
+    fun deletedDownloadKeepsShortcutRetryLocal() = withShortcutDevice {
+        val newer = "keep this clipboard"
+        val fetch = pausedDownload { copyText(newer) }
+        finished(fetch, "downloaded", "NEWER_CLIP")
+        val saved = verifySaved(fetch, fileBytes)
+        val name = checkNotNull(history(fetch).standaloneDownload).displayName
+        val requests = peer.downloadRequests.toList()
+        assertEquals(1, context.contentResolver.delete(saved, null, null))
+
+        val ui = SelectionDevice(context.applicationContext as WindSendApplication, instrumentation.uiAutomation)
+        click(ClipboardShortcutActivity::class.java, R.string.history_action_copy)
+        ui.awaitText(context.getString(R.string.download_copy_unavailable, name))
+        click(ClipboardShortcutActivity::class.java, R.string.history_action_copy)
+        await("local retry") { events(fetch, "clipboard.recovery.publish").takeIf { it.size == 2 } }
+        assertEquals(newer, clipboardItem().text.toString())
+        assertEquals(requests, peer.downloadRequests)
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+        click(ClipboardShortcutActivity::class.java, R.string.common_close)
+        awaitHome()
+    }
+
+    @Test
+    fun deletedDownloadExplainsLocalFailureAtHomeAndInHistoryWithoutAnotherTransfer() = withShortcutDevice {
+        val app = context.applicationContext as WindSendApplication
+        val newer = "keep this clipboard"
+        val fetch = pausedDownload {
+            copyText(newer)
+            click(ClipboardShortcutActivity::class.java, R.string.share_continue_background)
+            awaitHome()
+        }
+        val saved = verifySaved(fetch, fileBytes)
+        val original = history(fetch)
+        val requests = peer.downloadRequests.toList()
+        val name = checkNotNull(original.standaloneDownload).displayName
+        val message = context.getString(R.string.download_copy_unavailable, name)
+        val ui = SelectionDevice(app, instrumentation.uiAutomation)
+        assertEquals(1, context.contentResolver.delete(saved, null, null))
+
+        click(MainActivity::class.java, R.string.history_action_copy, R.string.feedback_action_open)
+        ui.awaitText(message)
+        assertEquals(newer, clipboardItem().text.toString())
+        context.startActivity(MainActivity.createHistoryIntent(context, fetch).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        })
+        val title = context.getString(R.string.history_detail_content)
+        val button = ui.awaitText(context.getString(R.string.history_action_copy), title)
+        val node = generateSequence(button) { it.parent }.first { it.isClickable }
+        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        ui.awaitText(message, title)
+        assertEquals(
+            listOf("SOURCE_UNAVAILABLE", "SOURCE_UNAVAILABLE"),
+            events(fetch, "clipboard.recovery.publish").map { it.fields["outcome"] },
+        )
+        assertEquals(newer, clipboardItem().text.toString())
+        assertEquals(original.id, history(fetch).id)
+        assertEquals(requests, peer.downloadRequests)
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+    }
+
+    @Test
     fun openingOrSharingFromHomeKeepsTheDownloadAvailableForCopy() = withShortcutDevice {
         val recovery = (context.applicationContext as WindSendApplication).appGraph.copyRecovery
         val newer = "keep this clipboard"
