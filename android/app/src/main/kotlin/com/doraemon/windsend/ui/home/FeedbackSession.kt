@@ -138,9 +138,14 @@ internal class FeedbackSession(
         if (pendingUpdate is Update.Refresh) pendingUpdate = null
     }
 
-    fun expire(entry: FeedbackEntry?) {
+    fun expire(entry: FeedbackEntry?) = deferAndDismiss(entry, "timeout")
+
+    // Opening a viewer or share sheet leaves the clipboard action available for later.
+    fun onActionLaunched(entry: FeedbackEntry?) = deferAndDismiss(entry, "action_launched")
+
+    private fun deferAndDismiss(entry: FeedbackEntry?, reason: String) {
         if (entry == null || feedback !== entry) return
-        recoveries.defer((entry.message as? FeedbackMessage.Receipt)?.offer, "timeout")
+        recoveries.defer((entry.message as? FeedbackMessage.Receipt)?.offer, reason)
         dismiss(entry)
     }
 

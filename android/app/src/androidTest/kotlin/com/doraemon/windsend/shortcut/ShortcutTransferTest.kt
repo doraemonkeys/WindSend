@@ -71,7 +71,8 @@ class ShortcutTransferTest {
         val saved = verifySaved(fetch, png)
         val bitmap = context.contentResolver.openInputStream(saved).use { BitmapFactory.decodeStream(it) }
         assertEquals(Color.CYAN, checkNotNull(bitmap).getPixel(0, 0))
-        val open = fileAction(R.string.feedback_action_open)
+        val open = fileAction(ClipboardShortcutActivity::class.java, R.string.feedback_action_open)
+        assertEquals(saved, clipboardItem().uri)
         assertEquals(Intent.ACTION_VIEW, open.action)
         assertEquals("image/png", open.type)
         assertEquals(saved, open.data)
@@ -84,7 +85,8 @@ class ShortcutTransferTest {
         val fetch = launch(DOWNLOAD)
         finished(fetch, "downloaded", "FILE")
         val saved = verifySaved(fetch, fileBytes)
-        val share = fileAction(R.string.feedback_action_share)
+        val share = fileAction(ClipboardShortcutActivity::class.java, R.string.feedback_action_share)
+        assertEquals(saved, clipboardItem().uri)
         assertEquals(Intent.ACTION_SEND, share.action)
         assertEquals(saved, IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java))
         assertEquals(saved, share.clipData?.getItemAt(0)?.uri)
@@ -99,7 +101,7 @@ class ShortcutTransferTest {
         assertEquals(newer, clipboardItem().text.toString())
         val saved = verifySaved(fetch, fileBytes)
         val requests = peer.downloadRequests.toList()
-        click(R.string.history_action_copy)
+        click(ClipboardShortcutActivity::class.java, R.string.history_action_copy)
         awaitHome()
         assertEquals(saved, clipboardItem().uri)
         assertEquals(requests, peer.downloadRequests)
@@ -178,6 +180,30 @@ class ShortcutTransferTest {
         assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
     }
 
+    @Test
+    fun openingOrSharingFromHomeKeepsTheDownloadAvailableForCopy() = withShortcutDevice {
+        val recovery = (context.applicationContext as WindSendApplication).appGraph.copyRecovery
+        val newer = "keep this clipboard"
+        for ((label, action) in listOf(
+            R.string.feedback_action_open to Intent.ACTION_VIEW,
+            R.string.feedback_action_share to Intent.ACTION_SEND,
+        )) {
+            val fetch = pausedDownload { opId ->
+                copyText(newer)
+                click(ClipboardShortcutActivity::class.java, R.string.share_continue_background)
+                event(opId, "shortcut.handed_off")
+                awaitHome()
+            }
+            assertEquals("foreground_queue", event(fetch, "completion.routed").fields["destination"])
+            val saved = verifySaved(fetch, fileBytes)
+            val intent = fileAction(MainActivity::class.java, label)
+            assertEquals(action, intent.action)
+            assertEquals(saved, intent.data ?: intent.clipData?.getItemAt(0)?.uri)
+            assertEquals(newer, clipboardItem().text.toString())
+            assertTrue(recovery.items.any { it.target.opId == fetch })
+        }
+    }
+
     private fun ShortcutDevice.offerFile() {
         peer.downloadableFiles[FILE_PATH] = fileBytes
         peer.clipboardFiles.set(listOf(RouteTransferInfo(FILE_PATH, fileBytes.size.toLong(), PathType.FILE)))
@@ -215,7 +241,7 @@ class ShortcutTransferTest {
 
     // Intercept only at the boundary to the external viewer/chooser. Test the actual button,
     // URI and permission grant without depending on another installed app or sending a share.
-    private suspend fun ShortcutDevice.fileAction(label: Int): Intent {
+    private suspend fun ShortcutDevice.fileAction(host: Class<out Activity>, label: Int): Intent {
         val started = CompletableDeferred<Intent>()
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
@@ -226,14 +252,13 @@ class ShortcutTransferTest {
         }
         instrumentation.addMonitor(monitor)
         try {
-            click(label, R.string.feedback_action_open, R.string.feedback_action_share)
+            click(host, label, R.string.feedback_action_open, R.string.feedback_action_share)
             val intent = withTimeout(ShortcutDevice.TIMEOUT_MS) { started.await() }
             val target = if (intent.action == Intent.ACTION_CHOOSER) {
                 checkNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java))
             } else intent
             assertTrue(target.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             awaitHome()
-            assertEquals(clipboardItem().uri, target.data ?: target.clipData?.getItemAt(0)?.uri)
             return target
         } finally {
             instrumentation.removeMonitor(monitor)

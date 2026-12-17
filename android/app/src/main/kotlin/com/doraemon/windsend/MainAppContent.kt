@@ -181,7 +181,7 @@ internal fun MainAppContent(
         launchers = FeedbackLaunchers(
             context = activityContext,
             resources = localizedResources,
-            onLaunched = { results.dismiss(entry) },
+            onLaunched = { results.onActionLaunched(entry) },
             onFailure = { message ->
                 results.postFeedback(
                     ActionFeedback(id = 0L, message = localizedResources.getString(message), isError = true),

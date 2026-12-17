@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -133,13 +134,13 @@ internal class ShortcutDevice(
     suspend fun textContent(opId: String) = graph.transferHistory.loadTextContent(history(opId))
 
     // Resolve and invoke in one main-thread turn so a moving overlay cannot redirect a tap.
-    suspend fun click(label: Int, vararg alsoVisible: Int) {
+    suspend fun click(host: Class<out Activity>, label: Int, vararg alsoVisible: Int) {
         val text = context.getString(label)
-        await("shortcut button $text") {
+        await("${host.simpleName} button $text") {
             withContext(Dispatchers.Main) {
-                val shortcut = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<ClipboardShortcutActivity>().singleOrNull() ?: return@withContext null
-                val root = shortcut.window.decorView as ViewGroup
+                val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .singleOrNull(host::isInstance) ?: return@withContext null
+                val root = activity.window.decorView as ViewGroup
                 val semantics = root.descendants.filterIsInstance<ViewRootForTest>().firstOrNull()
                     ?.semanticsOwner?.rootSemanticsNode ?: return@withContext null
                 if (alsoVisible.any { semantics.button(context.getString(it)) == null }) return@withContext null
@@ -150,7 +151,10 @@ internal class ShortcutDevice(
     }
 
     private fun SemanticsNode.button(text: String): (() -> Boolean)? {
-        if (!boundsInWindow.isEmpty && config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) {
+        // The home bar uses icon buttons when three labels would no longer fit.
+        val matches = config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true ||
+            config.getOrNull(SemanticsProperties.ContentDescription)?.contains(text) == true
+        if (!boundsInWindow.isEmpty && matches) {
             return config.getOrNull(SemanticsActions.OnClick)?.action
         }
         return children.firstNotNullOfOrNull { it.button(text) }

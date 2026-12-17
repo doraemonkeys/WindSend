@@ -126,6 +126,11 @@ class FeedbackSessionTest {
 
     @Test
     fun backgroundCopySurvivesAnyNotificationOutcomeWithoutReplayingPostedResults() {
+        verifyBackgroundCopy(FeedbackSession::expire)
+        verifyBackgroundCopy(FeedbackSession::onActionLaunched)
+    }
+
+    private fun verifyBackgroundCopy(leaveFeedback: FeedbackSession.(FeedbackEntry?) -> Unit) {
         for (status in NotificationPostResult.entries) {
             val published = mutableListOf<SavedDownloadItem>()
             val recovery = CopyRecovery(
@@ -148,7 +153,9 @@ class FeedbackSessionTest {
                 assertNull(results.feedback)
             } else {
                 assertTrue(results.interruptedCopies.isEmpty())
-                results.expire(results.feedback)
+                results.leaveFeedback(checkNotNull(results.feedback))
+                assertNull(results.feedback)
+                assertEquals("download", results.interruptedCopies.single().target.opId)
             }
             results.close()
             val next = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
@@ -160,6 +167,21 @@ class FeedbackSessionTest {
             assertTrue(next.interruptedCopies.isEmpty())
             next.close()
         }
+    }
+
+    @Test
+    fun lateLaunchCannotRestoreAnAlreadyCopiedDownloadOrCloseItsUpdatedBar() {
+        val results = session(downloads = DownloadClipboard { _, _ -> DownloadClipboardResult.FILE })
+        results.showCompletions(listOf(file("id", downloaded(DownloadClipboardResult.FAILED))), SaveDirectoryConfig())
+        val original = checkNotNull(results.feedback)
+        results.copyReceived(checkNotNull(results.fileFeedback().copyTarget))
+        val copied = checkNotNull(results.feedback)
+        results.onActionLaunched(original)
+        assertSame(copied, results.feedback)
+        results.onActionLaunched(copied)
+        assertNull(results.feedback)
+        assertTrue(results.interruptedCopies.isEmpty())
+        results.close()
     }
 
     @Test
