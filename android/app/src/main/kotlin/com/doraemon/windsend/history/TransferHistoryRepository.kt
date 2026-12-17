@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.diagnostics.putFailureTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -539,7 +540,7 @@ class TransferHistoryRepository(
                 errorKind = DiagnosticErrorKind.IO_SOURCE,
                 fields = buildMap {
                     put("trigger", trigger)
-                    putFailureTypes(err)
+                    putFailureDetails(err)
                 },
             )
             HistoryCleanupSummary()
@@ -620,6 +621,7 @@ class TransferHistoryRepository(
             errorKind = DiagnosticErrorKind.IO_SOURCE,
             fields = buildMap {
                 put("type", contentType.name)
+                // Insert exceptions can echo spilled text payloads; log types only here.
                 putFailureTypes(err)
             },
         )

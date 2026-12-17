@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,11 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -46,7 +40,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -65,9 +58,8 @@ internal fun ShortcutOverlay(
     shortcut: ClipboardShortcut,
     state: ShortcutState,
     active: ActiveTransferState?,
-    onSelect: (String, SelectionPolicy) -> Unit,
+    onSelect: (String) -> Unit,
     onRetry: () -> Unit,
-    onSendCurrent: () -> Unit,
     feedback: ShortcutFeedback?,
     launchers: FeedbackLaunchers,
     onCopy: () -> Unit,
@@ -101,8 +93,10 @@ internal fun ShortcutOverlay(
                         when (state) {
                             is ShortcutState.Running -> {
                                 Detail(state.device.name)
-                                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-                                TextButton(onClick = onBackground) { Text(stringResource(R.string.share_continue_background)) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                                    TextButton(onClick = onBackground) { Text(stringResource(R.string.share_continue_background)) }
+                                }
                             }
                             is ShortcutState.Transferring -> {
                                 Detail(state.device.name)
@@ -118,23 +112,9 @@ internal fun ShortcutOverlay(
                     }
                     is ShortcutState.Choose -> {
                         Title(stringResource(if (upload) R.string.shortcut_choose_upload else R.string.shortcut_choose_download))
-                        val sole = state.devices.singleOrNull()?.takeIf { shortcut.target == ShortcutTarget.Automatic }
-                        var rememberDevice by rememberSaveable(sole?.id) { mutableStateOf(false) }
-                        if (sole != null) {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .toggleable(rememberDevice, role = Role.Checkbox) { rememberDevice = it }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = rememberDevice, onCheckedChange = null)
-                                Text(stringResource(R.string.shortcut_remember_sole, sole.name), Modifier.padding(start = 8.dp))
-                            }
-                        }
-                        val policy = if (rememberDevice) SelectionPolicy.WHEN_SOLE else SelectionPolicy.ONCE
                         state.devices.forEach { device ->
                             Row(
-                                Modifier.fillMaxWidth().clickable { onSelect(device.id, policy) }.padding(12.dp),
+                                Modifier.fillMaxWidth().clickable { onSelect(device.id) }.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) { DeviceIdentity(device) }
                         }
@@ -158,18 +138,7 @@ internal fun ShortcutOverlay(
                                 Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
                                 Detail(state.device.name)
                                 Detail(message)
-                                state.retry?.let { retry ->
-                                    if (retry == ShortcutRetry.ORIGINAL_FILES) Detail(stringResource(R.string.shortcut_source_hint))
-                                    val label = when (retry) {
-                                        ShortcutRetry.FETCH -> R.string.common_retry
-                                        ShortcutRetry.ORIGINAL_TEXT -> R.string.shortcut_retry_original
-                                        ShortcutRetry.ORIGINAL_FILES -> R.string.shortcut_retry_files
-                                    }
-                                    Actions(label, onRetry, onDismiss)
-                                }
-                                if (state.canSendCurrent) TextButton(onClick = onSendCurrent) {
-                                    Text(stringResource(R.string.shortcut_send_current))
-                                }
+                                Actions(R.string.common_retry, onRetry, onDismiss)
                             }
                         }
                         if (fileActions != null) {
@@ -180,9 +149,7 @@ internal fun ShortcutOverlay(
                         if (state.copySource != null) Button(onClick = onCopy) {
                             Text(stringResource(R.string.history_action_copy))
                         }
-                        if (status == ShortcutStatus.NOTICE || fileActions != null ||
-                            (status == ShortcutStatus.FAILURE && state.retry == null)
-                        ) {
+                        if (status == ShortcutStatus.NOTICE || fileActions != null) {
                             TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
                         }
                     }

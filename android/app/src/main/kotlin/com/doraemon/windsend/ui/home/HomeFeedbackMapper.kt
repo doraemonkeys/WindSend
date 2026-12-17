@@ -98,13 +98,7 @@ internal object HomeFeedbackMapper {
             is FeedbackMessage.Failed -> message.reason.toActionFeedback(resources, message.opId)
             is FailedCompletion -> fromFailure(resources, message)
         }
-        val earlier = entry.earlier
-        // The review button already counts failures. Keep the whole message area for the
-        // latest result when there are no other outcomes to summarize.
-        val summary = if (earlier == null || earlier.count == earlier.failures.size) feedback.message else {
-            resources.getQuantityString(R.plurals.feedback_batch_more, earlier.count, feedback.message, earlier.count)
-        }
-        return feedback.copy(id = entry.id, message = summary)
+        return feedback.copy(id = entry.id)
     }
 
     fun failureDetails(resources: Resources, failure: FailedCompletion): FailureDetails {

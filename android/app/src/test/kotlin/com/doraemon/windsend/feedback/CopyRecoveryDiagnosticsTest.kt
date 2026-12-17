@@ -80,7 +80,7 @@ class CopyRecoveryDiagnosticsTest {
     fun deletingDuringPublicationDoesNotMisreportAnActualWriteAsSkipped() = runTest {
         diagnostics.minLevel = DiagnosticLevel.DEBUG
         val record = IncomingRecord("operation")
-        recovery.defer(offer(record), CopyDeferral.TIMEOUT)
+        recovery.defer(offer(record), CopyDeferral.REPLACED)
         recovery.start(this, recovery.items.single(), fromReview = true, onStart = {}) {
             error("withdrawn feedback")
         }
@@ -97,5 +97,16 @@ class CopyRecoveryDiagnosticsTest {
         assertEquals("history_deleted", ignored.fields["reason"])
         assertTrue(events.none { it.event == "clipboard.recovery.skipped" })
         assertTrue(recovery.items.isEmpty())
+    }
+
+    @Test
+    fun clearPendingRemovesQueuedOffersAndRecordsUserDismissal() {
+        recovery.defer(offer(IncomingRecord("operation")), CopyDeferral.BACKGROUND)
+        assertEquals(1, recovery.items.size)
+        recovery.clearPending()
+        recovery.clearPending()
+        assertTrue(recovery.items.isEmpty())
+        val removed = diagnostics.recentEvents().single { it.event == "clipboard.recovery.removed" }
+        assertEquals("user_cleared", removed.fields["reason"])
     }
 }

@@ -31,11 +31,24 @@ internal fun AppCompletion.Clipboard.notificationTarget(): NotificationTarget = 
     ClipboardOutcome.Pushed, ClipboardOutcome.EmptyLocal -> NotificationTarget.MainApp
 }
 
-// Keep the publication boundary free of clipboard payloads, previews and transfer handles.
-internal data class CompletionNotification(val title: String, val body: String, val target: NotificationTarget)
+// When publicBody is set, unlocked shade shows body while the lock screen displays publicBody.
+internal data class CompletionNotification(
+    val title: String,
+    val body: String,
+    val target: NotificationTarget,
+    val publicBody: String? = null,
+)
 
-internal fun AppCompletion.Clipboard.notification(resources: Resources) =
-    CompletionNotification(peer, result.summaryWithoutPreview(resources), notificationTarget())
+internal fun AppCompletion.Clipboard.notification(resources: Resources): CompletionNotification {
+    val redacted = result.summaryWithoutPreview(resources)
+    val preview = result.notificationPreview()
+    return CompletionNotification(
+        title = peer,
+        body = preview?.let { (resId, arg) -> resources.getString(resId, arg) } ?: redacted,
+        target = notificationTarget(),
+        publicBody = redacted.takeIf { preview != null },
+    )
+}
 
 internal fun TransferOutcome.notification(
     resources: Resources,

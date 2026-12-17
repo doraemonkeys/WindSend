@@ -432,9 +432,9 @@ class OperationTrace internal constructor(
         throwable: Throwable? = null,
         fields: Map<String, String> = emptyMap(),
     ) {
-        val merged = LinkedHashMap<String, String>(fields.size + 2).apply {
+        val merged = LinkedHashMap<String, String>(fields.size + 4).apply {
             putAll(fields)
-            if (throwable != null) putFailureTypes(throwable)
+            if (throwable != null) putFailureDetails(throwable)
         }
         recorder.record(
             level = DiagnosticLevel.ERROR,

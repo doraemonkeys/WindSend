@@ -1,10 +1,12 @@
 package com.doraemon.windsend.feedback
 
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ClipboardMessagesTest {
@@ -38,5 +40,26 @@ class ClipboardMessagesTest {
         for (write in ClipboardWriteResult.entries) {
             assertEquals(labels.getValue(write), ClipboardReceipt.Received(image, write).summaryMessageId())
         }
+    }
+
+    @Test
+    fun unlockedNotificationsIncludePreviewAndFileNameOnlyForWrittenReceipts() {
+        val text = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("hello world"), ClipboardWriteResult.WRITTEN))
+        assertEquals(R.string.device_copy_text_success to "hello world", text.notificationPreview())
+
+        val ref = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.WRITTEN, "snippet…"))
+        assertEquals(R.string.device_copy_text_success to "snippet…", ref.notificationPreview())
+
+        val image = ClipboardOutcome.Reply(
+            ClipboardReceipt.Received(RemoteClip.File("content://saved/3", "image/png", "photo.png", 10), ClipboardWriteResult.WRITTEN),
+        )
+        assertEquals(R.string.device_copy_image_saved to "photo.png", image.notificationPreview())
+
+        val uncopied = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("hello"), ClipboardWriteResult.NEWER_CLIP))
+        assertNull(uncopied.notificationPreview())
+        assertNull(ClipboardOutcome.Pushed.notificationPreview())
+        assertNull(ClipboardOutcome.EmptyLocal.notificationPreview())
+        assertNull(ClipboardOutcome.Reply(ClipboardReceipt.Empty).notificationPreview())
+        assertNull(ClipboardOutcome.Reply(ClipboardReceipt.Echo("same")).notificationPreview())
     }
 }

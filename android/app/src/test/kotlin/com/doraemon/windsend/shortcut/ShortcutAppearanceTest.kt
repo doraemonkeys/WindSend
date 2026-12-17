@@ -65,4 +65,31 @@ class ShortcutAppearanceTest {
             assertNull(ShortcutArtwork.parse(key))
         }
     }
+
+    @Test
+    fun customShortcutNamesNeverReceiveAutomaticOrDirectionPrefixes() {
+        val custom = ShortcutAppearance.restore(UPLOAD, "发给主力机", null, null)
+        val autoShortcut = ClipboardShortcut(UPLOAD, ShortcutTarget.Automatic)
+        val deviceShortcut = ClipboardShortcut(UPLOAD, ShortcutTarget.Device("dev-1"))
+        val formatDevice = { action: String, name: String -> "$action · $name" }
+
+        assertEquals(
+            ResolvedShortcutLabels("发给主力机", "发给主力机"),
+            resolveShortcutLabels(autoShortcut, null, custom, "推送", "推送剪贴板", formatDevice),
+        )
+        assertEquals(
+            ResolvedShortcutLabels("发给主力机", "发给主力机"),
+            resolveShortcutLabels(deviceShortcut, "电脑", custom, "推送", "推送剪贴板", formatDevice),
+        )
+
+        val defaultStyle = ShortcutAppearance.default(UPLOAD)
+        assertEquals(
+            ResolvedShortcutLabels("推送", "推送剪贴板"),
+            resolveShortcutLabels(autoShortcut, null, defaultStyle, "推送", "推送剪贴板", formatDevice),
+        )
+        assertEquals(
+            ResolvedShortcutLabels("电脑 ↑", "推送 · 电脑"),
+            resolveShortcutLabels(deviceShortcut, "电脑", defaultStyle, "推送", "推送剪贴板", formatDevice),
+        )
+    }
 }

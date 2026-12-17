@@ -44,7 +44,7 @@ import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
-import com.doraemon.windsend.diagnostics.putFailureTypes
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.classifyErrorKind
@@ -174,6 +174,10 @@ internal fun MainAppContent(
             availableCopies = results.interruptedCopies,
             onOpenDiagnostics = openDiagnostics,
             onCopy = results::copyInterrupted,
+            onClearCopies = {
+                results.clearInterruptedCopies()
+                reviewing = FeedbackReview.of(selection.failures, emptyList())
+            },
             onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },
             onDismiss = { reviewing = null },
         )
@@ -519,7 +523,7 @@ private fun recordUiFailure(
         opId = opId?.takeIf { it.isNotBlank() },
         deviceId = deviceId?.takeIf { it.isNotBlank() },
         errorKind = classifyErrorKind(err),
-        fields = buildMap { putFailureTypes(err) },
+        fields = buildMap { putFailureDetails(err) },
     )
 }
 

@@ -80,7 +80,7 @@ internal class CompletionNotificationPublisher(
                 context, REQUEST_BASE + slot, intentFor(content.target),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_devices)
                 .setContentTitle(content.title)
                 .setContentText(content.body)
@@ -88,7 +88,19 @@ internal class CompletionNotificationPublisher(
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setContentIntent(tap)
-                .build()
+            content.publicBody?.let { redacted ->
+                val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_devices)
+                    .setContentTitle(content.title)
+                    .setContentText(redacted)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(redacted))
+                    .setAutoCancel(true)
+                    .setCategory(NotificationCompat.CATEGORY_STATUS)
+                    .build()
+                builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicVersion)
+            }
+            val notification = builder.build()
             NotificationManagerCompat.from(context).notify(NOTIFICATION_BASE + slot, notification)
             return NotificationPostResult.POSTED
         } catch (error: RuntimeException) {

@@ -46,25 +46,24 @@ class ShortcutFeedbackTest {
         TransferOutcome.Success("id", "Home", TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(download, clipboard)),
     )
 
-    private fun ClipboardOutcome.feedback(systemConfirmsCopy: Boolean = true) =
-        ShortcutFeedback(this, directories, systemConfirmsCopy)
+    private fun ClipboardOutcome.feedback() = ShortcutFeedback(this, directories)
 
     @Test
-    fun onlyInteractiveResultsHoldTheLauncher() {
+    fun overlayPresentationMatchesOutcomeCategory() {
         val text = RemoteClip.Text("test")
         val copied = ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.WRITTEN))
         val deferred = ClipboardOutcome.Reply(ClipboardReceipt.Received(text, ClipboardWriteResult.NEWER_CLIP))
         assertNull(copied.feedback().fileActions)
         assertNull(deferred.feedback().fileActions)
-        assertEquals(ShortcutPresentation.TOAST, ClipboardOutcome.Pushed.feedback().presentation)
+        assertEquals(ShortcutStatus.SUCCESS, ClipboardOutcome.Pushed.feedback().status)
+        assertEquals(ShortcutPresentation.BRIEF, ClipboardOutcome.Pushed.feedback().presentation)
         for (empty in listOf(ClipboardOutcome.EmptyLocal, ClipboardOutcome.Reply(ClipboardReceipt.Empty))) {
             assertEquals(ShortcutStatus.EMPTY, empty.feedback().status)
-            assertEquals(ShortcutPresentation.TOAST, empty.feedback().presentation)
+            assertEquals(ShortcutPresentation.EMPTY_NOTICE, empty.feedback().presentation)
         }
         assertEquals(ShortcutStatus.SUCCESS, copied.feedback().status)
         assertEquals(ShortcutStatus.NOTICE, deferred.feedback().status)
-        assertEquals(ShortcutPresentation.SYSTEM_CLIPBOARD, copied.feedback().presentation)
-        assertEquals(ShortcutPresentation.TOAST, copied.feedback(systemConfirmsCopy = false).presentation)
+        assertEquals(ShortcutPresentation.BRIEF, copied.feedback().presentation)
         assertEquals(ShortcutPresentation.INTERACTIVE, deferred.feedback().presentation)
         assertEquals(ShortcutPresentation.FILE_ACTIONS, files(DownloadClipboardResult.FILE).feedback().presentation)
         assertEquals(ShortcutPresentation.INTERACTIVE, files(DownloadClipboardResult.WRITE_FAILED).feedback().presentation)
@@ -99,8 +98,7 @@ class ShortcutFeedbackTest {
         for (write in incompleteWrites) {
             val received = files(write)
             val completed = ShortcutState.Finished(peer, received)
-            assertNull(completed.retry)
-            assertFalse(completed.canSendCurrent)
+            assertFalse(completed.canRetry)
             assertNotNull(received.localCopySource)
             assertEquals(ShortcutStatus.NOTICE, received.feedback().status)
             assertEquals(ShortcutPresentation.INTERACTIVE, received.feedback().presentation)

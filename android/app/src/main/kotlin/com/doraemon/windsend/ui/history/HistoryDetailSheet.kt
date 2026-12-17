@@ -7,8 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -302,53 +300,79 @@ internal fun HistoryDetailSheet(
                     )
                 }
 
-                // Let the labels determine when to wrap. A fixed split can hide the destination
-                // of a send action, especially in translated or large-font layouts.
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    actionPlan.downloadCopy?.let { target ->
-                        OutlinedButton(onClick = { onCopyDownload(target) }) {
+                val downloadCopy = actionPlan.downloadCopy
+                if (downloadCopy != null && actionPlan.showSeparateResendButton) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onCopyDownload(downloadCopy) },
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_copy))
+                            Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    }
-                    if (actionPlan.showSeparateResendButton) {
                         OutlinedButton(
                             onClick = onResend,
-                            modifier = Modifier.weight(1f).width(IntrinsicSize.Max),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_send),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_resend))
+                            Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    TextButton(
-                        onClick = onDelete,
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        DetailDeleteButton(onDelete)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.history_action_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        if (downloadCopy != null) {
+                            OutlinedButton(
+                                onClick = { onCopyDownload(downloadCopy) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else if (actionPlan.showSeparateResendButton) {
+                            OutlinedButton(
+                                onClick = onResend,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        DetailDeleteButton(onDelete)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DetailDeleteButton(onDelete: () -> Unit) {
+    TextButton(onClick = onDelete) {
+        Icon(
+            imageVector = Icons.Outlined.Delete,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = stringResource(R.string.history_action_delete),
+            color = MaterialTheme.colorScheme.error,
+        )
     }
 }
 

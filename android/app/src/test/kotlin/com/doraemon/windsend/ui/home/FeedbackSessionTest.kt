@@ -136,7 +136,7 @@ class FeedbackSessionTest {
     }
 
     @Test
-    fun backgroundCopySurvivesAnyNotificationOutcomeWithoutReplayingPostedResults() {
+    fun backgroundCopyStaysAvailableAfterNotificationAndActionOrTimeoutClearsForegroundBar() {
         verifyBackgroundCopy(FeedbackSession::expire)
         verifyBackgroundCopy(FeedbackSession::onActionLaunched)
     }
@@ -162,26 +162,27 @@ class FeedbackSessionTest {
             results.showCompletions(batch, SaveDirectoryConfig())
             if (status == NotificationPostResult.POSTED) {
                 assertNull(results.feedback)
+                results.close()
+                val next = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
+                assertNull(next.feedback)
+                assertTrue(published.isEmpty())
+                val choice = next.interruptedCopies.single()
+                repeat(2) { next.copyInterrupted(choice) }
+                assertEquals(listOf(saved), published)
+                assertTrue(next.interruptedCopies.isEmpty())
+                next.close()
             } else {
                 assertTrue(results.interruptedCopies.isEmpty())
                 results.leaveFeedback(checkNotNull(results.feedback))
                 assertNull(results.feedback)
-                assertEquals("download", results.interruptedCopies.single().target.opId)
+                assertTrue(results.interruptedCopies.isEmpty())
+                results.close()
             }
-            results.close()
-            val next = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
-            assertNull(next.feedback)
-            assertTrue(published.isEmpty())
-            val choice = next.interruptedCopies.single()
-            repeat(2) { next.copyInterrupted(choice) }
-            assertEquals(listOf(saved), published)
-            assertTrue(next.interruptedCopies.isEmpty())
-            next.close()
         }
     }
 
     @Test
-    fun notificationFallbackAndTimeoutAreNotSuccessfulWrites() {
+    fun notificationFallbackReplacementKeepsOfferWhileTimeoutDismissesCleanly() {
         val local = LocalCopy(
             RemoteClipboard { _, _ -> error("unexpected clip") },
             DownloadClipboard { _, _ -> DownloadClipboardResult.FILE },
@@ -196,7 +197,7 @@ class FeedbackSessionTest {
         val id = "transfer-without-parent"
         router.route(file(id, downloaded(DownloadClipboardResult.NEWER_CLIP, opId = " ")))
         results.showCompletions(router.drain(), SaveDirectoryConfig())
-        results.expire(results.feedback)
+        results.postFeedback(ActionFeedback(0L, "next"))
         val before = diagnostics.recentEvents()
         assertTrue(before.all { it.opId == id })
         assertEquals(
@@ -204,7 +205,7 @@ class FeedbackSessionTest {
                 "clipboard.recovery.deferred" to "background",
                 "completion.routed" to "notifications_disabled",
                 "clipboard.recovery.removed" to "current",
-                "clipboard.recovery.deferred" to "timeout",
+                "clipboard.recovery.deferred" to "replaced",
             ),
             before.map { it.event to it.fields["reason"] },
         )
@@ -282,7 +283,8 @@ class FeedbackSessionTest {
         val receipt = ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "large", record)
         val completion = AppCompletion.Clipboard("delayed", "PC", ClipboardOutcome.Reply(receipt))
         results.showClipboardCompletion(completion)
-        results.expire(results.feedback)
+        results.postFeedback(ActionFeedback(0L, "interrupted"))
+        results.dismiss(results.feedback)
         val selected = results.interruptedCopies.single()
         results.copyInterrupted(selected)
         record.revokeByUser()
@@ -583,7 +585,7 @@ class FeedbackSessionTest {
         assertNull(results.feedback)
         assertTrue(results.interruptedCopies.isEmpty())
         results.showCompletions(listOf(blocked), SaveDirectoryConfig())
-        results.expire(results.feedback)
+        results.postFeedback(ActionFeedback(0L, "next"))
         assertEquals("transfer", results.interruptedCopies.single().target.opId)
         results.close()
     }
@@ -728,7 +730,7 @@ class FeedbackSessionTest {
         )
         val reply = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
         results.showClipboardCompletion(AppCompletion.Clipboard("saved", peer.name, reply))
-        results.expire(results.feedback)
+        results.postFeedback(ActionFeedback(0L, "interrupted"))
         results.postFeedback(ActionFeedback(0L, "unrelated"))
         val unrelated = checkNotNull(results.feedback)
         assertNull(results.review)
@@ -923,7 +925,7 @@ class FeedbackSessionTest {
     }
 
     @Test
-    fun explicitCloseDiscardsOnlyTheCurrentOfferWhileTimeoutKeepsItSilently() {
+    fun closeTimeoutAndActionLaunchDismissWithoutPollutingPendingCopiesAndClearEmptiesQueue() {
         val results = session()
         val pending = ClipboardOutcome.Reply(ClipboardReceipt.Received(
             RemoteClip.File("content://saved", "image/png", "photo.png", 12L),
@@ -932,14 +934,25 @@ class FeedbackSessionTest {
         results.showClipboardCompletion(AppCompletion.Clipboard("a", "Laptop", pending))
         results.expire(results.feedback)
         assertNull(results.feedback)
-        val image = results.interruptedCopies.single()
-        assertEquals("Laptop", image.peer)
+        assertTrue(results.interruptedCopies.isEmpty())
+
         results.showClipboardCompletion(AppCompletion.Clipboard("b", "PC", pending))
+        results.onActionLaunched(results.feedback)
+        assertNull(results.feedback)
+        assertTrue(results.interruptedCopies.isEmpty())
+
+        results.showClipboardCompletion(AppCompletion.Clipboard("c", "Laptop", pending))
+        results.postFeedback(ActionFeedback(0L, "replaced"))
+        assertEquals("c", results.interruptedCopies.single().target.opId)
+
+        results.showClipboardCompletion(AppCompletion.Clipboard("d", "PC", pending))
         results.dismiss(results.feedback)
         assertNull(results.feedback)
-        assertSame(image, results.interruptedCopies.single())
-        results.close()
+        assertEquals("c", results.interruptedCopies.single().target.opId)
+
+        results.clearInterruptedCopies()
         assertTrue(results.interruptedCopies.isEmpty())
+        results.close()
     }
 
     @Test
@@ -966,7 +979,8 @@ class FeedbackSessionTest {
         val pending = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
         fun offer(id: String) {
             results.showClipboardCompletion(AppCompletion.Clipboard(id, "Device", pending))
-            results.expire(results.feedback)
+            results.postFeedback(ActionFeedback(0L, "replaced"))
+            results.dismiss(results.feedback)
         }
         offer("a")
         val stale = results.interruptedCopies.single()

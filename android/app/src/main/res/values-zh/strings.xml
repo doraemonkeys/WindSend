@@ -15,9 +15,6 @@
     <plurals name="feedback_review_copies">
         <item quantity="other">%1$d 项未复制</item>
     </plurals>
-    <plurals name="feedback_batch_more">
-        <item quantity="other">%1$s · 另有 %2$d 项</item>
-    </plurals>
     <string name="feedback_failure_detail">%1$s · %2$s</string>
     <string name="feedback_earlier_results">此前的操作</string>
     <string name="feedback_earlier_failures">失败的操作</string>
@@ -29,31 +26,16 @@
 
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">无法保持后台运行，请在传输历史中查看结果。</string>
-    <string name="shortcut_source_hint">若原文件无法访问，请重新复制文件，再选择“发送当前剪贴板”。</string>
-    <string name="shortcut_retry_files">重试原文件</string>
-    <string name="shortcut_retry_original">重试原内容</string>
-    <string name="shortcut_send_current">发送当前剪贴板</string>
-    <string name="shortcut_customize">自定义%1$s</string>
-    <string name="shortcut_pinned_short">已添加</string>
-    <string name="shortcut_quick_add">添加</string>
-    <string name="shortcut_choose_label">询问 · %1$s</string>
-    <string name="shortcut_auto_label">自动 · %1$s</string>
     <string name="shortcut_target">目标设备 · %1$s</string>
-    <string name="shortcut_ask_hint">每次使用都选择设备，即使只配对了一台。</string>
-    <string name="shortcut_ask">每次询问</string>
     <string name="shortcut_automatic">自动选择</string>
     <string name="shortcut_settings_hint">一键推送或获取剪贴板</string>
     <string name="shortcut_menu">桌面快捷方式</string>
-    <string name="shortcut_upload">推送剪贴板</string>
-    <string name="shortcut_download">获取剪贴板</string>
+    <string name="shortcut_upload">推送</string>
+    <string name="shortcut_download">获取</string>
     <string name="shortcut_device_label">%1$s · %2$s</string>
-    <string name="shortcut_auto_send">自动推送</string>
-    <string name="shortcut_auto_get">自动获取</string>
-    <string name="shortcut_choose_send">选择后推送</string>
-    <string name="shortcut_choose_get">选择后获取</string>
-    <string name="shortcut_remember_sole">以后仅有「%1$s」时自动使用</string>
-    <string name="shortcut_remember_failed">未能保存自动选择，本次仍使用所选设备。</string>
-    <string name="shortcut_automatic_hint">仅有一台已确认的设备时自动使用，否则先选设备。</string>
+    <string name="shortcut_auto_send">推送剪贴板</string>
+    <string name="shortcut_auto_get">获取剪贴板</string>
+    <string name="shortcut_automatic_hint">单设备直接执行，多设备时选择</string>
     <string name="shortcut_direct_hint">固定使用「%1$s」，无需选择设备</string>
     <string name="shortcut_reset">恢复默认</string>
     <string name="shortcut_name">快捷方式名称</string>
@@ -494,15 +476,15 @@
     </plurals>
     <string name="history_cleanup_nothing">当前历史均在保留范围内，无需清理</string>
     <string name="history_clear_title">清空传输历史？</string>
-    <string name="history_clear_message">将清除未置顶的记录及其对应的待复制项。已保存的文件和系统剪贴板不受影响。</string>
-    <string name="history_clear_include_pinned">同时清除置顶记录及其待复制项</string>
+    <string name="history_clear_message">仅清除未置顶的历史记录，不会删除已保存到下载或相册中的文件。</string>
+    <string name="history_clear_include_pinned">同时清除已置顶记录</string>
     <string name="history_clear_failed">清空传输历史失败，请重试</string>
     <plurals name="history_clear_result">
         <item quantity="other">已清空 %1$d 条记录</item>
     </plurals>
     <string name="history_delete_failed">删除这条记录失败，请重试</string>
     <string name="history_delete_title">删除这条记录？</string>
-    <string name="history_delete_message">将删除此记录及其对应的待复制项。已保存的文件和系统剪贴板不受影响。</string>
+    <string name="history_delete_message">仅从传输历史中移除，不会删除手机存储中的实际文件。</string>
     <string name="history_resend_select_device">选择目标设备</string>
     <string name="history_resend_confirm_title">发送到 %1$s？</string>
     <string name="history_resend_no_devices">请先配对一台桌面设备后再发送</string>

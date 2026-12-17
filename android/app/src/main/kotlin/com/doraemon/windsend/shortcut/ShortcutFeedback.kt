@@ -1,7 +1,6 @@
 package com.doraemon.windsend.shortcut
 
 import android.content.res.Resources
-import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.feedback.FileActions
@@ -13,13 +12,12 @@ import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.summary
 
-internal enum class ShortcutPresentation { SYSTEM_CLIPBOARD, TOAST, FILE_ACTIONS, INTERACTIVE }
+internal enum class ShortcutPresentation { BRIEF, EMPTY_NOTICE, FILE_ACTIONS, INTERACTIVE }
 internal enum class ShortcutStatus { SUCCESS, FAILURE, NOTICE, EMPTY }
 
 internal class ShortcutFeedback(
     private val result: ClipboardOutcome,
     directories: SaveDirectoryConfig,
-    systemConfirmsCopy: Boolean,
 ) {
     val status = when (result) {
         ClipboardOutcome.Pushed -> ShortcutStatus.SUCCESS
@@ -51,13 +49,13 @@ internal class ShortcutFeedback(
         else -> null
     }
 
-    // A saved file can still require a local copy decision. Never time out that choice.
+    // Always render the overlay card so every OEM/ROM shows a clear completion mark;
+    // saved files needing a local copy decision stay open until the user acts.
     val presentation = when {
         status == ShortcutStatus.FAILURE || status == ShortcutStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
+        status == ShortcutStatus.EMPTY -> ShortcutPresentation.EMPTY_NOTICE
         fileActions != null -> ShortcutPresentation.FILE_ACTIONS
-        systemConfirmsCopy && result is ClipboardOutcome.Reply && result.receipt is ClipboardReceipt.Received &&
-            result.receipt.clip is RemoteClip.Text && result.receipt.copied -> ShortcutPresentation.SYSTEM_CLIPBOARD
-        else -> ShortcutPresentation.TOAST
+        else -> ShortcutPresentation.BRIEF
     }
 
     fun message(resources: Resources): String = when (result) {
@@ -65,10 +63,5 @@ internal class ShortcutFeedback(
         is ClipboardOutcome.TransferFailed -> UserErrorMessageMapper.formatTransferFailure(resources, result.outcome)
         is ClipboardOutcome.Files -> result.outcome.summary(resources)
         is ClipboardOutcome.SavedCopy -> result.copyMessage(resources)
-    }
-
-    fun toast(resources: Resources, peer: String): String {
-        val text = message(resources)
-        return if (result is ClipboardOutcome.Files) text else resources.getString(R.string.clipboard_peer_result, peer, text)
     }
 }

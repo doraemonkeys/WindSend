@@ -16,10 +16,6 @@
         <item quantity="one">%1$d not copied</item>
         <item quantity="other">%1$d not copied</item>
     </plurals>
-    <plurals name="feedback_batch_more">
-        <item quantity="one">%1$s · %2$d other result</item>
-        <item quantity="other">%1$s · %2$d other results</item>
-    </plurals>
     <string name="feedback_failure_detail">%1$s · %2$s</string>
     <string name="feedback_earlier_results">Earlier results</string>
     <string name="feedback_earlier_failures">Failed operations</string>
@@ -32,31 +28,16 @@
 
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">Couldn’t keep the transfer active. Check transfer history for the result.</string>
-    <string name="shortcut_source_hint">If the original file is no longer accessible, copy it again and send the current clipboard.</string>
-    <string name="shortcut_retry_files">Retry original files</string>
-    <string name="shortcut_retry_original">Retry original</string>
-    <string name="shortcut_send_current">Send current clipboard</string>
-    <string name="shortcut_customize">Customize %1$s</string>
-    <string name="shortcut_pinned_short">Added</string>
-    <string name="shortcut_quick_add">Add</string>
-    <string name="shortcut_choose_label">Ask · %1$s</string>
-    <string name="shortcut_auto_label">Auto · %1$s</string>
     <string name="shortcut_target">Device · %1$s</string>
-    <string name="shortcut_ask_hint">Choose a device on every tap, even if only one is paired.</string>
-    <string name="shortcut_ask">Ask every time</string>
     <string name="shortcut_automatic">Automatic</string>
     <string name="shortcut_settings_hint">Send or get clipboard contents in one tap</string>
     <string name="shortcut_menu">Home screen shortcuts</string>
-    <string name="shortcut_upload">Send clipboard</string>
-    <string name="shortcut_download">Get clipboard</string>
+    <string name="shortcut_upload">Send</string>
+    <string name="shortcut_download">Get</string>
     <string name="shortcut_device_label">%1$s · %2$s</string>
-    <string name="shortcut_auto_send">Auto send</string>
-    <string name="shortcut_auto_get">Auto get</string>
-    <string name="shortcut_choose_send">Ask to send</string>
-    <string name="shortcut_choose_get">Ask to get</string>
-    <string name="shortcut_remember_sole">Use %1$s automatically when it’s the only device</string>
-    <string name="shortcut_remember_failed">Couldn’t save this preference. Using the selected device this time.</string>
-    <string name="shortcut_automatic_hint">Uses a confirmed device when it’s the only one paired. Otherwise you choose.</string>
+    <string name="shortcut_auto_send">Send clipboard</string>
+    <string name="shortcut_auto_get">Get clipboard</string>
+    <string name="shortcut_automatic_hint">Choose a device when more than one is paired</string>
     <string name="shortcut_direct_hint">Always use %1$s without asking</string>
     <string name="shortcut_reset">Reset</string>
     <string name="shortcut_name">Shortcut name</string>
@@ -513,8 +494,8 @@
     </plurals>
     <string name="history_cleanup_nothing">History is already within retention limits</string>
     <string name="history_clear_title">Clear transfer history?</string>
-    <string name="history_clear_message">Deletes unpinned records and their pending copies. Saved files and the system clipboard stay unchanged.</string>
-    <string name="history_clear_include_pinned">Also delete pinned records and their pending copies</string>
+    <string name="history_clear_message">Deletes unpinned transfer records. Saved files in Downloads/Pictures are not affected.</string>
+    <string name="history_clear_include_pinned">Also delete pinned entries</string>
     <string name="history_clear_failed">Could not clear transfer history. Please try again.</string>
     <plurals name="history_clear_result">
         <item quantity="one">Cleared %1$d record</item>
@@ -522,7 +503,7 @@
     </plurals>
     <string name="history_delete_failed">Could not delete this record. Please try again.</string>
     <string name="history_delete_title">Delete this record?</string>
-    <string name="history_delete_message">Deletes this record and its pending copy, if any. Saved files and the system clipboard stay unchanged.</string>
+    <string name="history_delete_message">Only removes this entry from history. Downloaded files on storage stay untouched.</string>
     <string name="history_resend_select_device">Send to device</string>
     <string name="history_resend_confirm_title">Send to %1$s?</string>
     <string name="history_resend_no_devices">Pair a desktop device first before resending</string>

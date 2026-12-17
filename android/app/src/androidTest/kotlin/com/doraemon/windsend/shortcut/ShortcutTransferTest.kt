@@ -129,22 +129,26 @@ class ShortcutTransferTest {
         val home = Intent.makeMainActivity(ComponentName(context, MainActivity::class.java))
         context.startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         awaitHome()
-        // Without notifications the current bar temporarily owns the action. Let the real
-        // timeout return it to the menu so both paths exercise the same explicit gesture.
+        // Without notifications the current bar owns the action directly; with notifications
+        // the unseen background download is recovered via the Home overflow menu.
         if (event(fetch, "completion.routed").fields["destination"] == "foreground_queue") {
             awaitHomeFileActions(copyAvailable = true)
-            await("pending copy after the bar expires") { recovery.items.singleOrNull { it.target.opId == fetch } }
+            assertEquals(PROTECTED_TEXT, clipboardItem().text.toString())
+            click(MainActivity::class.java, R.string.history_action_copy, R.string.feedback_action_open)
+            await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
+            assertEquals("feedback", event(fetch, "clipboard.recovery.started").fields["entry"])
+        } else {
+            val count = recovery.items.size
+            ui.tap(ui.awaitDescription(context.getString(R.string.home_more_options)))
+            ui.tap(ui.awaitText(context.resources.getQuantityString(R.plurals.feedback_review_copies, count, count)))
+            val title = context.getString(R.string.feedback_earlier_copies)
+            ui.awaitText(checkNotNull(original.standaloneDownload).displayName, title)
+            val copy = ui.awaitText(context.getString(R.string.history_action_copy), title)
+            assertEquals(PROTECTED_TEXT, clipboardItem().text.toString())
+            ui.tap(copy)
+            await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
+            assertEquals("review", event(fetch, "clipboard.recovery.started").fields["entry"])
         }
-        val count = recovery.items.size
-        ui.tap(ui.awaitDescription(context.getString(R.string.home_more_options)))
-        ui.tap(ui.awaitText(context.resources.getQuantityString(R.plurals.feedback_review_copies, count, count)))
-        val title = context.getString(R.string.feedback_earlier_copies)
-        ui.awaitText(checkNotNull(original.standaloneDownload).displayName, title)
-        val copy = ui.awaitText(context.getString(R.string.history_action_copy), title)
-        assertEquals(PROTECTED_TEXT, clipboardItem().text.toString())
-        ui.tap(copy)
-        await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
-        assertEquals("review", event(fetch, "clipboard.recovery.started").fields["entry"])
         assertEquals("FILE", event(fetch, "clipboard.recovery.publish").fields["outcome"])
         assertEquals(1, events(fetch, "clipboard.recovery.publish").size)
         assertTrue(recovery.items.none { it.target.opId == fetch })
@@ -289,7 +293,7 @@ class ShortcutTransferTest {
     }
 
     @Test
-    fun openingOrSharingFromHomeKeepsTheDownloadAvailableForCopy() = withShortcutDevice {
+    fun openingOrSharingFromHomeDismissesWithoutLeavingPendingCopy() = withShortcutDevice {
         val recovery = (context.applicationContext as WindSendApplication).appGraph.copyRecovery
         val newer = "keep this clipboard"
         for ((label, action) in listOf(
@@ -308,7 +312,7 @@ class ShortcutTransferTest {
             assertEquals(action, intent.action)
             assertEquals(saved, intent.data ?: intent.clipData?.getItemAt(0)?.uri)
             assertEquals(newer, clipboardItem().text.toString())
-            assertTrue(recovery.items.any { it.target.opId == fetch })
+            assertTrue(recovery.items.none { it.target.opId == fetch })
         }
     }
 

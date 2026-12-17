@@ -5,13 +5,30 @@ import androidx.annotation.StringRes
 import com.doraemon.windsend.R
 import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.ClipboardReceipt
+import com.doraemon.windsend.clipboard.clipboardPreview
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 
-// Launcher and notification surfaces can be visible outside the app. A receipt may
+// Returns the unlocked notification template + preview argument when the receipt carries
+// content worth showing; callers pair this with summaryWithoutPreview() as the lock-screen public version.
+internal fun ClipboardOutcome.Immediate.notificationPreview(): Pair<Int, String>? {
+    val reply = (this as? ClipboardOutcome.Reply)?.receipt ?: return null
+    return when (reply) {
+        is ClipboardReceipt.Received -> if (!reply.copied) null else when (val clip = reply.clip) {
+            is RemoteClip.Text -> R.string.device_copy_text_success to clip.value.clipboardPreview()
+            is RemoteClip.File -> R.string.device_copy_image_saved to clip.displayName
+        }
+        is ClipboardReceipt.TextReference -> if (reply.copied && reply.preview.isNotBlank()) {
+            R.string.device_copy_text_success to reply.preview
+        } else null
+        ClipboardReceipt.Empty, is ClipboardReceipt.Echo -> null
+    }
+}
+
+// Launcher and lock-screen surfaces can be visible outside the app. A receipt may
 // select a label here, but its text, preview, and image name are never format arguments.
 internal fun ClipboardOutcome.Immediate.summaryWithoutPreview(resources: Resources): String = when (this) {
     ClipboardOutcome.Pushed -> resources.getString(R.string.clipboard_pushed)

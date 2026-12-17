@@ -35,32 +35,53 @@ private fun ShortcutInfo.appearance(direction: TransferDirection) = ShortcutAppe
     direction, extras?.getString(CUSTOM_NAME), extras?.getString(BACKGROUND), extras?.getString(ARTWORK),
 )
 
+internal data class ResolvedShortcutLabels(val shortLabel: String, val longLabel: String)
+
+internal fun resolveShortcutLabels(
+    shortcut: ClipboardShortcut,
+    deviceName: String?,
+    appearance: ShortcutAppearance,
+    directionLabel: String,
+    autoLongLabel: String,
+    deviceLongLabel: (String, String) -> String,
+): ResolvedShortcutLabels {
+    appearance.customName?.let { return ResolvedShortcutLabels(it, it) }
+    return when (shortcut.target) {
+        ShortcutTarget.Automatic -> ResolvedShortcutLabels(directionLabel, autoLongLabel)
+        is ShortcutTarget.Device -> {
+            val name = requireNotNull(deviceName)
+            ResolvedShortcutLabels(shortcut.direction.deviceLabel(name), deviceLongLabel(directionLabel, name))
+        }
+    }
+}
+
+internal fun Context.shortcutLabels(
+    shortcut: ClipboardShortcut,
+    deviceName: String?,
+    appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
+): ResolvedShortcutLabels {
+    val upload = shortcut.direction == TransferDirection.UPLOAD
+    return resolveShortcutLabels(
+        shortcut = shortcut,
+        deviceName = deviceName,
+        appearance = appearance,
+        directionLabel = getString(shortcut.direction.label),
+        autoLongLabel = getString(if (upload) R.string.shortcut_auto_send else R.string.shortcut_auto_get),
+        deviceLongLabel = { action, name -> getString(R.string.shortcut_device_label, action, name) },
+    )
+}
+
 internal fun Context.shortcutLabel(
     shortcut: ClipboardShortcut,
     deviceName: String?,
     appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
-): String {
-    if (appearance.customName != null) return shortcutLongLabel(shortcut, deviceName, appearance)
-    val upload = shortcut.direction == TransferDirection.UPLOAD
-    return when (shortcut.target) {
-        ShortcutTarget.Automatic -> getString(if (upload) R.string.shortcut_auto_send else R.string.shortcut_auto_get)
-        ShortcutTarget.Choose -> getString(if (upload) R.string.shortcut_choose_send else R.string.shortcut_choose_get)
-        is ShortcutTarget.Device -> shortcut.direction.deviceLabel(requireNotNull(deviceName))
-    }
-}
+): String = shortcutLabels(shortcut, deviceName, appearance).shortLabel
 
 private fun Context.shortcutLongLabel(
     shortcut: ClipboardShortcut,
     deviceName: String?,
     appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
-): String {
-    val action = appearance.label(getString(shortcut.direction.label))
-    return when (shortcut.target) {
-        ShortcutTarget.Automatic -> getString(R.string.shortcut_auto_label, action)
-        ShortcutTarget.Choose -> getString(R.string.shortcut_choose_label, action)
-        is ShortcutTarget.Device -> appearance.customName ?: getString(R.string.shortcut_device_label, action, requireNotNull(deviceName))
-    }
-}
+): String = shortcutLabels(shortcut, deviceName, appearance).longLabel
 
 internal class LauncherShortcuts(
     private val context: Context,
@@ -112,8 +133,6 @@ internal class LauncherShortcuts(
         shortcut: ClipboardShortcut,
         deviceName: String?,
         appearance: ShortcutAppearance,
-        currentSoleDeviceId: String?,
-        pinned: ShortcutAppearance? = null,
     ): PublishResult = withContext(Dispatchers.IO) {
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.UI,
@@ -126,16 +145,11 @@ internal class LauncherShortcuts(
             ),
         )
         try {
+            val info = build(shortcut, deviceName, appearance)
             val result = publication.withLock {
                 val launcher = manager
-                val existing = launcher.pinnedShortcuts.find { it.id == shortcut.id }
-                // A stale quick-add or editor must not overwrite another pin or recreate a removed one.
-                if (existing?.appearance(shortcut.direction) != pinned) return@withLock PublishResult.REJECTED
-                // Editing artwork must never authorize a replacement peer, even for an unbound pin.
-                val soleId = if (existing == null) currentSoleDeviceId
-                else existing.intent?.getStringExtra(ClipboardShortcut.SOLE_DEVICE)
-                val info = build(shortcut, deviceName, appearance, soleId)
-                if (existing != null) {
+                // Re-read at save time. The launcher may have removed the shortcut during editing.
+                if (launcher.pinnedShortcuts.any { it.id == info.id }) {
                     if (launcher.updateShortcuts(listOf(info))) PublishResult.UPDATED else PublishResult.REJECTED
                 } else if (launcher.isRequestPinShortcutSupported && launcher.requestPinShortcut(info, null)) {
                     PublishResult.REQUESTED
@@ -158,16 +172,12 @@ internal class LauncherShortcuts(
         shortcut: ClipboardShortcut,
         deviceName: String?,
         appearance: ShortcutAppearance,
-        confirmedSoleDeviceId: String?,
     ): ShortcutInfo {
         val label = context.shortcutLabel(shortcut, deviceName, appearance)
         val longLabel = context.shortcutLongLabel(shortcut, deviceName, appearance)
         val bitmap = requireNotNull(icons.render(appearance.background, appearance.artwork))
         val intent = Intent(context, ClipboardShortcutActivity::class.java).apply {
             action = shortcut.id
-            if (shortcut.target == ShortcutTarget.Automatic && confirmedSoleDeviceId != null) {
-                putExtra(ClipboardShortcut.SOLE_DEVICE, confirmedSoleDeviceId)
-            }
             // Each tap owns a fresh transient task. Never clear the user's main app stack.
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -180,23 +190,6 @@ internal class LauncherShortcuts(
             .build()
     }
 
-    suspend fun rememberSoleDevice(shortcut: ClipboardShortcut, previousId: String?, deviceId: String): Boolean {
-        require(shortcut.target == ShortcutTarget.Automatic)
-        return readLauncher("shortcut.binding.failed") {
-            publication.withLock {
-                val launcher = manager
-                val info = launcher.pinnedShortcuts.find { it.id == shortcut.id } ?: return@withLock false
-                val intent = info.intent ?: return@withLock false
-                if (intent.getStringExtra(ClipboardShortcut.SOLE_DEVICE) != previousId) return@withLock false
-                // Only the binding changes. Keep custom artwork even if the source photo is unavailable.
-                val update = ShortcutInfo.Builder(context, shortcut.id)
-                    .setIntent(intent.putExtra(ClipboardShortcut.SOLE_DEVICE, deviceId))
-                    .build()
-                launcher.updateShortcuts(listOf(update))
-            }
-        } == true
-    }
-
     suspend fun refreshLabels(deviceNames: Map<String, String>) = withContext(Dispatchers.IO) {
         try {
             publication.withLock {
@@ -206,8 +199,10 @@ internal class LauncherShortcuts(
                     val shortcut = ClipboardShortcut.parse(info.id) ?: return@mapNotNull null
                     val style = info.appearance(shortcut.direction)
                     used += style.artwork
+                    // Preserve user-assigned names across locale changes and peer renames.
+                    if (style.customName != null) return@mapNotNull null
                     val name = when (val target = shortcut.target) {
-                        ShortcutTarget.Automatic, ShortcutTarget.Choose -> null
+                        ShortcutTarget.Automatic -> null
                         is ShortcutTarget.Device -> deviceNames[target.id] ?: return@mapNotNull null
                     }
                     val label = context.shortcutLabel(shortcut, name, style)

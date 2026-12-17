@@ -98,8 +98,17 @@ object SystemDiagnosticClock : DiagnosticClock {
     override fun monotonicNanos(): Long = System.nanoTime()
 }
 
-// Providers and peers can echo user content in either exception message. Keep the
-// classification searchable without relying on a redactor to recognize arbitrary text.
+// Record actionable failure context; DiagnosticRecorder redacts secrets and caps lengths.
+fun MutableMap<String, String>.putFailureDetails(error: Throwable) {
+    put("errorType", error.javaClass.simpleName)
+    put("errorMessage", error.message ?: "no message")
+    error.cause?.let { cause ->
+        put("causeType", cause.javaClass.simpleName)
+        put("causeMessage", cause.message ?: "no message")
+    }
+}
+
+// Clipboard IPC providers may embed user URIs or payloads in exception messages; log types only.
 fun MutableMap<String, String>.putFailureTypes(error: Throwable) {
     put("errorType", error.javaClass.simpleName)
     error.cause?.let { put("causeType", it.javaClass.simpleName) }

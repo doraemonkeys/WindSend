@@ -15,7 +15,6 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.OperationTrace
 import com.doraemon.windsend.diagnostics.RequestTiming
 import com.doraemon.windsend.feedback.AppCompletion
-import com.doraemon.windsend.platform.LocalClipboardContent
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -51,29 +50,24 @@ internal sealed interface ShortcutState {
     data class Finished(
         val device: DeviceProfile,
         val result: ClipboardOutcome,
-        val retry: ShortcutRetry? = null,
     ) : ShortcutState {
         val copySource get() = result.localCopySource
-        val canSendCurrent: Boolean
-            get() = result is ClipboardOutcome.Failure && result.direction == TransferDirection.UPLOAD
+        val canRetry get() = result is ClipboardOutcome.Failure
     }
     data object Background : ShortcutState
     data object Closed : ShortcutState
 }
 
-internal fun ShortcutTarget.resolve(snapshot: DeviceStoreState.Settled, confirmedSoleDeviceId: String?): ShortcutState.Resolution {
+internal fun ShortcutTarget.resolve(snapshot: DeviceStoreState.Settled): ShortcutState.Resolution {
     if (snapshot !is DeviceStoreState.Ready) return ShortcutState.LoadFailed
-    if (this is ShortcutTarget.Device) {
-        return snapshot.findById(id)?.let(ShortcutState::Resolved) ?: ShortcutState.Removed
+    return when (this) {
+        is ShortcutTarget.Device -> snapshot.findById(id)?.let(ShortcutState::Resolved) ?: ShortcutState.Removed
+        ShortcutTarget.Automatic -> when (snapshot.devices.size) {
+            0 -> ShortcutState.NoDevices
+            1 -> ShortcutState.Resolved(snapshot.devices.single())
+            else -> ShortcutState.Choose(snapshot.devices)
+        }
     }
-    if (snapshot.devices.isEmpty()) return ShortcutState.NoDevices
-    // A custom label can still name a removed peer. Never grant a new sole peer
-    // unattended access just because the previous one disappeared.
-    val sole = snapshot.devices.singleOrNull()
-    if (this == ShortcutTarget.Automatic && sole != null && sole.id == confirmedSoleDeviceId) {
-        return ShortcutState.Resolved(sole)
-    }
-    return ShortcutState.Choose(snapshot.devices)
 }
 
 internal enum class HandoffTrigger { USER_REQUEST, WINDOW_LEAVING }
@@ -85,47 +79,17 @@ private class TransferHandedOff(val transferId: TransferId) : CancellationExcept
 private fun OperationTrace.handedOff(transferId: TransferId) =
     complete("shortcut.handed_off", mapOf("transferId" to transferId.value))
 
-internal enum class SelectionPolicy { ONCE, WHEN_SOLE }
-
-internal enum class ShortcutRetry { FETCH, ORIGINAL_TEXT, ORIGINAL_FILES }
-
-// Only a fresh push may read the clipboard. Retrying a resolved command must never
-// substitute a newer clip, even when access to the original URI has expired.
-internal sealed interface ShortcutPlan {
-    data object ReadCurrent : ShortcutPlan
-}
-
-internal sealed interface ShortcutAction : ShortcutPlan {
-    val retry: ShortcutRetry
-
-    data object Fetch : ShortcutAction {
-        override val retry = ShortcutRetry.FETCH
-    }
-
-    // Avoid a generated toString() containing text or URI values.
-    class Push private constructor(val content: LocalClipboardContent, override val retry: ShortcutRetry) : ShortcutAction {
-        companion object {
-            fun from(content: LocalClipboardContent): Push? = when (content) {
-                LocalClipboardContent.Empty -> null
-                is LocalClipboardContent.Text -> Push(content, ShortcutRetry.ORIGINAL_TEXT)
-                is LocalClipboardContent.Image, is LocalClipboardContent.Files -> Push(content, ShortcutRetry.ORIGINAL_FILES)
-            }
-        }
-    }
-}
-
 private enum class Trigger(val label: String) {
-    TAP("tap"), SELECTION("selection"), RELOAD("reload"), RETRY("retry"), SEND_CURRENT("send_current")
+    TAP("tap"), SELECTION("selection"), RELOAD("reload"), RETRY("retry")
 }
 
-// Compose observes only the projection. A failed request owns its in-memory input
-// until another step replaces it, including when device resolution itself failed.
+// Compose observes only the projection; failed steps retain their target so retry never switches peers.
 private sealed class SessionStep(val opId: String) {
     abstract val view: ShortcutState
 
     class Showing(opId: String, override val view: ShortcutState) : SessionStep(opId)
 
-    class LoadFailed(opId: String, val target: ShortcutTarget, val plan: ShortcutPlan) : SessionStep(opId) {
+    class LoadFailed(opId: String, val target: ShortcutTarget) : SessionStep(opId) {
         override val view = ShortcutState.LoadFailed
     }
 
@@ -133,10 +97,9 @@ private sealed class SessionStep(val opId: String) {
         opId: String,
         device: DeviceProfile,
         failure: ClipboardOutcome.Failure,
-        val retryAction: ShortcutAction?,
     ) : SessionStep(opId) {
         val target = ShortcutTarget.Device(device.id)
-        override val view = ShortcutState.Finished(device, failure, retryAction?.retry)
+        override val view = ShortcutState.Finished(device, failure)
     }
 }
 
@@ -173,12 +136,9 @@ private fun ClipboardOutcome.completionFields(background: Boolean): Map<String, 
 internal class ShortcutSession(
     private val scope: CoroutineScope,
     val shortcut: ClipboardShortcut,
-    private val confirmedSoleDeviceId: String?,
     private val devices: StateFlow<DeviceStoreState>,
     private val reload: suspend () -> Unit,
-    private val rememberSoleDevice: (String) -> Unit,
-    private val readClipboard: suspend () -> LocalClipboardContent,
-    private val execute: suspend (ClipboardRequest, ShortcutAction) -> ClipboardActionResult,
+    private val execute: suspend (TransferDirection, ClipboardRequest) -> ClipboardActionResult,
     private val registerRequest: (DeviceProfile, Job, String) -> ClipboardRequestRegistration,
     private val promote: (TransferId) -> Boolean,
     private val reportBackground: (AppCompletion.Clipboard) -> Unit,
@@ -196,46 +156,27 @@ internal class ShortcutSession(
         }
     private var job: Job? = null
     private var recovery: Job? = null
-    private val initialPlan = when (shortcut.direction) {
-        TransferDirection.DOWNLOAD -> ShortcutAction.Fetch
-        TransferDirection.UPLOAD -> ShortcutPlan.ReadCurrent
-    }
 
     init {
-        begin(shortcut.target, initialPlan, Trigger.TAP)
+        begin(shortcut.target, Trigger.TAP)
     }
 
     fun focusChanged(hasFocus: Boolean) {
         focused.value = hasFocus
     }
 
-    fun select(deviceId: String, policy: SelectionPolicy = SelectionPolicy.ONCE) {
+    fun select(deviceId: String) {
         val picker = current.view as? ShortcutState.Choose ?: return
         if (picker.devices.none { it.id == deviceId }) return
-        val ready = devices.value as? DeviceStoreState.Ready
-        if (policy == SelectionPolicy.WHEN_SOLE && shortcut.target == ShortcutTarget.Automatic &&
-            picker.devices.singleOrNull()?.id == deviceId && ready?.devices?.singleOrNull()?.id == deviceId
-        ) {
-            rememberSoleDevice(deviceId)
-        }
-        begin(ShortcutTarget.Device(deviceId), initialPlan, Trigger.SELECTION)
+        begin(ShortcutTarget.Device(deviceId), Trigger.SELECTION)
     }
 
     fun retry() {
         when (val step = current) {
-            is SessionStep.LoadFailed -> begin(step.target, step.plan, Trigger.RELOAD)
-            is SessionStep.Failed -> {
-                val action = step.retryAction ?: return
-                begin(step.target, action, Trigger.RETRY)
-            }
+            is SessionStep.LoadFailed -> begin(step.target, Trigger.RELOAD)
+            is SessionStep.Failed -> begin(step.target, Trigger.RETRY)
             is SessionStep.Showing -> Unit
         }
-    }
-
-    fun sendCurrent() {
-        val step = current as? SessionStep.Failed ?: return
-        if (!step.view.canSendCurrent) return
-        begin(step.target, ShortcutPlan.ReadCurrent, Trigger.SEND_CURRENT)
     }
 
     fun copySaved(publish: suspend (CopySource.Local, Long) -> ClipboardOutcome.LocalResult) {
@@ -256,35 +197,29 @@ internal class ShortcutSession(
         while (true) {
             focused.first { it }
             val snapshot = devices.awaitSettled()
-            if (focused.value) return target.resolve(snapshot, confirmedSoleDeviceId)
+            if (focused.value) return target.resolve(snapshot)
         }
     }
 
-    private fun begin(target: ShortcutTarget, plan: ShortcutPlan, trigger: Trigger) {
+    private fun begin(target: ShortcutTarget, trigger: Trigger) {
         val requestedAt = nowMillis()
-        val input = when (plan) {
-            ShortcutPlan.ReadCurrent -> "CURRENT_CLIPBOARD"
-            is ShortcutAction -> plan.retry.name
-        }
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.UI,
             event = "shortcut.resolve",
             sessionId = sessionId,
             deviceId = (target as? ShortcutTarget.Device)?.id,
-            fields = mapOf("direction" to shortcut.direction.name, "trigger" to trigger.label, "input" to input),
+            fields = mapOf("direction" to shortcut.direction.name, "trigger" to trigger.label),
         )
         current = SessionStep.Showing(trace.opId, ShortcutState.Opening)
         job = scope.launch(DiagnosticOperationContext(trace.opId, RequestTiming("launcher_shortcut"))) {
             var device: DeviceProfile? = null
-            // A retry already has its command even if request registration fails.
-            var action = plan as? ShortcutAction
             try {
                 if (trigger == Trigger.RELOAD) reload()
                 val next = resolveWhenFocused(target)
                 ensureActive()
                 if (next is ShortcutState.Waiting) {
                     current = if (next == ShortcutState.LoadFailed) {
-                        SessionStep.LoadFailed(trace.opId, target, plan)
+                        SessionStep.LoadFailed(trace.opId, target)
                     } else {
                         SessionStep.Showing(trace.opId, next)
                     }
@@ -296,9 +231,7 @@ internal class ShortcutSession(
                 current = SessionStep.Showing(trace.opId, ShortcutState.Running(device, registration))
                 trace.milestone("shortcut.execute", fields = mapOf("targetId" to device.id))
                 val request = ClipboardRequest(device.id, requestedAt)
-                if (plan == ShortcutPlan.ReadCurrent) action = ShortcutAction.Push.from(readClipboard())
-                ensureActive()
-                val response = if (action == null) ClipboardActionResult.EmptyLocal else execute(request, action)
+                val response = execute(shortcut.direction, request)
                 // A non-cooperative caller can still return a fresh handle after explicit cancellation.
                 if (!isActive && response is ClipboardActionResult.Transfer) response.owner.handle.cancel()
                 ensureActive()
@@ -332,7 +265,7 @@ internal class ShortcutSession(
                     }
                 }
                 trace.complete("shortcut.finished", result.completionFields(current.view == ShortcutState.Background))
-                finish(trace.opId, device, result, action)
+                finish(trace.opId, device, result)
             } catch (handoff: TransferHandedOff) {
                 trace.handedOff(handoff.transferId)
                 throw handoff
@@ -346,19 +279,19 @@ internal class ShortcutSession(
                 ensureActive()
                 trace.fail(
                     classifyErrorKind(error), "shortcut.failed",
-                    fields = mapOf("errorType" to error.javaClass.simpleName),
+                    throwable = error,
                 )
                 if (device != null) {
                     val failure = ClipboardOutcome.Error(shortcut.direction, OperationFailure.from(error))
-                    finish(trace.opId, device, failure, action)
+                    finish(trace.opId, device, failure)
                 } else if (current.view != ShortcutState.Closed) {
-                    current = SessionStep.LoadFailed(trace.opId, target, plan)
+                    current = SessionStep.LoadFailed(trace.opId, target)
                 }
             }
         }
     }
 
-    private fun finish(opId: String, device: DeviceProfile, result: ClipboardOutcome, action: ShortcutAction?) {
+    private fun finish(opId: String, device: DeviceProfile, result: ClipboardOutcome) {
         if (current.view == ShortcutState.Background) {
             // A late file handle has already handed delivery to the transfer coordinator.
             check(result is ClipboardOutcome.Immediate)
@@ -366,7 +299,7 @@ internal class ShortcutSession(
             return
         }
         current = if (result is ClipboardOutcome.Failure) {
-            SessionStep.Failed(opId, device, result, action)
+            SessionStep.Failed(opId, device, result)
         } else {
             SessionStep.Showing(opId, ShortcutState.Finished(device, result))
         }

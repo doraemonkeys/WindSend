@@ -33,6 +33,7 @@ internal fun FeedbackReviewDialog(
     availableCopies: List<CopyOffer>,
     onOpenDiagnostics: ((String) -> Unit)?,
     onCopy: (CopyOffer) -> Unit,
+    onClearCopies: () -> Unit,
     onOpenHistory: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -109,6 +110,16 @@ internal fun FeedbackReviewDialog(
                 }
             }
         },
+        dismissButton = if (copies.isNotEmpty()) {
+            {
+                TextButton(
+                    onClick = {
+                        onClearCopies()
+                        if (review.failures.isEmpty()) onDismiss()
+                    },
+                ) { Text(stringResource(R.string.common_clear)) }
+            }
+        } else null,
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
     )
 }

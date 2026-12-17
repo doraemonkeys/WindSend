@@ -57,7 +57,6 @@ internal fun ShortcutEditor(
     shortcut: ClipboardShortcut,
     deviceName: String?,
     pinned: ShortcutAppearance?,
-    currentSoleDeviceId: String?,
     busy: Boolean,
     setBusy: (Boolean) -> Unit,
     onPublished: () -> Unit,
@@ -155,7 +154,7 @@ internal fun ShortcutEditor(
                 scope.launch {
                     setBusy(true)
                     try {
-                        feedback = when (shortcuts.publish(shortcut, deviceName, style, currentSoleDeviceId, pinned)) {
+                        feedback = when (shortcuts.publish(shortcut, deviceName, style)) {
                             PublishResult.REQUESTED -> null
                             PublishResult.UPDATED -> R.string.shortcut_saved
                             PublishResult.REJECTED -> if (pinned == null) R.string.shortcut_pin_failed

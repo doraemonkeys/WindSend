@@ -68,7 +68,7 @@ class DiagnosticRecorderTest {
             trace.fail(
                 errorKind = DiagnosticErrorKind.RELAY_DEVICE_BUSY,
                 event = "connect.failed",
-                throwable = IllegalStateException("private reply", SecurityException("private cause")),
+                throwable = IllegalStateException("all relay bridges busy", SecurityException("peer refused")),
             )
 
             val allEvents = recorder.recentEvents()
@@ -97,9 +97,9 @@ class DiagnosticRecorderTest {
             assertFalse(bundle.contains("do-not-leak"))
             assertTrue(bundle.contains("connect.failed"))
             assertTrue(bundle.contains("IllegalStateException"))
+            assertTrue(bundle.contains("all relay bridges busy"))
             assertTrue(bundle.contains("SecurityException"))
-            assertFalse(bundle.contains("private reply"))
-            assertFalse(bundle.contains("private cause"))
+            assertTrue(bundle.contains("peer refused"))
             assertEquals(3L, recorder.recordedCount())
         }
     }

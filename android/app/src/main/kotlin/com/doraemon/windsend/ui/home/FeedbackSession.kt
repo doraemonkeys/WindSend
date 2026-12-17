@@ -139,16 +139,13 @@ internal class FeedbackSession(
         if (pendingUpdate is Update.Refresh) pendingUpdate = null
     }
 
-    fun expire(entry: FeedbackEntry?) = deferAndDismiss(entry, CopyDeferral.TIMEOUT)
+    // Letting the feedback bar time out or acting on it (Open/Share) finishes the prompt;
+    // the item remains accessible in Transfer History without cluttering the Home menu.
+    fun expire(entry: FeedbackEntry?) = dismiss(entry)
 
-    // Opening a viewer or share sheet leaves the clipboard action available for later.
-    fun onActionLaunched(entry: FeedbackEntry?) = deferAndDismiss(entry, CopyDeferral.ACTION_LAUNCHED)
+    fun onActionLaunched(entry: FeedbackEntry?) = dismiss(entry)
 
-    private fun deferAndDismiss(entry: FeedbackEntry?, reason: CopyDeferral) {
-        if (entry == null || feedback !== entry) return
-        recoveries.defer((entry.message as? FeedbackMessage.Receipt)?.offer, reason)
-        dismiss(entry)
-    }
+    fun clearInterruptedCopies() = recoveries.clearPending()
 
     fun copyReceived(target: CopyTarget) {
         val entry = feedback ?: return
