@@ -68,6 +68,7 @@ import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,7 +123,7 @@ internal fun BackupScreen(
 
     LaunchedEffect(isCurrentRoute, step) {
         if (isCurrentRoute && step is BackupStep.Save && session.consumeSavePickerLaunch(step)) {
-            val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+            val date = LocalDateTime.now().format(BACKUP_FILE_DATE_FORMATTER)
             val outcome = FilePickerLaunchCoordinator.launchGuarded(
                 primary = { save.launch("WindSend-$date.json") },
             )
@@ -505,6 +506,8 @@ private const val ITEM_KEY_EXPORT: String = "export"
 // a height jump before the system picker covers the screen, while dropped or stalled pickers
 // still present an immediate escape hatch once visible.
 private const val SAVE_CANCEL_ACTION_DELAY_MS: Long = 600L
+private val BACKUP_FILE_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
 
 internal data class PlainBackupWarning(
     @param:StringRes val messageRes: Int,

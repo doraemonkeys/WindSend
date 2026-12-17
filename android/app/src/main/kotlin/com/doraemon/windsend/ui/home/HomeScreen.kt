@@ -328,7 +328,7 @@ internal fun HomeScreen(
             ) {
                 Text(stringResource(R.string.err_device_load_failed), textAlign = TextAlign.Center)
                 TextButton(onClick = onRetryDeviceLoad) { Text(stringResource(R.string.common_retry)) }
-                TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.backup_title)) }
+                TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.home_restore_from_backup)) }
                 TextButton(onClick = { onOpenDiagnostics("devices.load.failed") }) {
                     Text(stringResource(R.string.feedback_action_diagnostics))
                 }
@@ -512,7 +512,7 @@ private fun EmptyDevicesCanvas(
         )
         Spacer(modifier = Modifier.height(16.dp))
         TextButton(onClick = onOpenBackup) {
-            Text(stringResource(R.string.home_empty_restore_backup))
+            Text(stringResource(R.string.home_restore_from_backup))
         }
     }
 }
