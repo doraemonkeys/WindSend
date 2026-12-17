@@ -396,7 +396,7 @@ class BackupSessionTest {
         session.reset()
         session.dismissError()
 
-        assertFalse(session.consumeSavePickerLaunch(BackupStep.Save(byteArrayOf(1))))
+        assertFalse(session.consumeSavePickerLaunch(BackupStep.Save(byteArrayOf(1), "closed-op")))
         assertEquals(BackupStep.Start, session.step)
         assertEquals(BackupNotice.Exported, session.notice)
         assertNull(session.progress)
@@ -605,12 +605,164 @@ class BackupSessionTest {
         assertTrue(BackupArchive.read(ByteArrayInputStream(written!!)) is BackupArchive.Plain)
     }
 
+    @Test
+    fun completedExportAndRestoreDoNotLeakOpIdIntoSubsequentPickerEvents() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+
+        // Completed export shares one opId across prepare and write, then stops leaking it.
+        session.updateEncrypt(false)
+        session.prepare(hasExportableDevices = true)
+        session.save("content://backup/exported")
+        assertEquals(BackupStep.Start, session.step)
+        val prepareOpId = diagnostics.recentEvents().last { it.event == "backup.export.prepare.completed" }.opId
+        val writeOpId = diagnostics.recentEvents().last { it.event == "backup.export.write.completed" }.opId
+        assertNotNull(prepareOpId)
+        assertEquals(prepareOpId, writeOpId)
+
+        session.pickerFallback("android.intent.action.GET_CONTENT", IOException("no SAF"))
+        assertNull(diagnostics.recentEvents().last { it.event == "backup.picker.fallback" }.opId)
+
+        session.pickerFailed(IOException("picker unavailable"))
+        val pickerFailAfterExportOpId = session.error?.opId
+        assertNotNull(pickerFailAfterExportOpId)
+        assertNotEquals(writeOpId, pickerFailAfterExportOpId)
+        assertEquals(
+            pickerFailAfterExportOpId,
+            diagnostics.recentEvents().last { it.event == "backup.picker.failed" }.opId,
+        )
+        session.dismissError()
+
+        // Completed multi-step locked restore preserves one opId through wrong-password retry and
+        // commit, then stops leaking it once back at Start.
+        val backup = BackupContents(
+            createdAtMillis = 10L,
+            source = "Old Phone",
+            appVersion = "0.9.5",
+            devices = listOf(peer),
+            settings = PortableSettings.from(AppUiSettings(themePreference = ThemePreference.DARK)),
+        )
+        docs.files["content://backup/locked-opid"] = BackupArchive.encode(backup, "right-pass".toCharArray())
+        session.open("content://backup/locked-opid")
+        val readOpId = diagnostics.recentEvents().last { it.event == "backup.restore.read.completed" }.opId
+        assertNotNull(readOpId)
+
+        session.updateUnlockPassword("wrong-pass")
+        session.unlock()
+        assertEquals(readOpId, session.error?.opId)
+        assertEquals(readOpId, diagnostics.recentEvents().last { it.event == "backup.restore.unlock.failed" }.opId)
+
+        session.updateUnlockPassword("right-pass")
+        session.unlock()
+        val review = session.step as BackupStep.Review
+        assertEquals(readOpId, review.opId)
+        assertEquals(readOpId, diagnostics.recentEvents().last { it.event == "backup.restore.unlock.completed" }.opId)
+
+        val plan = review.contents.plan(emptyList(), review.selection)
+        session.confirm(plan)
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(readOpId, diagnostics.recentEvents().last { it.event == "backup.restore.commit.completed" }.opId)
+
+        session.pickerFallback("android.intent.action.GET_CONTENT", IOException("no SAF"))
+        assertNull(diagnostics.recentEvents().last { it.event == "backup.picker.fallback" }.opId)
+
+        session.pickerFailed(IOException("picker unavailable"))
+        val pickerFailAfterRestoreOpId = session.error?.opId
+        assertNotNull(pickerFailAfterRestoreOpId)
+        assertNotEquals(readOpId, pickerFailAfterRestoreOpId)
+        assertNotEquals(pickerFailAfterExportOpId, pickerFailAfterRestoreOpId)
+    }
+
+    @Test
+    fun startTerminalFailuresAndPickerFailuresNeverLeakOpIdWhileSavePickerFailureCorrelatesWithPrepare() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        var failDevices = true
+        val session = createSession(
+            docs = docs,
+            diagnostics = diagnostics,
+            devicesErrorProvider = { if (failDevices) IOException("store unreadable") else null },
+        )
+
+        // 1. Failed export.prepare stays on Start and must not leak its opId.
+        session.updateEncrypt(false)
+        session.prepare(hasExportableDevices = true)
+        val prepareFailOpId = session.error?.opId
+        assertNotNull(prepareFailOpId)
+        session.dismissError()
+        session.pickerFallback("android.intent.action.GET_CONTENT", IOException("no SAF"))
+        assertNull(diagnostics.recentEvents().last { it.event == "backup.picker.fallback" }.opId)
+        session.pickerFailed(IOException("no picker"))
+        val pickerOp1 = session.error?.opId
+        assertNotNull(pickerOp1)
+        assertNotEquals(prepareFailOpId, pickerOp1)
+        session.dismissError()
+
+        // 2. Consecutive pickerFailed calls from Start must each receive a distinct opId.
+        session.pickerFailed(IOException("still no picker"))
+        val pickerOp2 = session.error?.opId
+        assertNotNull(pickerOp2)
+        assertNotEquals(pickerOp1, pickerOp2)
+        session.dismissError()
+
+        // 3. Failed export.write returns to Start and must not leak its opId.
+        failDevices = false
+        docs.failWrite = true
+        session.prepare(hasExportableDevices = true)
+        session.save("content://backup/write-fail")
+        val writeFailOpId = session.error?.opId
+        assertNotNull(writeFailOpId)
+        session.dismissError()
+        session.pickerFailed(IOException("after write fail"))
+        assertNotEquals(writeFailOpId, session.error?.opId)
+        session.dismissError()
+
+        // 4. Failed restore.read stays on Start and must not leak its opId.
+        docs.failWrite = false
+        session.open("content://backup/missing")
+        val readFailOpId = session.error?.opId
+        assertNotNull(readFailOpId)
+        session.dismissError()
+        session.pickerFailed(IOException("after read fail"))
+        assertNotEquals(readFailOpId, session.error?.opId)
+        session.dismissError()
+
+        // 5. Interrupted save after process death stays on Start and must not leak its opId.
+        session.save("content://backup/orphan")
+        val interruptedOpId = session.error?.opId
+        assertNotNull(interruptedOpId)
+        session.dismissError()
+        session.pickerFailed(IOException("after interrupted save"))
+        assertNotEquals(interruptedOpId, session.error?.opId)
+        session.dismissError()
+
+        // 6. pickerFailed during BackupStep.Save correlates with export.prepare, scrubs bytes,
+        // returns to Start, and does not leak that opId into a subsequent picker failure.
+        session.prepare(hasExportableDevices = true)
+        val saveStep = session.step as BackupStep.Save
+        val preparedBytes = saveStep.bytes
+        val saveOpId = saveStep.opId
+        session.pickerFailed(IOException("CreateDocument unavailable"))
+        assertEquals(BackupStep.Start, session.step)
+        assertTrue(preparedBytes.all { it == 0.toByte() })
+        assertEquals(saveOpId, session.error?.opId)
+        assertEquals(saveOpId, diagnostics.recentEvents().last { it.event == "backup.picker.failed" }.opId)
+        session.dismissError()
+
+        session.pickerFallback("android.intent.action.GET_CONTENT", IOException("no SAF"))
+        assertNull(diagnostics.recentEvents().last { it.event == "backup.picker.fallback" }.opId)
+        session.pickerFailed(IOException("subsequent picker fail"))
+        assertNotEquals(saveOpId, session.error?.opId)
+    }
+
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
         localeRefreshError: Throwable? = null,
         awaitDevicesGate: CompletableDeferred<Unit>? = null,
+        devicesErrorProvider: () -> Exception? = { null },
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     ): BackupSession {
         val service = BackupService(
@@ -619,6 +771,7 @@ class BackupSessionTest {
                 private var stored = listOf(peer)
                 override suspend fun awaitReadyDevices(): List<DeviceProfile> {
                     awaitDevicesGate?.await()
+                    devicesErrorProvider()?.let { throw it }
                     return stored
                 }
                 override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
