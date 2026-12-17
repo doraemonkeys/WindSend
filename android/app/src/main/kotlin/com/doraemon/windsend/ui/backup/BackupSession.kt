@@ -1,6 +1,6 @@
 package com.doraemon.windsend.ui.backup
 
-import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +19,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +27,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+
+internal data class BackupError(
+    @param:StringRes val messageRes: Int,
+    val opId: String?,
+)
 
 internal sealed interface BackupStep {
     data object Start : BackupStep
@@ -37,11 +43,15 @@ internal sealed interface BackupStep {
         var selection by mutableStateOf(RestoreSelection(contents))
     }
     data object Exported : BackupStep
-    class Restored(plan: RestorePlan, val refreshFailed: Boolean) : BackupStep {
+    class Restored(
+        plan: RestorePlan,
+        val refreshFailed: Boolean,
+        val partialCommit: Boolean,
+    ) : BackupStep {
         val added = plan.added
         val updated = plan.updated.size
         val skipped = plan.skipped
-        val settings = plan.settings != null
+        val settings = plan.settings != null && !partialCommit
     }
 }
 
@@ -49,21 +59,73 @@ internal sealed interface BackupStep {
 internal class BackupSession(
     private val service: BackupService,
     private val diagnostics: DiagnosticRecorder,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val cryptoDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private var operationId: String? = null
     var step by mutableStateOf<BackupStep>(BackupStep.Start)
         private set
     var progress by mutableStateOf<Int?>(null)
         private set
-    var error by mutableStateOf<Int?>(null)
+    var error by mutableStateOf<BackupError?>(null)
         private set
 
-    fun prepare(devices: Boolean, settings: Boolean, password: CharArray?) {
+    // Keep draft form state in retained memory so picker cancellation, write failures, wrong
+    // passwords, or screen rotation never force the user to re-enter toggles and passphrases.
+    private var explicitIncludeDevices by mutableStateOf<Boolean?>(null)
+    var includeSettings by mutableStateOf(true)
+        private set
+    var encrypt by mutableStateOf(true)
+        private set
+    var exportPassword by mutableStateOf("")
+        private set
+    var exportConfirmation by mutableStateOf("")
+        private set
+    var unlockPassword by mutableStateOf("")
+        private set
+
+    fun isIncludeDevicesSelected(hasExportableDevices: Boolean): Boolean =
+        hasExportableDevices && (explicitIncludeDevices ?: true)
+
+    fun updateIncludeDevices(checked: Boolean) {
+        explicitIncludeDevices = checked
+    }
+
+    fun updateIncludeSettings(checked: Boolean) {
+        includeSettings = checked
+    }
+
+    fun updateEncrypt(enabled: Boolean) {
+        encrypt = enabled
+        exportPassword = ""
+        exportConfirmation = ""
+    }
+
+    fun updateExportPassword(value: String) {
+        exportPassword = value
+    }
+
+    fun updateExportConfirmation(value: String) {
+        exportConfirmation = value
+    }
+
+    fun updateUnlockPassword(value: String) {
+        unlockPassword = value
+    }
+
+    fun prepare(hasExportableDevices: Boolean) {
+        val devices = isIncludeDevicesSelected(hasExportableDevices)
+        val settings = includeSettings
+        val password = if (encrypt) exportPassword.toCharArray() else null
         operationId = diagnostics.nextOperationId()
         runStep(
-            "export.prepare", R.string.backup_preparing, R.string.backup_prepare_error,
-            mapOf("devices" to "$devices", "settings" to "$settings", "encrypted" to "${password != null}"),
+            event = "export.prepare",
+            progressLabel = R.string.backup_preparing,
+            fallback = R.string.backup_prepare_error,
+            workDispatcher = ioDispatcher,
+            fields = mapOf("devices" to "$devices", "settings" to "$settings", "encrypted" to "${password != null}"),
         ) {
             try {
                 BackupStep.Save(service.prepare(devices, settings, password))
@@ -73,10 +135,28 @@ internal class BackupSession(
         }
     }
 
-    fun save(uri: Uri?) {
-        val pending = step as? BackupStep.Save ?: return
-        if (uri == null) return reset()
-        runStep("export.write", R.string.backup_writing, R.string.backup_write_error) {
+    fun save(uri: String?) {
+        val pending = step as? BackupStep.Save
+        if (pending == null) {
+            // The OS may have killed the process while CreateDocument was open and returned a
+            // fresh empty document URI to a new session. Clean it up and tell the user clearly.
+            if (uri != null) {
+                val opId = diagnostics.nextOperationId()
+                operationId = opId
+                record("export.write.interrupted")
+                scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
+                error = BackupError(R.string.backup_export_interrupted, opId)
+            }
+            return
+        }
+        if (uri == null) {
+            // Cancelling the destination picker discards only the prepared buffer, never the form.
+            pending.bytes.fill(0)
+            step = BackupStep.Start
+            record("export.write.cancelled")
+            return
+        }
+        runStep("export.write", R.string.backup_writing, R.string.backup_write_error, workDispatcher = ioDispatcher) {
             try {
                 service.write(uri, pending.bytes)
                 BackupStep.Exported
@@ -86,10 +166,17 @@ internal class BackupSession(
         }
     }
 
-    fun open(uri: Uri?) {
+    fun open(uri: String?) {
         if (uri == null) return
         operationId = diagnostics.nextOperationId()
-        runStep("restore.read", R.string.backup_reading, R.string.backup_invalid, ioError = R.string.backup_read_error) {
+        unlockPassword = ""
+        runStep(
+            event = "restore.read",
+            progressLabel = R.string.backup_reading,
+            fallback = R.string.backup_invalid,
+            workDispatcher = ioDispatcher,
+            ioError = R.string.backup_read_error,
+        ) {
             when (val archive = service.read(uri)) {
                 is BackupArchive.Locked -> BackupStep.Unlock(archive)
                 is BackupArchive.Plain -> BackupStep.Review(archive.contents, encrypted = false)
@@ -97,9 +184,10 @@ internal class BackupSession(
         }
     }
 
-    fun unlock(password: CharArray) {
+    fun unlock() {
         val locked = step as? BackupStep.Unlock ?: return
-        runStep("restore.unlock", R.string.backup_reading, R.string.backup_invalid) {
+        val password = unlockPassword.toCharArray()
+        runStep("restore.unlock", R.string.backup_reading, R.string.backup_invalid, workDispatcher = cryptoDispatcher) {
             try {
                 BackupStep.Review(locked.archive.unlock(password), encrypted = true)
             } finally {
@@ -110,15 +198,29 @@ internal class BackupSession(
 
     fun confirm(plan: RestorePlan) {
         runStep(
-            "restore.commit", R.string.backup_restoring, R.string.backup_restore_error,
-            mapOf(
-                "added" to plan.added.toString(), "updated" to plan.updated.size.toString(),
-                "skipped" to plan.skipped.toString(), "settings" to (plan.settings != null).toString(),
+            event = "restore.commit",
+            progressLabel = R.string.backup_restoring,
+            fallback = R.string.backup_restore_error,
+            workDispatcher = ioDispatcher,
+            fields = mapOf(
+                "added" to plan.added.toString(),
+                "updated" to plan.updated.size.toString(),
+                "skipped" to plan.skipped.toString(),
+                "settings" to (plan.settings != null).toString(),
             ),
         ) {
-            val result = service.restore(plan)
-            if (result is RestoreResult.RefreshFailed) record("restore.refresh.failed", failure = result.cause)
-            BackupStep.Restored(plan, refreshFailed = result is RestoreResult.RefreshFailed)
+            when (val result = service.restore(plan)) {
+                RestoreResult.Applied -> BackupStep.Restored(plan, refreshFailed = false, partialCommit = false)
+                is RestoreResult.RefreshFailed -> {
+                    record("restore.refresh.failed", failure = result.cause)
+                    BackupStep.Restored(plan, refreshFailed = true, partialCommit = false)
+                }
+
+                is RestoreResult.PartialCommit -> {
+                    record("restore.partial_commit", failure = result.cause)
+                    BackupStep.Restored(plan, refreshFailed = false, partialCommit = true)
+                }
+            }
         }
     }
 
@@ -126,6 +228,7 @@ internal class BackupSession(
         event: String,
         progressLabel: Int,
         fallback: Int,
+        workDispatcher: CoroutineDispatcher,
         fields: Map<String, String> = emptyMap(),
         ioError: Int = fallback,
         action: suspend () -> BackupStep,
@@ -136,14 +239,24 @@ internal class BackupSession(
         record("$event.started", fields)
         scope.launch {
             try {
-                step = withContext(Dispatchers.IO) { action() }
+                val next = withContext(workDispatcher) { action() }
+                step = next
+                if (next == BackupStep.Exported) {
+                    exportPassword = ""
+                    exportConfirmation = ""
+                } else if (next is BackupStep.Review) {
+                    unlockPassword = ""
+                }
                 record("$event.completed")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 record("$event.failed", failure = failure)
-                if (step is BackupStep.Save) step = BackupStep.Start
-                error = when (failure) {
+                if (step is BackupStep.Save) {
+                    (step as? BackupStep.Save)?.bytes?.fill(0)
+                    step = BackupStep.Start
+                }
+                val messageRes = when (failure) {
                     is UnlockFailed -> R.string.backup_unlock_error
                     is UnsupportedBackup -> R.string.backup_version_error
                     is BackupTooLarge -> R.string.backup_too_large
@@ -151,16 +264,32 @@ internal class BackupSession(
                     is IOException, is SecurityException -> ioError
                     else -> fallback
                 }
+                error = BackupError(messageRes, operationId)
             } finally {
                 progress = null
             }
         }
     }
 
-    fun pickerFailed(failure: Exception) {
+    fun pickerFallback(fallbackAction: String, failure: Throwable?) {
+        diagnostics.record(
+            level = DiagnosticLevel.WARN,
+            stage = DiagnosticStage.STORAGE,
+            event = "backup.picker.fallback",
+            opId = operationId,
+            fields = mapOf(
+                "fallbackAction" to fallbackAction,
+                "errorType" to (failure?.javaClass?.simpleName ?: "unknown"),
+            ),
+        )
+    }
+
+    fun pickerFailed(failure: Throwable) {
+        val opId = operationId ?: diagnostics.nextOperationId().also { operationId = it }
         record("picker.failed", failure = failure)
-        reset()
-        error = R.string.backup_picker_error
+        (step as? BackupStep.Save)?.bytes?.fill(0)
+        if (step is BackupStep.Save) step = BackupStep.Start
+        error = BackupError(R.string.backup_picker_error, opId)
     }
 
     fun dismissError() {
@@ -169,6 +298,7 @@ internal class BackupSession(
 
     fun reset() {
         (step as? BackupStep.Save)?.bytes?.fill(0)
+        unlockPassword = ""
         step = BackupStep.Start
         error = null
         operationId = null
@@ -176,10 +306,13 @@ internal class BackupSession(
 
     fun close() {
         scope.cancel()
+        exportPassword = ""
+        exportConfirmation = ""
+        unlockPassword = ""
         if (progress == null) reset()
     }
 
-    private fun record(event: String, fields: Map<String, String> = emptyMap(), failure: Exception? = null) {
+    private fun record(event: String, fields: Map<String, String> = emptyMap(), failure: Throwable? = null) {
         // Parser and provider exception messages can contain credentials or private document paths.
         diagnostics.record(
             level = if (failure == null) DiagnosticLevel.INFO else DiagnosticLevel.ERROR,

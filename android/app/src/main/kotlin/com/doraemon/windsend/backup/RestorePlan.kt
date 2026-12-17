@@ -1,6 +1,8 @@
 package com.doraemon.windsend.backup
 
 import com.doraemon.windsend.data.DeviceNameResolver
+import com.doraemon.windsend.data.DeviceRestoreBase
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.PortableSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
@@ -16,7 +18,7 @@ internal data class RestoreSelection(
 }
 
 internal data class RestorePlan(
-    val original: List<DeviceProfile>,
+    val base: DeviceRestoreBase,
     val devices: List<DeviceProfile>,
     val settings: PortableSettings?,
     val matches: Map<String, DeviceProfile>,
@@ -24,22 +26,33 @@ internal data class RestorePlan(
     val updated: List<DeviceProfile>,
     val skipped: Int,
 ) {
-    val added get() = devices.size - original.size
-    val canApply get() = added > 0 || updated.isNotEmpty() || settings != null
+    val originalCount: Int get() = (base as? DeviceRestoreBase.Reviewed)?.devices?.size ?: 0
+    val added: Int get() = devices.size - originalCount
+    val hasDeviceChanges: Boolean get() = added > 0 || updated.isNotEmpty()
+    val canApply: Boolean get() = hasDeviceChanges || settings != null
 }
 
 private fun DeviceProfile.samePairing(other: DeviceProfile) =
     secretKeyHex.equals(other.secretKeyHex, ignoreCase = true) &&
         trustedCertificatePem.trim() == other.trustedCertificatePem.trim()
 
-internal fun BackupContents.plan(local: List<DeviceProfile>, selection: RestoreSelection): RestorePlan {
+internal fun BackupContents.plan(state: DeviceStoreState, selection: RestoreSelection): RestorePlan {
+    val base = when (state) {
+        is DeviceStoreState.Ready -> DeviceRestoreBase.Reviewed(state.devices)
+        DeviceStoreState.Failed -> DeviceRestoreBase.ReplaceUnreadable
+        DeviceStoreState.Loading -> DeviceRestoreBase.Reviewed(emptyList())
+    }
+    return plan(base, selection)
+}
+
+internal fun BackupContents.plan(local: List<DeviceProfile>, selection: RestoreSelection): RestorePlan =
+    plan(DeviceRestoreBase.Reviewed(local), selection)
+
+internal fun BackupContents.plan(base: DeviceRestoreBase, selection: RestoreSelection): RestorePlan {
+    val local = (base as? DeviceRestoreBase.Reviewed)?.devices.orEmpty()
     val positions = local.mapIndexed { index, device -> device.id to index }.toMap()
     val result = local.toMutableList()
-    val takenNames = local.mapTo(mutableSetOf()) { it.name }
     val matches = mutableMapOf<String, DeviceProfile>()
-    val renamed = mutableMapOf<String, String>()
-    val updated = mutableListOf<DeviceProfile>()
-    var skipped = 0
 
     // Re-pairing creates a new UUID. Only credentials can identify such a peer, never a
     // reused LAN address or a display name. Reserve exact matches before matching aliases.
@@ -51,12 +64,29 @@ internal fun BackupContents.plan(local: List<DeviceProfile>, selection: RestoreS
             matches[source.id] = existing
             reserved.add(existing.id)
         }
+    }
+
+    // Release old names of every peer being updated before assigning names so two peers
+    // that swapped names do not spuriously receive "(2)" suffixes.
+    val takenNames = local.mapTo(mutableSetOf()) { it.name }
+    if (selection.conflicts == ConflictPolicy.UPDATE) {
+        for (source in devices) {
+            if (source.id in selection.ids) {
+                matches[source.id]?.let { takenNames.remove(it.name) }
+            }
+        }
+    }
+
+    val renamed = mutableMapOf<String, String>()
+    val updated = mutableListOf<DeviceProfile>()
+    var skipped = 0
+    for (source in devices) {
         if (source.id !in selection.ids) continue
+        val existing = matches[source.id]
         if (existing != null && selection.conflicts == ConflictPolicy.SKIP) {
             skipped++
             continue
         }
-        if (existing != null) takenNames.remove(existing.name)
         val name = DeviceNameResolver.nextAvailableName(source.name, takenNames)
         if (name != source.name) renamed[source.id] = name
         takenNames.add(name)
@@ -82,5 +112,5 @@ internal fun BackupContents.plan(local: List<DeviceProfile>, selection: RestoreS
         }
         prefs.withTarget(target)
     }
-    return RestorePlan(local, result, restored, matches, renamed, updated, skipped)
+    return RestorePlan(base, result, restored, matches, renamed, updated, skipped)
 }

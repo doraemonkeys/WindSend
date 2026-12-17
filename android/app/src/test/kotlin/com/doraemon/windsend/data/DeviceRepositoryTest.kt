@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class DeviceRepositoryTest {
     @get:Rule
@@ -183,5 +184,111 @@ class DeviceRepositoryTest {
         assertTrue("Persisted device must exist on disk", persisted != null)
         // If updateById ran past memory commit, disk state must match memory state (never truncated/diverged).
         assertEquals(repo.findById("dev-save"), persisted)
+    }
+
+    @Test
+    fun ignoresUnknownFieldsInPersistedDevicesJson() = runBlocking {
+        val storage = File(tempFolder.root, "future-schema.json")
+        storage.writeText(
+            """[{"id":"dev-1","name":"Desk","ip":"192.168.1.2","secretKeyHex":"${"11".repeat(32)}","trustedCertificatePem":"cert","futureField":true}]""",
+        )
+        val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        repo.hydrate()
+        assertEquals(listOf("dev-1"), repo.currentDevices().map { it.id })
+    }
+
+    @Test
+    fun normalMutationRemainsOptimisticAndNonThrowingWhenDiskWriteFails() = runBlocking {
+        val storage = File(tempFolder.root, "optimistic.json")
+        val diagnostics = DiagnosticRecorder()
+        val repo = DeviceRepository(storageFile = storage, diagnostics = diagnostics)
+        val initial = DeviceProfile(
+            id = "dev-1", name = "Desk", ip = "192.168.1.2",
+            secretKeyHex = "11".repeat(32), trustedCertificatePem = "cert",
+        )
+        repo.upsert(initial)
+        tempFolder.newFolder("optimistic.json.tmp")
+
+        val updated = repo.updateById("dev-1") { it.copy(unfolded = false) }
+        assertEquals(false, updated?.unfolded)
+        assertEquals(false, repo.findById("dev-1")?.unfolded)
+        assertTrue(diagnostics.recentEvents().any { it.event == "devices.save.failed" && it.fields.containsKey("error") })
+    }
+
+    @Test
+    fun restoreCommitsDurablyAndRejectsFailedWritesWithoutPublishing() = runBlocking {
+        val storage = File(tempFolder.root, "restore-fail.json")
+        val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        val original = DeviceProfile(
+            id = "dev-1", name = "Office", ip = "192.0.2.1",
+            secretKeyHex = "22".repeat(32), trustedCertificatePem = "fixture",
+        )
+        val replacement = original.copy(id = "dev-2", name = "Home")
+        repo.upsert(original)
+        val beforeBytes = storage.readBytes()
+        tempFolder.newFolder("restore-fail.json.tmp")
+
+        val failed = runCatching {
+            repo.restore(DeviceRestoreBase.Reviewed(listOf(original)), listOf(replacement))
+        }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(listOf(original), repo.currentDevices())
+        assertTrue(beforeBytes.contentEquals(storage.readBytes()))
+    }
+
+    @Test
+    fun restoreIgnoresBackgroundRelayKdfCacheChurnWhilePreservingFreshCache() = runBlocking {
+        val storage = File(tempFolder.root, "relay-churn.json")
+        val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        val peer = DeviceProfile(
+            id = "dev-1", name = "Office", ip = "",
+            secretKeyHex = "22".repeat(32), trustedCertificatePem = "fixture",
+            enableRelay = true, onlyUseRelay = true,
+            relayServerAddress = "relay.example:6778", relaySecretKey = "secret",
+        )
+        val added = DeviceProfile(
+            id = "dev-2", name = "Home", ip = "192.0.2.2",
+            secretKeyHex = "33".repeat(32), trustedCertificatePem = "fixture-2",
+        )
+        repo.upsert(peer)
+        val reviewedSnapshot = repo.currentDevices()
+        val freshCache = RelayKdfCache("c2FsdA==", "a2V5")
+        repo.saveRelayKdfCache(peer, freshCache)
+
+        repo.restore(DeviceRestoreBase.Reviewed(reviewedSnapshot), listOf(peer, added))
+        assertEquals(freshCache, repo.findById("dev-1")?.relayKdfCache)
+        assertEquals(added, repo.findById("dev-2"))
+
+        // Real edits still reject a stale review.
+        repo.updateById("dev-2") { it.copy(name = "Edited") }
+        val stale = runCatching {
+            repo.restore(DeviceRestoreBase.Reviewed(listOf(peer, added)), listOf(peer))
+        }
+        assertTrue(stale.exceptionOrNull() is DevicesChanged)
+    }
+
+    @Test
+    fun restoreCanRecoverFromUnreadableStorageAndRejectsReplaceWhenReady() = runBlocking {
+        val storage = File(tempFolder.root, "corrupt-restore.json")
+        storage.writeText("{not valid json")
+        val repo = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        repo.hydrate()
+        assertEquals(DeviceStoreState.Failed, repo.state.value)
+
+        val recovered = DeviceProfile(
+            id = "dev-1", name = "Recovered", ip = "192.0.2.9",
+            secretKeyHex = "44".repeat(32), trustedCertificatePem = "fixture",
+        )
+        repo.restore(DeviceRestoreBase.ReplaceUnreadable, listOf(recovered))
+        assertEquals(DeviceStoreState.Ready(listOf(recovered)), repo.state.value)
+
+        val reloaded = DeviceRepository(storageFile = storage, diagnostics = DiagnosticRecorder())
+        reloaded.hydrate()
+        assertEquals(listOf(recovered), reloaded.currentDevices())
+
+        val rejected = runCatching {
+            repo.restore(DeviceRestoreBase.ReplaceUnreadable, emptyList())
+        }
+        assertTrue(rejected.exceptionOrNull() is DevicesChanged)
     }
 }

@@ -5,9 +5,10 @@
     <string name="backup_open_hint">先预览，再选择要恢复的内容</string>
     <string name="backup_create">创建备份</string>
     <string name="backup_devices">已添加的设备（%1$d）</string>
-    <string name="backup_devices_hint">包括配对密钥、证书、中继配置、设备偏好及排序</string>
+    <string name="backup_devices_hint">包括配对密钥、证书、中继配置与设备偏好（全新恢复时保留排序）</string>
+    <string name="backup_unreadable_devices_notice">本机已配对设备读取失败，可通过从备份文件恢复来修复。</string>
     <string name="backup_settings">应用设置</string>
-    <string name="backup_settings_hint">包括本机名称、外观、语言、同步及传输偏好。保留本机目录授权和通知权限，不含传输历史。</string>
+    <string name="backup_settings_hint">包括自定义本机名称、外观、语言、同步及传输偏好。保留本机目录授权和通知权限，不含传输历史。</string>
     <string name="backup_encryption">密码加密</string>
     <string name="backup_password">备份密码</string>
     <string name="backup_confirm_password">确认密码</string>
@@ -22,6 +23,7 @@
     <string name="backup_review">恢复预览</string>
     <string name="backup_origin">%1$s · 安卓版 %2$s</string>
     <string name="backup_plain_import">此备份未加密，可能被修改过。请仅恢复来自可信来源的文件。</string>
+    <string name="backup_replace_unreadable_warning">本机已配对设备读取失败。恢复所选设备将替换损坏的设备配置文件。</string>
     <string name="backup_selected">已选设备 %1$d / %2$d</string>
     <string name="backup_none">取消全选</string>
     <string name="backup_all">全选</string>
@@ -32,8 +34,16 @@
     <string name="backup_skip_device">将跳过已有设备「%1$s」</string>
     <string name="backup_rename">同名，将改为「%1$s」</string>
     <string name="backup_counts">新增 %1$d 台，更新 %2$d 台，跳过 %3$d 台</string>
+    <string name="backup_all_skipped_hint">所选设备均已存在。开启「更新已有设备」或勾选应用设置后再恢复。</string>
+    <string name="backup_summary_device_name">本机名称 · %1$s</string>
+    <string name="backup_summary_appearance">外观 · %1$s · %2$s</string>
+    <string name="backup_summary_language">语言 · %1$s</string>
+    <string name="backup_theme_system">跟随系统</string>
+    <string name="backup_theme_light">浅色</string>
+    <string name="backup_theme_dark">深色</string>
     <string name="backup_routes">下拉同步 · %1$s\nVPN 路由 · %2$s</string>
     <string name="backup_picker_package">文件选择器 · %1$s</string>
+    <string name="backup_picker_missing">当前设备未安装此文件选择器，点击“文件”时可能失败，可安装该应用或在设置中更改。</string>
     <string name="backup_retention">历史保留上限将调整为 %1$s、%2$s，超出范围的未置顶记录可能被清理。</string>
     <string name="backup_confirm">确认恢复</string>
     <string name="backup_saved">备份已保存</string>
@@ -45,6 +55,7 @@
     <string name="backup_restoring">正在恢复…</string>
     <string name="backup_prepare_error">无法创建备份，请检查设备配置后重试。</string>
     <string name="backup_write_error">写入备份失败，请检查存储空间或更换保存位置。</string>
+    <string name="backup_export_interrupted">选择保存位置期间应用已重启，请重新创建备份。</string>
     <string name="backup_read_error">无法读取文件，请重新选择。</string>
     <string name="backup_invalid">备份无效或已损坏，请选择完整的 WindSend 安卓版备份。</string>
     <string name="backup_restore_error">无法保存恢复内容，请检查本机存储后重试。</string>
@@ -54,4 +65,5 @@
     <string name="backup_changed">本机设备已变化，请重新核对预览并确认。</string>
     <string name="backup_picker_error">无法打开系统文件选择器，请检查系统设置。</string>
     <string name="backup_refresh_error">数据已保存，但部分更改未能立即生效。请重启应用并检查语言和快捷方式。</string>
+    <string name="backup_partial_commit_error">设备已保存，但应用设置保存失败。可重新打开备份文件以恢复应用设置。</string>
 </resources>

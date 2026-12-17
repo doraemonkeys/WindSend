@@ -7,7 +7,6 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceProfileStore
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
-import com.doraemon.windsend.runtime.PortableSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +19,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 sealed interface DeviceStoreState {
     data object Loading : DeviceStoreState
@@ -32,19 +36,27 @@ sealed interface DeviceStoreState {
     }
 }
 
+internal sealed interface DeviceRestoreBase {
+    data class Reviewed(val devices: List<DeviceProfile>) : DeviceRestoreBase
+    data object ReplaceUnreadable : DeviceRestoreBase
+}
+
 // Only wait on a cold read. An empty Ready snapshot is authoritative, a failed read never is.
 suspend fun StateFlow<DeviceStoreState>.awaitSettled(): DeviceStoreState.Settled =
     value as? DeviceStoreState.Settled ?: filterIsInstance<DeviceStoreState.Settled>().first()
 
-class DeviceRepository internal constructor(
-    private val configuration: ConfigurationFile,
+class DeviceRepository(
+    private val storageFile: File,
     private val diagnostics: DiagnosticRecorder,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DeviceProfileStore {
-    constructor(storageFile: File, diagnostics: DiagnosticRecorder, ioDispatcher: CoroutineDispatcher = Dispatchers.IO) :
-        this(ConfigurationFile(storageFile), diagnostics, ioDispatcher)
-
     private val mutationMutex = Mutex()
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+        prettyPrint = false
+    }
+
     private val _state = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
     val state: StateFlow<DeviceStoreState> = _state.asStateFlow()
 
@@ -70,7 +82,8 @@ class DeviceRepository internal constructor(
             } else {
                 base + profile
             }
-            commitLocked(updated)
+            _state.value = DeviceStoreState.Ready(updated)
+            persistToDisk(updated)
             profile
         }
     }
@@ -86,7 +99,8 @@ class DeviceRepository internal constructor(
             val nextProfile = transform(base[index]) ?: return@withLock null
             if (nextProfile === base[index]) return@withLock nextProfile
             val updated = base.toMutableList().apply { set(index, nextProfile) }
-            commitLocked(updated)
+            _state.value = DeviceStoreState.Ready(updated)
+            persistToDisk(updated)
             nextProfile
         }
     }
@@ -120,7 +134,8 @@ class DeviceRepository internal constructor(
                 }
             }
             if (reordered == base) return@withLock base
-            commitLocked(reordered)
+            _state.value = DeviceStoreState.Ready(reordered)
+            persistToDisk(reordered)
             reordered
         }
     }
@@ -130,8 +145,42 @@ class DeviceRepository internal constructor(
             val base = ensureHydratedLocked()
             val updated = base.filterNot { it.id == deviceId }
             if (updated.size == base.size) return@withLock false
-            commitLocked(updated)
+            _state.value = DeviceStoreState.Ready(updated)
+            persistToDisk(updated)
             true
+        }
+    }
+
+    internal suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>) {
+        mutationMutex.withLock {
+            if (_state.value == DeviceStoreState.Loading) loadLocked()
+            val nextDevices = when (base) {
+                DeviceRestoreBase.ReplaceUnreadable -> {
+                    // Only overwrite blindly when local storage is still unreadable; if a reload
+                    // succeeded in the meantime, require the user to review the real device list.
+                    if (_state.value !is DeviceStoreState.Failed) throw DevicesChanged()
+                    devices
+                }
+
+                is DeviceRestoreBase.Reviewed -> {
+                    val current = (_state.value as? DeviceStoreState.Ready)?.devices ?: throw DevicesChanged()
+                    // Background relay KDF caching is ephemeral and must not invalidate a review.
+                    if (current.map { it.withoutRuntimeCache() } != base.devices.map { it.withoutRuntimeCache() }) {
+                        throw DevicesChanged()
+                    }
+                    carryForwardRelayCaches(current, devices)
+                }
+            }
+            // Restore is explicit and low-frequency: finish durable disk commit before publishing.
+            withContext(NonCancellable + ioDispatcher) {
+                try {
+                    writeToDiskOrThrow(nextDevices, sync = true)
+                    _state.value = DeviceStoreState.Ready(nextDevices)
+                } catch (err: Exception) {
+                    recordSaveFailure(err)
+                    throw err
+                }
+            }
         }
     }
 
@@ -145,7 +194,8 @@ class DeviceRepository internal constructor(
         _state.value = DeviceStoreState.Loading
         _state.value = try {
             val loaded = withContext(ioDispatcher) {
-                configuration.read().devices
+                if (Files.notExists(storageFile.toPath())) emptyList()
+                else json.decodeFromString<List<DeviceProfile>>(storageFile.readText(StandardCharsets.UTF_8))
             }
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
@@ -170,32 +220,72 @@ class DeviceRepository internal constructor(
         }
     }
 
-    internal suspend fun restore(
-        expected: List<DeviceProfile>,
-        devices: List<DeviceProfile>,
-        settings: PortableSettings?,
-    ) {
-        mutationMutex.withLock {
-            // Never apply overwrite decisions to a different list from the one the user reviewed.
-            if (ensureHydratedLocked() != expected) throw DevicesChanged()
-            commitLocked(devices, settings)
+    private suspend fun persistToDisk(devices: List<DeviceProfile>) = withContext(NonCancellable + ioDispatcher) {
+        runCatching {
+            writeToDiskOrThrow(devices, sync = false)
+        }.onFailure(::recordSaveFailure)
+    }
+
+    private fun writeToDiskOrThrow(devices: List<DeviceProfile>, sync: Boolean) {
+        storageFile.parentFile?.mkdirs()
+        val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
+        val serialized = json.encodeToString(devices)
+        try {
+            tmpFile.outputStream().use { out ->
+                out.write(serialized.toByteArray(StandardCharsets.UTF_8))
+                if (sync) out.fd.sync()
+            }
+            runCatching {
+                Files.move(
+                    tmpFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.recoverCatching {
+                Files.move(
+                    tmpFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.getOrThrow()
+        } finally {
+            if (tmpFile.isFile) tmpFile.delete()
         }
     }
 
-    private suspend fun commitLocked(devices: List<DeviceProfile>, settings: PortableSettings? = null) {
-        withContext(NonCancellable + ioDispatcher) {
-            try {
-                configuration.update { it.copy(devices = devices, settings = settings ?: it.settings) }
-                _state.value = DeviceStoreState.Ready(devices)
-            } catch (err: Exception) {
-                diagnostics.record(
-                    level = DiagnosticLevel.ERROR,
-                    stage = DiagnosticStage.STORAGE,
-                    event = "devices.save.failed",
-                    errorKind = DiagnosticErrorKind.IO_SOURCE,
-                    fields = mapOf("errorType" to err::class.java.simpleName),
-                )
-                throw err
+    private fun recordSaveFailure(err: Throwable) {
+        diagnostics.record(
+            level = DiagnosticLevel.ERROR,
+            stage = DiagnosticStage.STORAGE,
+            event = "devices.save.failed",
+            errorKind = DiagnosticErrorKind.IO_SOURCE,
+            fields = mapOf(
+                "errorType" to err::class.java.simpleName,
+                "error" to (err.message ?: err::class.java.simpleName),
+            ),
+        )
+    }
+
+    private fun DeviceProfile.withoutRuntimeCache(): DeviceProfile =
+        copy(relayKdfSaltB64 = null, relayKdfSecretB64 = null)
+
+    private fun carryForwardRelayCaches(
+        current: List<DeviceProfile>,
+        candidates: List<DeviceProfile>,
+    ): List<DeviceProfile> {
+        val currentById = current.associateBy { it.id }
+        return candidates.map { candidate ->
+            val existing = currentById[candidate.id]
+            val cache = existing?.relayKdfCache
+            if (candidate.relayKdfCache == null &&
+                cache != null &&
+                existing.relayServerAddress == candidate.relayServerAddress &&
+                existing.relaySecretKey == candidate.relaySecretKey
+            ) {
+                candidate.withRelayKdfCache(cache)
+            } else {
+                candidate
             }
         }
     }

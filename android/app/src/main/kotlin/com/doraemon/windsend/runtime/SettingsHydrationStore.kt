@@ -19,6 +19,9 @@ data class AppUiSettings(
     val vpnRouting: VpnRouting = VpnRouting.SYSTEM,
     val diagnosticMinLevel: DiagnosticLevel = DiagnosticLevel.DEBUG,
     val localDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
+    // Distinguishes user-chosen names from hardware Build.MODEL so cross-device restores
+    // never rename a new phone to the old phone's model.
+    val hasCustomLocalDeviceName: Boolean = false,
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
     val fileSaveTreeUri: String? = null,
     val imageSaveTreeUri: String? = null,
@@ -98,6 +101,7 @@ class SettingsHydrationStore(
         useDynamicColor: Boolean?,
         diagnosticMinLevel: DiagnosticLevel?,
         localDeviceName: String?,
+        hasCustomLocalDeviceName: Boolean? = null,
         vpnRouting: VpnRouting? = null,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
@@ -140,6 +144,11 @@ class SettingsHydrationStore(
                     current.localDeviceName
                 } else {
                     localDeviceName?.takeIf { it.isNotBlank() } ?: current.localDeviceName
+                },
+                hasCustomLocalDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
+                    current.hasCustomLocalDeviceName
+                } else {
+                    hasCustomLocalDeviceName ?: (localDeviceName?.isNotBlank() == true)
                 },
                 fileSaveTreeUri = if (SettingField.FILE_SAVE_TREE_URI in dirtyFields) {
                     current.fileSaveTreeUri

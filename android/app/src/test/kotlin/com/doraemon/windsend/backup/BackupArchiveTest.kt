@@ -1,5 +1,7 @@
 package com.doraemon.windsend.backup
 
+import com.doraemon.windsend.data.DeviceRestoreBase
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -10,9 +12,12 @@ import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.ui.theme.ThemePreference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 
 class BackupArchiveTest {
@@ -26,9 +31,14 @@ class BackupArchiveTest {
         enableRelay = true, onlyUseRelay = true, relayServerAddress = "relay.example:6778", relaySecretKey = "test-key",
     )
     private val settings = AppUiSettings(
-        themePreference = ThemePreference.DARK, fileSaveTreeUri = "content://local/grant",
-        imageSaveTreeUri = "content://images/grant", notificationPermissionPrompted = true,
-        pullSyncTarget = PullSyncTarget.Specific(relay.id), vpnRouting = VpnRouting.LAN_ONLY,
+        themePreference = ThemePreference.DARK,
+        localDeviceName = "Work Phone",
+        hasCustomLocalDeviceName = true,
+        fileSaveTreeUri = "content://local/grant",
+        imageSaveTreeUri = "content://images/grant",
+        notificationPermissionPrompted = true,
+        pullSyncTarget = PullSyncTarget.Specific(relay.id),
+        vpnRouting = VpnRouting.LAN_ONLY,
         filePickerPreference = FilePickerPreference.CustomApp("org.example.files"),
     )
     private val contents = BackupContents(1L, "测试手机", "0.9", listOf(relay, device), PortableSettings.from(settings))
@@ -51,19 +61,33 @@ class BackupArchiveTest {
     }
 
     @Test
-    fun plainRoundTripKeepsOrderAndExcludesPermissionState() {
+    fun plainRoundTripKeepsOrderAndExcludesPermissionStateAndDefaultHardwareName() {
         for (snapshot in listOf(contents, contents.copy(settings = null), contents.copy(devices = emptyList()))) {
             val encoded = BackupArchive.encode(snapshot, null)
             assertFalse(encoded.decodeToString().contains("content://"))
             val restored = BackupArchive.read(encoded.inputStream()) as BackupArchive.Plain
             assertEquals(snapshot, restored.contents)
         }
-        val destination = AppUiSettings(imageSaveTreeUri = "content://other/grant")
-        val restored = contents.settings!!.applyTo(destination)
-        assertEquals(settings.filePickerPreference, restored.filePickerPreference)
-        assertEquals(settings.themePreference, restored.themePreference)
-        assertEquals(destination.saveDirectories, restored.saveDirectories)
-        assertFalse(restored.notificationPermissionPrompted)
+        val destination = AppUiSettings(
+            localDeviceName = "Pixel 9",
+            hasCustomLocalDeviceName = false,
+            imageSaveTreeUri = "content://other/grant",
+        )
+        val restoredCustom = contents.settings!!.applyTo(destination, defaultLocalDeviceName = "Pixel 9")
+        assertEquals(settings.filePickerPreference, restoredCustom.filePickerPreference)
+        assertEquals(settings.themePreference, restoredCustom.themePreference)
+        assertEquals("Work Phone", restoredCustom.localDeviceName)
+        assertTrue(restoredCustom.hasCustomLocalDeviceName)
+        assertEquals(destination.saveDirectories, restoredCustom.saveDirectories)
+        assertFalse(restoredCustom.notificationPermissionPrompted)
+
+        val defaultNamedSource = PortableSettings.from(
+            AppUiSettings(localDeviceName = "Pixel 7", hasCustomLocalDeviceName = false),
+        )
+        assertNull(defaultNamedSource.localDeviceName)
+        val restoredDefault = defaultNamedSource.applyTo(destination, defaultLocalDeviceName = "Pixel 9")
+        assertEquals("Pixel 9", restoredDefault.localDeviceName)
+        assertFalse(restoredDefault.hasCustomLocalDeviceName)
     }
 
     @Test
@@ -78,10 +102,16 @@ class BackupArchiveTest {
             text.replace(device.id, relay.id), text.replace(device.name, relay.name),
             text.replace("\"uploadThreads\":3", "\"uploadThreads\":0"), text.replace("relay.example:6778", "missing"),
             text.replace("org.example.files", "bad!"), text.replace("\"historyMaxDays\":30", "\"historyMaxDays\":-1"),
+            text.replace("Work Phone", "   "),
         )) {
             assertThrows(Exception::class.java) { BackupArchive.read(invalid.byteInputStream()) }
         }
         assertThrows(BackupTooLarge::class.java) { BackupArchive.read(ByteArray(5 * 1024 * 1024).inputStream()) }
+        val emptyReadStream = object : InputStream() {
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int = 0
+        }
+        assertThrows(IOException::class.java) { BackupArchive.read(emptyReadStream) }
     }
 
     @Test
@@ -91,6 +121,7 @@ class BackupArchiveTest {
         assertEquals(PullSyncTarget.Disabled, plan.settings!!.pullTarget)
         val onlySettings = contents.plan(emptyList(), RestoreSelection(emptySet(), includeSettings = true))
         assertTrue(onlySettings.devices.isEmpty())
+        assertFalse(onlySettings.hasDeviceChanges)
         assertTrue(onlySettings.canApply)
         val disabled = contents.plan(emptyList(), RestoreSelection(emptySet(), includeSettings = false))
         assertFalse(disabled.canApply)
@@ -113,6 +144,40 @@ class BackupArchiveTest {
         val again = contents.plan(update.devices, all.copy(includeSettings = false))
         assertEquals(2, again.skipped)
         assertFalse(again.canApply)
+    }
+
+    @Test
+    fun swappedDeviceNamesReleaseOldNamesBeforeConflictResolution() {
+        val localA = device.copy(name = "Office")
+        val localB = relay.copy(name = "Home")
+        val backupA = localA.copy(name = "Home")
+        val backupB = localB.copy(name = "Office")
+        val swapped = contents.copy(devices = listOf(backupA, backupB), settings = null)
+        val plan = swapped.plan(
+            local = listOf(localA, localB),
+            selection = RestoreSelection(
+                ids = setOf(backupA.id, backupB.id),
+                includeSettings = false,
+                conflicts = ConflictPolicy.UPDATE,
+            ),
+        )
+        assertTrue(plan.renamed.isEmpty())
+        assertEquals(listOf("Home", "Office"), plan.devices.map { it.name })
+    }
+
+    @Test
+    fun unreadableDeviceStoreProducesReplaceUnreadablePlan() {
+        val selection = RestoreSelection(contents)
+        val plan = contents.plan(DeviceStoreState.Failed, selection)
+        assertEquals(DeviceRestoreBase.ReplaceUnreadable, plan.base)
+        assertEquals(2, plan.added)
+        assertTrue(plan.hasDeviceChanges)
+        assertEquals(listOf(relay, device), plan.devices)
+
+        val settingsOnly = contents.plan(DeviceStoreState.Failed, RestoreSelection(emptySet(), includeSettings = true))
+        assertEquals(DeviceRestoreBase.ReplaceUnreadable, settingsOnly.base)
+        assertFalse(settingsOnly.hasDeviceChanges)
+        assertTrue(settingsOnly.canApply)
     }
 
     @Test

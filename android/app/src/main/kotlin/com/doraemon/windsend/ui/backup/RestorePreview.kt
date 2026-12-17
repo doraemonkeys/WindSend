@@ -1,5 +1,6 @@
 package com.doraemon.windsend.ui.backup
 
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,9 +18,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -28,31 +32,37 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.backup.ConflictPolicy
 import com.doraemon.windsend.backup.RestorePlan
 import com.doraemon.windsend.backup.plan
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.history.HistoryRetentionPolicy
-import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.platform.FilePickerAppDiscovery
+import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.ui.device.DeviceAddress
 import com.doraemon.windsend.ui.history.formatRetentionCount
 import com.doraemon.windsend.ui.history.formatRetentionDays
+import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
 import com.doraemon.windsend.ui.settings.labelRes
 import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
+import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
 internal fun RestorePreview(
     review: BackupStep.Review,
-    local: List<DeviceProfile>,
+    deviceStoreState: DeviceStoreState,
     settings: AppUiSettings,
     onConfirm: (RestorePlan) -> Unit,
 ) {
     val backup = review.contents
     val selection = review.selection
-    val plan = remember(backup, local, selection) { backup.plan(local, selection) }
+    val plan = remember(backup, deviceStoreState, selection) { backup.plan(deviceStoreState, selection) }
     val update = selection.conflicts == ConflictPolicy.UPDATE
     val locale = LocalResources.current.configuration.locales[0]
     val date = remember(backup, locale) {
@@ -76,6 +86,15 @@ internal fun RestorePreview(
                         stringResource(R.string.backup_plain_import),
                         modifier = Modifier.padding(top = 8.dp),
                         color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (deviceStoreState is DeviceStoreState.Failed && backup.devices.isNotEmpty()) {
+                item {
+                    StatusBanner(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        text = stringResource(R.string.backup_replace_unreadable_warning),
                     )
                 }
             }
@@ -141,7 +160,12 @@ internal fun RestorePreview(
                                 DeviceAddress(device)
                                 if (selected && match != null) {
                                     val label = if (update) R.string.backup_update_device else R.string.backup_skip_device
-                                    Text(stringResource(label, match.name), color = MaterialTheme.colorScheme.primary)
+                                    val color = if (update) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Text(stringResource(label, match.name), color = color)
                                 }
                                 if (renamed != null) Text(stringResource(R.string.backup_rename, renamed))
                             }
@@ -155,6 +179,13 @@ internal fun RestorePreview(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (backup.devices.isNotEmpty()) {
                 Text(stringResource(R.string.backup_counts, plan.added, plan.updated.size, plan.skipped))
+            }
+            if (!plan.canApply && selection.ids.isNotEmpty() && plan.skipped > 0) {
+                Text(
+                    text = stringResource(R.string.backup_all_skipped_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Button(
                 onClick = { onConfirm(plan) },
@@ -170,20 +201,69 @@ internal fun RestorePreview(
 @Composable
 private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
     val prefs = requireNotNull(plan.settings)
+    val context = LocalContext.current
     val resources = LocalResources.current
     val target = when (val pull = prefs.pullTarget) {
         PullSyncTarget.Disabled -> stringResource(R.string.settings_pull_sync_disabled)
         PullSyncTarget.FirstDevice -> stringResource(R.string.settings_pull_sync_first)
         is PullSyncTarget.Specific -> pull.resolve(plan.devices)?.name.orEmpty()
     }
+    val themeLabel = stringResource(
+        when (prefs.theme) {
+            ThemePreference.FOLLOW_SYSTEM -> R.string.backup_theme_system
+            ThemePreference.LIGHT -> R.string.backup_theme_light
+            ThemePreference.DARK -> R.string.backup_theme_dark
+        },
+    )
+    val colorLabel = if (prefs.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        stringResource(R.string.color_seed_dynamic)
+    } else {
+        stringResource(prefs.colorSeed.labelRes)
+    }
+    val customPickerPackage = (prefs.picker as? FilePickerPreference.CustomApp)?.packageName
+    val pickerInstalled by produceState<Boolean?>(initialValue = null, key1 = customPickerPackage) {
+        value = if (customPickerPackage == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                FilePickerAppDiscovery.isCustomPickerAvailable(context, customPickerPackage)
+            }
+        }
+    }
     val retention = HistoryRetentionPolicy(prefs.historyMaxDays, prefs.historyMaxCount)
     val tighter = retention.isStricterThan(HistoryRetentionPolicy(local.historyMaxDays, local.historyMaxCount))
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+    Column(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        prefs.localDeviceName?.let { name ->
+            Text(
+                stringResource(R.string.backup_summary_device_name, name),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Text(
+            stringResource(R.string.backup_summary_appearance, themeLabel, colorLabel),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            stringResource(R.string.backup_summary_language, stringResource(prefs.language.labelRes())),
+            style = MaterialTheme.typography.bodyMedium,
+        )
         Text(
             stringResource(R.string.backup_routes, target, stringResource(prefs.vpnRouting.labelRes())),
             style = MaterialTheme.typography.bodyMedium,
         )
-        prefs.pickerPackage?.let { Text(stringResource(R.string.backup_picker_package, it)) }
+        customPickerPackage?.let { pkg ->
+            Text(stringResource(R.string.backup_picker_package, pkg), style = MaterialTheme.typography.bodyMedium)
+            if (pickerInstalled == false) {
+                Text(
+                    stringResource(R.string.backup_picker_missing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
         if (tighter) {
             Text(
                 stringResource(
@@ -191,6 +271,7 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
                     formatRetentionDays(resources, prefs.historyMaxDays),
                     formatRetentionCount(resources, prefs.historyMaxCount),
                 ),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
         }

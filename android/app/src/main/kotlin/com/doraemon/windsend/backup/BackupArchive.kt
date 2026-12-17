@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.SecureRandom
 import java.util.Base64
@@ -125,7 +126,8 @@ internal sealed interface BackupArchive {
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (count == 0 || output.size() + count > MAX_BYTES) throw BackupTooLarge()
+                if (count == 0) throw IOException("Empty read from backup stream")
+                if (output.size() + count > MAX_BYTES) throw BackupTooLarge()
                 output.write(buffer, 0, count)
             }
             val source = output.toByteArray().decodeToString(throwOnInvalidSequence = true)

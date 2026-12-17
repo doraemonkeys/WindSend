@@ -303,8 +303,9 @@ internal fun MainAppContent(
                     AppRoute.Backup -> BackupScreen(
                         service = graph.backups,
                         diagnostics = graph.diagnostics,
-                        devices = devices,
+                        deviceStoreState = deviceStoreState,
                         settings = settings,
+                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onBack = { onRouteChange(current.parent()) },
                     )
 

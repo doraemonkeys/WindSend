@@ -242,8 +242,6 @@ internal fun SettingsScreen(
                         },
                     )
                     HorizontalDivider()
-                    BackupSettingsRow(onOpenBackup)
-                    HorizontalDivider()
                     ShortcutSettingsRow(shortcuts, devices)
                     HorizontalDivider()
                     ListItem(
@@ -378,15 +376,13 @@ internal fun SettingsScreen(
                             },
                         )
                     }
+                    HorizontalDivider()
+                    BackupSettingsRow(onOpenBackup)
                 }
 
                 SectionTitle(stringResource(R.string.settings_section_appearance))
                 SettingsSectionCard {
-                    val languageLabel = when (settings.appLanguage) {
-                        AppLanguage.FOLLOW_SYSTEM -> stringResource(R.string.settings_language_system)
-                        AppLanguage.ENGLISH -> stringResource(R.string.settings_language_english)
-                        AppLanguage.CHINESE -> stringResource(R.string.settings_language_chinese)
-                    }
+                    val languageLabel = stringResource(settings.appLanguage.labelRes())
                     ListItem(
                         modifier = Modifier.clickable { showLanguageDialog = true },
                         colors = listItemColorsForEnabled(true),
@@ -703,6 +699,12 @@ internal fun VpnRouting.labelRes(): Int = when (this) {
     VpnRouting.LAN_ONLY -> R.string.settings_vpn_lan
     VpnRouting.RELAY_ONLY -> R.string.settings_vpn_relay
     VpnRouting.LAN_AND_RELAY -> R.string.settings_vpn_lan_and_relay
+}
+
+internal fun AppLanguage.labelRes(): Int = when (this) {
+    AppLanguage.FOLLOW_SYSTEM -> R.string.settings_language_system
+    AppLanguage.ENGLISH -> R.string.settings_language_english
+    AppLanguage.CHINESE -> R.string.settings_language_chinese
 }
 
 @Composable

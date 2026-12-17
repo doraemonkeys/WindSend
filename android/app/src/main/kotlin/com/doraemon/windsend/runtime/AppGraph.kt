@@ -8,7 +8,6 @@ import com.doraemon.windsend.BuildConfig
 import com.doraemon.windsend.backup.BackupService
 import com.doraemon.windsend.clipboard.ClipboardReceiver
 import com.doraemon.windsend.clipboard.LocalCopy
-import com.doraemon.windsend.data.ConfigurationFile
 import com.doraemon.windsend.data.DeviceRepository
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.data.awaitSettled
@@ -106,7 +105,7 @@ class AppGraph internal constructor(
     private val exportDir = File(applicationContext.cacheDir, DIAGNOSTICS_EXPORT_DIR)
     private val spoolDir = File(applicationContext.cacheDir, TRANSFER_SPOOL_DIR)
     private val historyPayloadsDir = File(applicationContext.filesDir, HISTORY_PAYLOADS_DIR)
-    private val configuration = ConfigurationFile(File(applicationContext.filesDir, DEVICES_FILE))
+    private val devicesFile = File(applicationContext.filesDir, DEVICES_FILE)
 
     val crashMarkerStore: CrashMarkerStore = CrashMarkerStore(
         markerFile = File(diagnosticsDir, CRASH_MARKER_FILE),
@@ -163,7 +162,6 @@ class AppGraph internal constructor(
     private val routing = NetworkRouting(diagnostics)
     private val networkMonitor = AndroidNetworkMonitor(applicationContext, diagnostics, routing, backgroundScope)
     val settingsStore: AppSettingsStore = AppSettingsStore(
-        configuration = configuration,
         applicationContext = applicationContext,
         backgroundScope = backgroundScope,
         diagnostics = diagnostics,
@@ -176,7 +174,7 @@ class AppGraph internal constructor(
     val startupMetrics = launches.metrics
 
     val deviceRepository: DeviceRepository = DeviceRepository(
-        configuration = configuration,
+        storageFile = devicesFile,
         diagnostics = diagnostics,
     )
     val deviceStoreState: StateFlow<DeviceStoreState> = deviceRepository.state

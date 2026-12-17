@@ -28,3 +28,7 @@
 -keepnames class com.doraemon.windsend.protocol.discovery.DiscoveryException
 -keepnames class com.doraemon.windsend.protocol.discovery.DiscoveryException$*
 -keepnames class com.doraemon.windsend.platform.ClipboardImageTooLargeException
+-keepnames class com.doraemon.windsend.backup.UnsupportedBackup
+-keepnames class com.doraemon.windsend.backup.BackupTooLarge
+-keepnames class com.doraemon.windsend.backup.UnlockFailed
+-keepnames class com.doraemon.windsend.data.DevicesChanged

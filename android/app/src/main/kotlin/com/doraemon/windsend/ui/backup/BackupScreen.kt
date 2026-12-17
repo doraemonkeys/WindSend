@@ -1,9 +1,11 @@
 package com.doraemon.windsend.ui.backup
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +15,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -27,6 +31,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -42,15 +47,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.backup.BackupService
+import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
-import com.doraemon.windsend.protocol.device.DeviceProfile
+import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
+import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.runtime.AppUiSettings
+import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
@@ -64,14 +73,24 @@ import java.time.format.DateTimeFormatter
 internal fun BackupScreen(
     service: BackupService,
     diagnostics: DiagnosticRecorder,
-    devices: List<DeviceProfile>,
+    deviceStoreState: DeviceStoreState,
     settings: AppUiSettings,
+    onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val session = retain { BackupSession(service, diagnostics) }
     RetainedEffect(session) { onRetire { session.close() } }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), session::save)
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), session::open)
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        session.save(uri?.toString())
+    }
+    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        session.open(uri?.toString())
+    }
+    val openContentFallback = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        session.open(uri?.toString())
+    }
+    val readyDevices = (deviceStoreState as? DeviceStoreState.Ready)?.devices
+    val exportableDeviceCount = readyDevices?.size ?: 0
     val step = session.step
     val progress = session.progress
     val busy = progress != null || step is BackupStep.Save
@@ -87,10 +106,11 @@ internal fun BackupScreen(
         if (step is BackupStep.Save && !step.launched) {
             step.launched = true
             val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
-            try {
-                save.launch("WindSend-$date.json")
-            } catch (failure: Exception) {
-                session.pickerFailed(failure)
+            val outcome = FilePickerLaunchCoordinator.launchGuarded(
+                primary = { save.launch("WindSend-$date.json") },
+            )
+            if (outcome is GuardedPickerAttemptOutcome.Failed) {
+                session.pickerFailed(outcome.error)
             }
         }
     }
@@ -110,17 +130,10 @@ internal fun BackupScreen(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-            if (busy) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    CircularProgressIndicator()
-                    Text(stringResource(progress ?: R.string.backup_destination))
-                }
-            } else if (step is BackupStep.Review) {
-                RestorePreview(step, devices, settings, session::confirm)
+            // Keep active forms mounted underneath the progress scrim so picker cancellation,
+            // write failures, or incorrect passwords never discard user input or scroll position.
+            if (step is BackupStep.Review) {
+                RestorePreview(step, deviceStoreState, settings, session::confirm)
             } else {
                 LazyColumn(
                     modifier = Modifier.centeredMaxContentWidth(),
@@ -128,22 +141,37 @@ internal fun BackupScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     if (step is BackupStep.Unlock) {
-                        item { UnlockForm(session::unlock) }
+                        item { UnlockForm(session) }
                     } else {
                         if (step == BackupStep.Exported || step is BackupStep.Restored) {
                             item { SuccessMessage(step) }
                         }
+                        if (deviceStoreState is DeviceStoreState.Failed) {
+                            item {
+                                StatusBanner(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    text = stringResource(R.string.backup_unreadable_devices_notice),
+                                )
+                            }
+                        }
                         item {
                             SettingsSectionCard {
                                 ListItem(
-                                    modifier = Modifier.clickable {
-                                        try {
-                                            open.launch(arrayOf("*/*"))
-                                        } catch (failure: Exception) {
-                                            session.pickerFailed(failure)
+                                    modifier = Modifier.clickable(enabled = !busy) {
+                                        val outcome = FilePickerLaunchCoordinator.launchGuarded(
+                                            primary = { openDocument.launch(arrayOf("*/*")) },
+                                            fallback = { openContentFallback.launch("*/*") },
+                                        )
+                                        when (outcome) {
+                                            is GuardedPickerAttemptOutcome.Launched -> if (outcome.usedFallback) {
+                                                session.pickerFallback(Intent.ACTION_GET_CONTENT, outcome.fallbackError)
+                                            }
+
+                                            is GuardedPickerAttemptOutcome.Failed -> session.pickerFailed(outcome.error)
                                         }
                                     },
-                                    colors = listItemColorsForEnabled(true),
+                                    colors = listItemColorsForEnabled(!busy),
                                     headlineContent = { Text(stringResource(R.string.backup_open)) },
                                     supportingContent = { Text(stringResource(R.string.backup_open_hint)) },
                                     leadingContent = { Icon(painterResource(R.drawable.ic_download), null) },
@@ -151,16 +179,62 @@ internal fun BackupScreen(
                                 )
                             }
                         }
-                        item { ExportForm(devices.size, session::prepare) }
+                        item {
+                            ExportForm(
+                                session = session,
+                                deviceCount = exportableDeviceCount,
+                                canExportDevices = readyDevices != null && readyDevices.isNotEmpty(),
+                                enabled = !busy,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (busy) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = BUSY_SCRIM_ALPHA),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        ElevatedCard {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                CircularProgressIndicator()
+                                Text(stringResource(progress ?: R.string.backup_destination))
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    session.error?.let { message ->
+
+    session.error?.let { err ->
         AlertDialog(
             onDismissRequest = session::dismissError,
-            text = { Text(stringResource(message)) },
+            text = { Text(stringResource(err.messageRes)) },
+            dismissButton = err.opId?.let { opId ->
+                {
+                    TextButton(
+                        onClick = {
+                            session.dismissError()
+                            onOpenDiagnostics(opId)
+                        },
+                    ) {
+                        Text(stringResource(R.string.feedback_action_diagnostics))
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = session::dismissError) { Text(stringResource(R.string.common_close)) }
             },
@@ -170,59 +244,92 @@ internal fun BackupScreen(
 
 @Composable
 private fun SuccessMessage(step: BackupStep) {
+    val isWarning = step is BackupStep.Restored && (step.refreshFailed || step.partialCommit)
     val message = if (step is BackupStep.Restored) {
         val summary = stringResource(R.string.backup_counts, step.added, step.updated, step.skipped)
         listOfNotNull(
-            stringResource(R.string.backup_restored),
+            stringResource(R.string.backup_restored).takeIf { !step.partialCommit },
             summary.takeIf { step.added + step.updated + step.skipped > 0 },
             stringResource(R.string.backup_settings_restored).takeIf { step.settings },
+            stringResource(R.string.backup_partial_commit_error).takeIf { step.partialCommit },
             stringResource(R.string.backup_refresh_error).takeIf { step.refreshFailed },
         ).joinToString("\n")
     } else {
         stringResource(R.string.backup_saved)
     }
-    Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+    StatusBanner(
+        containerColor = if (isWarning) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        contentColor = if (isWarning) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        text = message,
+    )
 }
 
 @Composable
-private fun ExportForm(count: Int, onCreate: (Boolean, Boolean, CharArray?) -> Unit) {
-    var devices by remember(count) { mutableStateOf(count > 0) }
-    var settings by remember { mutableStateOf(true) }
-    var encrypt by remember { mutableStateOf(true) }
-    var password by remember { mutableStateOf("") }
-    var confirmation by remember { mutableStateOf("") }
+private fun ExportForm(
+    session: BackupSession,
+    deviceCount: Int,
+    canExportDevices: Boolean,
+    enabled: Boolean,
+) {
+    val devices = session.isIncludeDevicesSelected(canExportDevices)
+    val settings = session.includeSettings
+    val encrypt = session.encrypt
+    val password = session.exportPassword
+    val confirmation = session.exportConfirmation
+    val canCreate = enabled &&
+        (devices || settings) &&
+        (!encrypt || (password.isNotBlank() && password == confirmation))
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.backup_create), style = MaterialTheme.typography.titleMedium)
         SettingsSectionCard {
             SwitchSettingRow(
-                headlineContent = { Text(stringResource(R.string.backup_devices, count)) },
+                headlineContent = { Text(stringResource(R.string.backup_devices, deviceCount)) },
                 supportingContent = { Text(stringResource(R.string.backup_devices_hint)) },
                 checked = devices,
-                enabled = count > 0,
-                onCheckedChange = { devices = it },
+                enabled = enabled && canExportDevices,
+                onCheckedChange = session::updateIncludeDevices,
             )
             HorizontalDivider()
             SwitchSettingRow(
                 headlineContent = { Text(stringResource(R.string.backup_settings)) },
                 supportingContent = { Text(stringResource(R.string.backup_settings_hint)) },
                 checked = settings,
-                onCheckedChange = { settings = it },
+                enabled = enabled,
+                onCheckedChange = session::updateIncludeSettings,
             )
             HorizontalDivider()
             SwitchSettingRow(
                 headlineContent = { Text(stringResource(R.string.backup_encryption)) },
                 leadingContent = { Icon(painterResource(R.drawable.ic_key), null) },
                 checked = encrypt,
-                onCheckedChange = {
-                    encrypt = it
-                    password = ""
-                    confirmation = ""
-                },
+                enabled = enabled,
+                onCheckedChange = session::updateEncrypt,
             )
         }
         if (encrypt) {
-            PasswordField(R.string.backup_password, password) { password = it }
-            PasswordField(R.string.backup_confirm_password, confirmation) { confirmation = it }
+            PasswordField(
+                label = R.string.backup_password,
+                value = password,
+                enabled = enabled,
+                imeAction = ImeAction.Next,
+                onChange = session::updateExportPassword,
+            )
+            PasswordField(
+                label = R.string.backup_confirm_password,
+                value = confirmation,
+                enabled = enabled,
+                imeAction = ImeAction.Done,
+                onDone = { if (canCreate) session.prepare(canExportDevices) },
+                onChange = session::updateExportConfirmation,
+            )
             val mismatch = confirmation.isNotEmpty() && password != confirmation
             Text(
                 stringResource(if (mismatch) R.string.backup_mismatch else R.string.backup_password_hint),
@@ -234,8 +341,8 @@ private fun ExportForm(count: Int, onCreate: (Boolean, Boolean, CharArray?) -> U
         }
         Button(
             modifier = Modifier.fillMaxWidth(),
-            enabled = (devices || settings) && (!encrypt || password.isNotBlank() && password == confirmation),
-            onClick = { onCreate(devices, settings, if (encrypt) password.toCharArray() else null) },
+            enabled = canCreate,
+            onClick = { session.prepare(canExportDevices) },
         ) {
             Text(stringResource(R.string.backup_destination))
         }
@@ -243,15 +350,23 @@ private fun ExportForm(count: Int, onCreate: (Boolean, Boolean, CharArray?) -> U
 }
 
 @Composable
-private fun UnlockForm(onUnlock: (CharArray) -> Unit) {
-    var password by remember { mutableStateOf("") }
+private fun UnlockForm(session: BackupSession) {
+    val password = session.unlockPassword
+    val canUnlock = password.isNotBlank() && session.progress == null
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(R.string.backup_locked), style = MaterialTheme.typography.titleMedium)
-        PasswordField(R.string.backup_password, password) { password = it }
+        PasswordField(
+            label = R.string.backup_password,
+            value = password,
+            enabled = session.progress == null,
+            imeAction = ImeAction.Done,
+            onDone = { if (canUnlock) session.unlock() },
+            onChange = session::updateUnlockPassword,
+        )
         Button(
             modifier = Modifier.fillMaxWidth(),
-            enabled = password.isNotBlank(),
-            onClick = { onUnlock(password.toCharArray()) },
+            enabled = canUnlock,
+            onClick = session::unlock,
         ) {
             Text(stringResource(R.string.backup_unlock))
         }
@@ -259,18 +374,31 @@ private fun UnlockForm(onUnlock: (CharArray) -> Unit) {
 }
 
 @Composable
-private fun PasswordField(label: Int, value: String, onChange: (String) -> Unit) {
+private fun PasswordField(
+    label: Int,
+    value: String,
+    enabled: Boolean,
+    imeAction: ImeAction,
+    onDone: () -> Unit = {},
+    onChange: (String) -> Unit,
+) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(label)) },
         singleLine = true,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+            imeAction = imeAction,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
         trailingIcon = {
-            IconButton(onClick = { visible = !visible }) {
+            IconButton(onClick = { visible = !visible }, enabled = enabled) {
                 Icon(
                     painterResource(if (visible) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
                     stringResource(if (visible) R.string.backup_hide_password else R.string.backup_show_password),
@@ -279,3 +407,5 @@ private fun PasswordField(label: Int, value: String, onChange: (String) -> Unit)
         },
     )
 }
+
+private const val BUSY_SCRIM_ALPHA: Float = 0.32f

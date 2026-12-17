@@ -5,9 +5,10 @@
     <string name="backup_open_hint">Preview the backup and choose what to restore</string>
     <string name="backup_create">Create a backup</string>
     <string name="backup_devices">Paired devices (%1$d)</string>
-    <string name="backup_devices_hint">Includes keys, certificates, relay details, device preferences and order</string>
+    <string name="backup_devices_hint">Includes keys, certificates, relay details, and device preferences (order preserved on a clean restore)</string>
+    <string name="backup_unreadable_devices_notice">Local paired devices could not be loaded. You can restore a backup file to recover them.</string>
     <string name="backup_settings">App settings</string>
-    <string name="backup_settings_hint">Includes device name, appearance, language, sync and transfer preferences. Folder and notification permissions stay local. Transfer history is excluded.</string>
+    <string name="backup_settings_hint">Includes custom device name, appearance, language, sync and transfer preferences. Folder and notification permissions stay local. Transfer history is excluded.</string>
     <string name="backup_encryption">Password protection</string>
     <string name="backup_password">Backup password</string>
     <string name="backup_confirm_password">Confirm password</string>
@@ -22,6 +23,7 @@
     <string name="backup_review">Restore preview</string>
     <string name="backup_origin">%1$s · Android app %2$s</string>
     <string name="backup_plain_import">This file is unencrypted and may have been modified. Only restore files you trust.</string>
+    <string name="backup_replace_unreadable_warning">Local paired devices could not be loaded. Restoring selected devices will replace the damaged device file.</string>
     <string name="backup_selected">Devices selected (%1$d of %2$d)</string>
     <string name="backup_none">Deselect all</string>
     <string name="backup_all">Select all</string>
@@ -32,8 +34,16 @@
     <string name="backup_skip_device">Will skip existing device “%1$s”</string>
     <string name="backup_rename">Name in use. Will save as “%1$s”</string>
     <string name="backup_counts">New %1$d · Updated %2$d · Skipped %3$d</string>
+    <string name="backup_all_skipped_hint">All selected devices already exist. Enable “Update existing devices” or select app settings to restore.</string>
+    <string name="backup_summary_device_name">Device name · %1$s</string>
+    <string name="backup_summary_appearance">Appearance · %1$s · %2$s</string>
+    <string name="backup_summary_language">Language · %1$s</string>
+    <string name="backup_theme_system">Follow system</string>
+    <string name="backup_theme_light">Light</string>
+    <string name="backup_theme_dark">Dark</string>
     <string name="backup_routes">Pull to sync · %1$s\nVPN routing · %2$s</string>
     <string name="backup_picker_package">File picker · %1$s</string>
+    <string name="backup_picker_missing">This file picker app is not installed on this device; tapping Files may fail until installed or changed in Settings.</string>
     <string name="backup_retention">History limits will change to %1$s and %2$s. Older unpinned entries may be deleted.</string>
     <string name="backup_confirm">Restore selection</string>
     <string name="backup_saved">Backup saved</string>
@@ -45,6 +55,7 @@
     <string name="backup_restoring">Restoring…</string>
     <string name="backup_prepare_error">Could not prepare the backup. Check your device settings and try again.</string>
     <string name="backup_write_error">Could not save the backup. Check available space or choose another location.</string>
+    <string name="backup_export_interrupted">The app restarted while choosing a save location. Please create the backup again.</string>
     <string name="backup_read_error">Could not read the file. Select it again.</string>
     <string name="backup_invalid">Invalid or damaged backup. Choose a complete WindSend Android backup.</string>
     <string name="backup_restore_error">Could not save the restored data. Check device storage and try again.</string>
@@ -54,4 +65,5 @@
     <string name="backup_changed">Local devices changed. Check the preview again before restoring.</string>
     <string name="backup_picker_error">Could not open the system file picker. Check system settings.</string>
     <string name="backup_refresh_error">Data saved. Some changes could not be applied immediately. Restart the app and check your language and shortcuts.</string>
+    <string name="backup_partial_commit_error">Devices were saved, but app settings could not be saved. Open the backup again to restore app settings.</string>
 </resources>
