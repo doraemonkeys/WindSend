@@ -252,6 +252,13 @@ internal class BackupSession(
             progressLabel = R.string.backup_writing,
             fallback = R.string.backup_write_error,
             workDispatcher = ioDispatcher,
+            onFailure = {
+                if (step === pending) {
+                    pending.bytes.fill(0)
+                    savePickerLaunchedFor = null
+                    step = BackupStep.Start
+                }
+            },
         ) {
             try {
                 service.write(uri, pending.bytes)
@@ -295,6 +302,15 @@ internal class BackupSession(
             progressLabel = R.string.backup_reading,
             fallback = R.string.backup_invalid,
             workDispatcher = cryptoDispatcher,
+            onFailure = { failure ->
+                // Only UnlockFailed (wrong password or tampered ciphertext) can be retried by
+                // editing the password; post-GCM failures (InvalidBackup, BackupTooLarge, etc.)
+                // prove the archive itself is unusable, so return to Start and drop the password.
+                if (failure !is UnlockFailed && step === locked) {
+                    unlockPassword = ""
+                    step = BackupStep.Start
+                }
+            },
         ) {
             try {
                 StepTransition(BackupStep.Review(locked.archive.unlock(password), encrypted = true, locked.opId))
@@ -357,6 +373,7 @@ internal class BackupSession(
         workDispatcher: CoroutineDispatcher,
         fields: Map<String, String> = emptyMap(),
         ioError: Int = fallback,
+        onFailure: (Exception) -> Unit = {},
         action: suspend () -> StepTransition,
     ) {
         // Outgoing route animations keep a retired session attached briefly; never mutate
@@ -398,12 +415,7 @@ internal class BackupSession(
                 throw cancelled
             } catch (failure: Exception) {
                 record("$event.failed", opId = opId, failure = failure)
-                val pendingSave = step as? BackupStep.Save
-                if (pendingSave != null) {
-                    pendingSave.bytes.fill(0)
-                    savePickerLaunchedFor = null
-                    step = BackupStep.Start
-                }
+                onFailure(failure)
                 val messageRes = when (failure) {
                     is UnlockFailed -> R.string.backup_unlock_error
                     is UnsupportedBackup -> R.string.backup_version_error

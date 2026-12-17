@@ -12,6 +12,7 @@ import com.doraemon.windsend.backup.RestoreSelection
 import com.doraemon.windsend.backup.plan
 import com.doraemon.windsend.data.DeviceRestoreBase
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
+import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.runtime.AppUiSettings
@@ -22,6 +23,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -35,7 +39,10 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Base64
 import java.util.UUID
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class BackupSessionTest {
     private val peer = DeviceProfile(
@@ -246,6 +253,90 @@ class BackupSessionTest {
         assertTrue(session.step is BackupStep.Review)
         assertNull(session.error)
         assertEquals("", session.unlockPassword)
+    }
+
+    @Test
+    fun terminalUnlockFailuresReturnToStartClearPasswordAndPreserveExportDraft() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+        val password = "right-pass".toCharArray()
+        val salt = ByteArray(16) { (it + 1).toByte() }
+        val spec = PBEKeySpec(password, salt, 600_000, 256)
+        val cipher = try {
+            AesGcmCipher(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded)
+        } finally {
+            spec.clearPassword()
+        }
+        val aad = "WindSend.Android/1".encodeToByteArray()
+        val encoder = Base64.getEncoder()
+
+        fun encodeLockedPayload(raw: ByteArray): ByteArray {
+            val packet = cipher.encrypt(raw, aad)
+            return """{"format":"WindSend.Android","version":1,"encrypted":{"salt":"${encoder.encodeToString(salt)}","packet":"${encoder.encodeToString(packet)}"}}"""
+                .encodeToByteArray()
+        }
+
+        // Preserve unrelated export draft state across a terminal unlock failure.
+        session.updateIncludeSettings(false)
+        session.updateExportPassword("keep-export-pass")
+        session.updateExportConfirmation("keep-export-pass")
+
+        // 1. Valid AES-GCM decryption yielding corrupt JSON (InvalidBackup) returns to Start.
+        docs.files["content://backup/corrupt-payload"] = encodeLockedPayload("""{"broken":true""".encodeToByteArray())
+        session.open("content://backup/corrupt-payload")
+        val corruptOpId = (session.step as BackupStep.Unlock).opId
+
+        session.updateUnlockPassword("right-pass")
+        session.unlock()
+
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals("", session.unlockPassword)
+        assertEquals(R.string.backup_invalid, session.error?.messageRes)
+        assertEquals(corruptOpId, session.error?.opId)
+        val corruptEvent = diagnostics.recentEvents().last { it.event == "backup.restore.unlock.failed" }
+        assertEquals(corruptOpId, corruptEvent.opId)
+        assertEquals("InvalidBackup", corruptEvent.fields["errorType"])
+        assertEquals("payload.json", corruptEvent.fields["reason"])
+        assertFalse(session.includeSettings)
+        assertEquals("keep-export-pass", session.exportPassword)
+        assertEquals("keep-export-pass", session.exportConfirmation)
+        session.dismissError()
+
+        // Returning to Start stops associating subsequent picker failures with the failed unlock opId.
+        session.pickerFailed(IOException("picker unavailable"))
+        assertNotEquals(corruptOpId, session.error?.opId)
+        session.dismissError()
+
+        // 2. Valid AES-GCM decryption exceeding device limit (BackupTooLarge) also returns to Start.
+        val singleDeviceJson = Json.parseToJsonElement(
+            BackupArchive.encode(
+                BackupContents(10L, "Old Phone", "0.9.5", listOf(peer), settings = null),
+                null,
+            ).decodeToString(),
+        ).jsonObject.getValue("plain").jsonObject.getValue("devices").jsonArray.single().toString()
+        val oversizedPayload = buildString {
+            append("""{"createdAtMillis":10,"source":"Old Phone","appVersion":"0.9.5","devices":[""")
+            repeat(513) { index ->
+                if (index > 0) append(',')
+                append(singleDeviceJson)
+            }
+            append("""],"settings":null}""")
+        }
+        docs.files["content://backup/too-many-devices"] = encodeLockedPayload(oversizedPayload.encodeToByteArray())
+        session.open("content://backup/too-many-devices")
+        val tooLargeOpId = (session.step as BackupStep.Unlock).opId
+
+        session.updateUnlockPassword("right-pass")
+        session.unlock()
+
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals("", session.unlockPassword)
+        assertEquals(R.string.backup_too_large, session.error?.messageRes)
+        assertEquals(tooLargeOpId, session.error?.opId)
+        val tooLargeEvent = diagnostics.recentEvents().last { it.event == "backup.restore.unlock.failed" }
+        assertEquals(tooLargeOpId, tooLargeEvent.opId)
+        assertEquals("BackupTooLarge", tooLargeEvent.fields["errorType"])
     }
 
     @Test
