@@ -69,6 +69,7 @@
     <string name="backup_unlock_error">Incorrect password or damaged backup. Try again.</string>
     <string name="backup_version_error">Unsupported backup version. Check your app version.</string>
     <string name="backup_too_large">File too large. Choose a smaller WindSend backup.</string>
+    <string name="backup_export_too_large">Backup is too large to create. Remove some paired devices, or back up app settings only.</string>
     <string name="backup_changed">Local devices changed. Check the preview again before restoring.</string>
     <string name="backup_picker_error">Could not open the system file picker. Check system settings.</string>
     <string name="backup_refresh_error">Backup restored, but the app language could not be updated immediately. Check Language in Settings.</string>

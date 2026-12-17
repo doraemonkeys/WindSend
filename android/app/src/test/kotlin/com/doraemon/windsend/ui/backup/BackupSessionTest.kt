@@ -11,6 +11,7 @@ import com.doraemon.windsend.backup.BackupSettingsStore
 import com.doraemon.windsend.backup.RestoreSelection
 import com.doraemon.windsend.backup.plan
 import com.doraemon.windsend.data.DeviceRestoreBase
+import com.doraemon.windsend.data.DevicesChanged
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceProfile
@@ -847,9 +848,93 @@ class BackupSessionTest {
         assertNotEquals(saveOpId, session.error?.opId)
     }
 
+    @Test
+    fun tooLargeExportAndImportMapToDirectionSpecificMessages() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val oversizedDevices = List(513) { index ->
+            peer.copy(id = UUID.randomUUID().toString(), name = "Workstation $index")
+        }
+        val session = createSession(
+            docs = docs,
+            diagnostics = diagnostics,
+            initialDevices = oversizedDevices,
+        )
+
+        session.updateExportPassword("keep-pass")
+        session.updateExportConfirmation("keep-pass")
+        session.prepare(hasExportableDevices = true)
+
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_export_too_large, session.error?.messageRes)
+        assertNotNull(session.error?.opId)
+        assertEquals("keep-pass", session.exportPassword)
+        assertEquals("keep-pass", session.exportConfirmation)
+        val exportTooLargeEvent = diagnostics.recentEvents().last { it.event == "backup.export.prepare.failed" }
+        assertEquals("BackupTooLarge", exportTooLargeEvent.fields["errorType"])
+        assertEquals(session.error?.opId, exportTooLargeEvent.opId)
+
+        // Following the error guidance to back up app settings only succeeds without losing the draft.
+        session.updateIncludeDevices(false)
+        session.prepare(hasExportableDevices = true)
+        assertTrue(session.step is BackupStep.Save)
+        assertNull(session.error)
+        session.cancelSave()
+
+        // Import-side BackupTooLarge continues to surface the import-specific guidance.
+        docs.files["content://backup/oversized"] = ByteArray(5 * 1024 * 1024)
+        session.open("content://backup/oversized")
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_too_large, session.error?.messageRes)
+        assertNotNull(session.error?.opId)
+        val importTooLargeEvent = diagnostics.recentEvents().last { it.event == "backup.restore.read.failed" }
+        assertEquals("BackupTooLarge", importTooLargeEvent.fields["errorType"])
+        assertEquals(session.error?.opId, importTooLargeEvent.opId)
+
+        // Non-size prepare failures continue to surface backup_prepare_error.
+        val prepareErrorSession = createSession(
+            docs = docs,
+            devicesErrorProvider = { IOException("store unreadable") },
+        )
+        prepareErrorSession.updateEncrypt(false)
+        prepareErrorSession.prepare(hasExportableDevices = true)
+        assertEquals(BackupStep.Start, prepareErrorSession.step)
+        assertEquals(R.string.backup_prepare_error, prepareErrorSession.error?.messageRes)
+    }
+
+    @Test
+    fun restoreCommitMapsDevicesChangedAndStorageFailures() {
+        val backup = BackupContents(
+            createdAtMillis = 10L,
+            source = "Old Phone",
+            appVersion = "0.9.5",
+            devices = listOf(peer),
+            settings = PortableSettings.from(AppUiSettings(themePreference = ThemePreference.DARK)),
+        )
+        val plan = backup.plan(emptyList(), RestoreSelection(backup))
+
+        val changedSession = createSession(
+            docs = MemoryDocumentStore(),
+            restoreDevicesError = DevicesChanged(),
+        )
+        changedSession.confirm(plan)
+        assertEquals(R.string.backup_changed, changedSession.error?.messageRes)
+        assertNotNull(changedSession.error?.opId)
+
+        val storageErrorSession = createSession(
+            docs = MemoryDocumentStore(),
+            restoreDevicesError = IOException("disk full"),
+        )
+        storageErrorSession.confirm(plan)
+        assertEquals(R.string.backup_restore_error, storageErrorSession.error?.messageRes)
+        assertNotNull(storageErrorSession.error?.opId)
+    }
+
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
+        initialDevices: List<DeviceProfile> = listOf(peer),
+        restoreDevicesError: Exception? = null,
         settingsError: Exception? = null,
         localeRefreshError: Throwable? = null,
         awaitDevicesGate: CompletableDeferred<Unit>? = null,
@@ -859,13 +944,14 @@ class BackupSessionTest {
         val service = BackupService(
             documents = docs,
             devices = object : BackupDeviceStore {
-                private var stored = listOf(peer)
+                private var stored = initialDevices
                 override suspend fun awaitReadyDevices(): List<DeviceProfile> {
                     awaitDevicesGate?.await()
                     devicesErrorProvider()?.let { throw it }
                     return stored
                 }
                 override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
+                    restoreDevicesError?.let { throw it }
                     stored = devices
                     return stored
                 }

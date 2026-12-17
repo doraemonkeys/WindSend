@@ -201,9 +201,14 @@ internal class BackupSession(
             event = "export.prepare",
             opId = opId,
             progressLabel = R.string.backup_preparing,
-            fallback = R.string.backup_prepare_error,
             workDispatcher = ioDispatcher,
             fields = mapOf("devices" to "$devices", "settings" to "$settings", "encrypted" to "${password != null}"),
+            mapError = { failure ->
+                when (failure) {
+                    is BackupTooLarge -> R.string.backup_export_too_large
+                    else -> R.string.backup_prepare_error
+                }
+            },
         ) {
             try {
                 StepTransition(BackupStep.Save(service.prepare(devices, settings, password), opId))
@@ -250,8 +255,8 @@ internal class BackupSession(
             event = "export.write",
             opId = pending.opId,
             progressLabel = R.string.backup_writing,
-            fallback = R.string.backup_write_error,
             workDispatcher = ioDispatcher,
+            mapError = { R.string.backup_write_error },
             onFailure = {
                 if (step === pending) {
                     pending.bytes.fill(0)
@@ -280,9 +285,15 @@ internal class BackupSession(
             event = "restore.read",
             opId = opId,
             progressLabel = R.string.backup_reading,
-            fallback = R.string.backup_invalid,
             workDispatcher = ioDispatcher,
-            ioError = R.string.backup_read_error,
+            mapError = { failure ->
+                when (failure) {
+                    is UnsupportedBackup -> R.string.backup_version_error
+                    is BackupTooLarge -> R.string.backup_too_large
+                    is IOException, is SecurityException -> R.string.backup_read_error
+                    else -> R.string.backup_invalid
+                }
+            },
         ) {
             val next = when (val archive = service.read(uri)) {
                 is BackupArchive.Locked -> BackupStep.Unlock(archive, opId)
@@ -300,8 +311,14 @@ internal class BackupSession(
             event = "restore.unlock",
             opId = locked.opId,
             progressLabel = R.string.backup_reading,
-            fallback = R.string.backup_invalid,
             workDispatcher = cryptoDispatcher,
+            mapError = { failure ->
+                when (failure) {
+                    is UnlockFailed -> R.string.backup_unlock_error
+                    is BackupTooLarge -> R.string.backup_too_large
+                    else -> R.string.backup_invalid
+                }
+            },
             onFailure = { failure ->
                 // Only UnlockFailed (wrong password or tampered ciphertext) can be retried by
                 // editing the password; post-GCM failures (InvalidBackup, BackupTooLarge, etc.)
@@ -327,7 +344,6 @@ internal class BackupSession(
             event = "restore.commit",
             opId = opId,
             progressLabel = R.string.backup_restoring,
-            fallback = R.string.backup_restore_error,
             workDispatcher = ioDispatcher,
             fields = mapOf(
                 "added" to plan.added.toString(),
@@ -335,6 +351,12 @@ internal class BackupSession(
                 "skipped" to plan.skipped.toString(),
                 "settings" to (plan.settings != null).toString(),
             ),
+            mapError = { failure ->
+                when (failure) {
+                    is DevicesChanged -> R.string.backup_changed
+                    else -> R.string.backup_restore_error
+                }
+            },
         ) {
             val restoredNotice = when (val result = service.restore(plan)) {
                 RestoreResult.Applied -> BackupNotice.Restored(plan)
@@ -369,10 +391,9 @@ internal class BackupSession(
         event: String,
         opId: String,
         progressLabel: Int,
-        fallback: Int,
         workDispatcher: CoroutineDispatcher,
         fields: Map<String, String> = emptyMap(),
-        ioError: Int = fallback,
+        mapError: (Exception) -> Int,
         onFailure: (Exception) -> Unit = {},
         action: suspend () -> StepTransition,
     ) {
@@ -416,15 +437,7 @@ internal class BackupSession(
             } catch (failure: Exception) {
                 record("$event.failed", opId = opId, failure = failure)
                 onFailure(failure)
-                val messageRes = when (failure) {
-                    is UnlockFailed -> R.string.backup_unlock_error
-                    is UnsupportedBackup -> R.string.backup_version_error
-                    is BackupTooLarge -> R.string.backup_too_large
-                    is DevicesChanged -> R.string.backup_changed
-                    is IOException, is SecurityException -> ioError
-                    else -> fallback
-                }
-                error = BackupError(messageRes, opId)
+                error = BackupError(mapError(failure), opId)
             } finally {
                 progress = null
             }

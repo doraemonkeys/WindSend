@@ -69,6 +69,7 @@
     <string name="backup_unlock_error">密码错误或文件已损坏，请重试。</string>
     <string name="backup_version_error">此备份版本不受支持，请检查应用版本。</string>
     <string name="backup_too_large">备份文件过大，请选择较小的 WindSend 备份。</string>
+    <string name="backup_export_too_large">备份内容过大，无法创建。请减少已添加的设备，或仅备份应用设置。</string>
     <string name="backup_changed">本机设备已变化，请重新核对预览并确认。</string>
     <string name="backup_picker_error">无法打开系统文件选择器，请检查系统设置。</string>
     <string name="backup_refresh_error">备份已恢复，但应用语言未能立即切换，请前往设置检查语言。</string>
