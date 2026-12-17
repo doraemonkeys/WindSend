@@ -19,6 +19,7 @@ import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -31,22 +32,88 @@ import java.io.IOException
 
 internal data class SettingsRestoreResult(val localeRefreshError: Throwable? = null)
 
+internal interface AppLocaleBridge {
+    /** True on Android 13+ where framework LocaleManager owns persisted app locale instead of SharedPreferences. */
+    val platformOwnsPersistence: Boolean
+
+    fun currentLanguage(fallbackStored: AppLanguage): AppLanguage
+
+    fun applyPlatformLocale(language: AppLanguage): Boolean
+}
+
+internal interface TreeUriPermissionStore {
+    fun takePersistable(treeUri: Uri) = Unit
+
+    fun releasePersistable(treeUriString: String) = Unit
+
+    data object NoOp : TreeUriPermissionStore
+}
+
+private class AndroidAppLocaleBridge(
+    private val applicationContext: Context,
+) : AppLocaleBridge {
+    override val platformOwnsPersistence: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    override fun currentLanguage(fallbackStored: AppLanguage): AppLanguage =
+        AppLocaleManager.currentLanguage(applicationContext, fallbackStored)
+
+    override fun applyPlatformLocale(language: AppLanguage): Boolean =
+        AppLocaleManager.applyPlatformLocale(applicationContext, language)
+}
+
+private class AndroidTreeUriPermissionStore(
+    private val applicationContext: Context,
+) : TreeUriPermissionStore {
+    override fun takePersistable(treeUri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            applicationContext.contentResolver.takePersistableUriPermission(treeUri, flags)
+        }
+    }
+
+    override fun releasePersistable(treeUriString: String) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            applicationContext.contentResolver.releasePersistableUriPermission(treeUriString.toUri(), flags)
+        }
+    }
+}
+
 /**
  * Off-main SharedPreferences store for application-level UI, storage, diagnostic, and sync
  * preferences, keeping [AppGraph] strictly a thin composition root and keeping settings fault-
  * isolated from paired device storage.
  */
-class AppSettingsStore(
-    private val applicationContext: Context,
+class AppSettingsStore internal constructor(
+    private val sharedPreferences: () -> SharedPreferences,
     private val backgroundScope: CoroutineScope,
     private val diagnostics: DiagnosticRecorder,
+    private val defaultLocalDeviceName: String,
+    private val localeBridge: AppLocaleBridge,
+    private val treePermissions: TreeUriPermissionStore = TreeUriPermissionStore.NoOp,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onHistoryRetentionTightened: () -> Unit = {},
     onVpnRoutingChanged: (VpnRouting) -> Unit = {},
 ) {
-    private val defaultLocalDeviceName: String = Build.MODEL
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-        ?: AppUiSettings.DEFAULT_LOCAL_DEVICE_NAME
+    constructor(
+        applicationContext: Context,
+        backgroundScope: CoroutineScope,
+        diagnostics: DiagnosticRecorder,
+        onHistoryRetentionTightened: () -> Unit = {},
+        onVpnRoutingChanged: (VpnRouting) -> Unit = {},
+    ) : this(
+        // Resolve SharedPreferences lazily off the main thread so constructing AppSettingsStore
+        // inside AppGraph never triggers cold-start disk I/O.
+        sharedPreferences = { applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) },
+        backgroundScope = backgroundScope,
+        diagnostics = diagnostics,
+        defaultLocalDeviceName = resolveHardwareDefaultLocalDeviceName(),
+        localeBridge = AndroidAppLocaleBridge(applicationContext),
+        treePermissions = AndroidTreeUriPermissionStore(applicationContext),
+        onHistoryRetentionTightened = onHistoryRetentionTightened,
+        onVpnRoutingChanged = onVpnRoutingChanged,
+    )
 
     private val store = SettingsHydrationStore(
         onVpnRoutingChanged = onVpnRoutingChanged,
@@ -71,7 +138,7 @@ class AppSettingsStore(
 
     suspend fun hydrate() {
         try {
-            val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = sharedPreferences()
             val theme = prefs.getString(KEY_THEME_PREF, null)
                 ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
             val seed = prefs.getString(KEY_COLOR_SEED, null)
@@ -95,8 +162,7 @@ class AppSettingsStore(
             )
             val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
             val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
-            val effectiveLanguage = AppLocaleManager.currentLanguage(
-                context = applicationContext,
+            val effectiveLanguage = localeBridge.currentLanguage(
                 fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
             )
             val historyMaxDays = prefs.getString(KEY_HISTORY_MAX_DAYS, null)?.toIntOrNull()?.coerceAtLeast(0)
@@ -135,10 +201,7 @@ class AppSettingsStore(
 
     fun syncPlatformLanguage() {
         val current = settings.value.appLanguage
-        val platformLanguage = AppLocaleManager.currentLanguage(
-            context = applicationContext,
-            fallbackStored = current,
-        )
+        val platformLanguage = localeBridge.currentLanguage(fallbackStored = current)
         if (platformLanguage != current) {
             store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = platformLanguage) }
         }
@@ -146,7 +209,7 @@ class AppSettingsStore(
 
     fun updateAppLanguage(language: AppLanguage) {
         store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = language) }
-        val handledByPlatform = AppLocaleManager.applyPlatformLocale(applicationContext, language)
+        val handledByPlatform = localeBridge.applyPlatformLocale(language)
         if (!handledByPlatform) {
             editPrefsAsync {
                 putNullableString(KEY_APP_LANGUAGE, settings.value.appLanguage.languageTag)
@@ -322,8 +385,8 @@ class AppSettingsStore(
     internal suspend fun restore(snapshot: PortableSettings): SettingsRestoreResult {
         awaitHydrated()
         return preferenceWrites.withLock {
-            withContext(NonCancellable + Dispatchers.IO) {
-                val committed = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            withContext(NonCancellable + ioDispatcher) {
+                val committed = sharedPreferences()
                     .edit()
                     .apply { writePortableSnapshot(snapshot) }
                     .commit()
@@ -334,7 +397,7 @@ class AppSettingsStore(
                 } else {
                     null
                 }
-                val effectiveSnapshot = if (localeError != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val effectiveSnapshot = if (localeError != null && localeBridge.platformOwnsPersistence) {
                     // On API 33+, LocaleManager is the source of truth; never publish an unpersisted language.
                     snapshot.copy(language = before.appLanguage)
                 } else {
@@ -371,9 +434,9 @@ class AppSettingsStore(
     }
 
     private fun applyRestoredPlatformLocale(language: AppLanguage): Throwable? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        if (!localeBridge.platformOwnsPersistence) return null
         return try {
-            val handled = AppLocaleManager.applyPlatformLocale(applicationContext, language)
+            val handled = localeBridge.applyPlatformLocale(language)
             if (handled) null else IllegalStateException("Platform LocaleManager is unavailable")
         } catch (err: Exception) {
             err
@@ -407,9 +470,8 @@ class AppSettingsStore(
                 remove(KEY_PULL_SYNC_DEVICE_ID)
             }
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            val tag = snapshot.language.languageTag
-            if (tag.isNullOrBlank()) remove(KEY_APP_LANGUAGE) else putString(KEY_APP_LANGUAGE, tag)
+        if (!localeBridge.platformOwnsPersistence) {
+            putNullableString(KEY_APP_LANGUAGE, snapshot.language.languageTag)
         }
         putString(KEY_HISTORY_MAX_DAYS, snapshot.historyMaxDays.toString())
         putString(KEY_HISTORY_MAX_COUNT, snapshot.historyMaxCount.toString())
@@ -430,24 +492,18 @@ class AppSettingsStore(
     }
 
     private fun takePersistableTreePermission(treeUri: Uri) {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching {
-            applicationContext.contentResolver.takePersistableUriPermission(treeUri, flags)
-        }
+        treePermissions.takePersistable(treeUri)
     }
 
     private fun releaseOldTreePermissionIfUnused(previousUriString: String?, keepUris: Set<String>) {
         if (previousUriString.isNullOrBlank() || previousUriString in keepUris) return
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching {
-            applicationContext.contentResolver.releasePersistableUriPermission(previousUriString.toUri(), flags)
-        }
+        treePermissions.releasePersistable(previousUriString)
     }
 
     private fun editPrefsAsync(block: SharedPreferences.Editor.() -> Unit) {
         backgroundScope.launch {
             preferenceWrites.withLock {
-                applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit(action = block)
+                sharedPreferences().edit(action = block)
             }
         }
     }
@@ -457,19 +513,13 @@ class AppSettingsStore(
     }
 
     companion object {
-        private val PORTABLE_SETTING_FIELDS = arrayOf(
-            SettingField.THEME_PREFERENCE,
-            SettingField.COLOR_SEED,
-            SettingField.USE_DYNAMIC_COLOR,
-            SettingField.VPN_ROUTING,
-            SettingField.DIAGNOSTIC_MIN_LEVEL,
-            SettingField.LOCAL_DEVICE_NAME,
-            SettingField.FILE_PICKER,
-            SettingField.PULL_SYNC_TARGET,
-            SettingField.APP_LANGUAGE,
-            SettingField.HISTORY_MAX_DAYS,
-            SettingField.HISTORY_MAX_COUNT,
-        )
+        private val PORTABLE_SETTING_FIELDS: Array<SettingField> =
+            SettingField.portableFields.toTypedArray()
+
+        private fun resolveHardwareDefaultLocalDeviceName(): String = Build.MODEL
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: AppUiSettings.DEFAULT_LOCAL_DEVICE_NAME
         private const val PREFS_NAME = "windsend_preferences"
         private const val KEY_THEME_PREF = "theme_pref"
         private const val KEY_COLOR_SEED = "color_seed"

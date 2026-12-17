@@ -58,21 +58,29 @@ data class AppUiSettings(
     }
 }
 
-enum class SettingField {
-    THEME_PREFERENCE,
-    COLOR_SEED,
-    USE_DYNAMIC_COLOR,
-    VPN_ROUTING,
-    DIAGNOSTIC_MIN_LEVEL,
-    LOCAL_DEVICE_NAME,
-    FILE_SAVE_TREE_URI,
-    IMAGE_SAVE_TREE_URI,
-    FILE_PICKER,
-    PULL_SYNC_TARGET,
-    NOTIFICATION_PERMISSION_PROMPTED,
-    APP_LANGUAGE,
-    HISTORY_MAX_DAYS,
-    HISTORY_MAX_COUNT,
+// Every persisted setting must explicitly declare whether it belongs in cross-device backups
+// or remains installation-local (e.g. SAF grants and OS permission prompts).
+enum class SettingField(val portable: Boolean) {
+    THEME_PREFERENCE(portable = true),
+    COLOR_SEED(portable = true),
+    USE_DYNAMIC_COLOR(portable = true),
+    VPN_ROUTING(portable = true),
+    DIAGNOSTIC_MIN_LEVEL(portable = true),
+    LOCAL_DEVICE_NAME(portable = true),
+    FILE_SAVE_TREE_URI(portable = false),
+    IMAGE_SAVE_TREE_URI(portable = false),
+    FILE_PICKER(portable = true),
+    PULL_SYNC_TARGET(portable = true),
+    NOTIFICATION_PERMISSION_PROMPTED(portable = false),
+    APP_LANGUAGE(portable = true),
+    HISTORY_MAX_DAYS(portable = true),
+    HISTORY_MAX_COUNT(portable = true),
+    ;
+
+    companion object {
+        val portableFields: List<SettingField> = entries.filter { it.portable }
+        val nonPortableFields: List<SettingField> = entries.filterNot { it.portable }
+    }
 }
 
 /**
