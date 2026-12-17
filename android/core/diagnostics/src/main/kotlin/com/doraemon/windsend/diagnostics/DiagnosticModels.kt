@@ -98,6 +98,13 @@ object SystemDiagnosticClock : DiagnosticClock {
     override fun monotonicNanos(): Long = System.nanoTime()
 }
 
+// Providers and peers can echo user content in either exception message. Keep the
+// classification searchable without relying on a redactor to recognize arbitrary text.
+fun MutableMap<String, String>.putFailureTypes(error: Throwable) {
+    put("errorType", error.javaClass.simpleName)
+    error.cause?.let { put("causeType", it.javaClass.simpleName) }
+}
+
 interface DiagnosticIdGenerator {
     fun nextOperationId(): String
 }

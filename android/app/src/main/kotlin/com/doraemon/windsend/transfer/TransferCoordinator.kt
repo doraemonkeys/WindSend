@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureTypes
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.TransferHistoryRecorder
 import com.doraemon.windsend.io.FolderScanException
@@ -552,13 +553,11 @@ class TransferCoordinator(
                 deviceId = deviceId,
                 errorKind = errorKind,
                 fields = buildMap {
-                    put("errorType", err::class.java.simpleName)
-                    put("errorMessage", err.message ?: "no message")
+                    putFailureTypes(err)
                     if (err is FolderScanException) {
                         put("scanReason", err.reason.name)
                         put("directoryIndex", err.directoryIndex.toString())
                         put("rowsRead", err.rowsRead.toString())
-                        err.cause?.let { put("causeType", it::class.java.simpleName) }
                     }
                 },
             )

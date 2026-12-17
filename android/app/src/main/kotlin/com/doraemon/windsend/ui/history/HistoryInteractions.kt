@@ -56,9 +56,9 @@ internal sealed class HistoryInteraction(val traceName: String) {
     sealed class Overlay(traceName: String, val parent: Detail?) : HistoryInteraction(traceName)
 
     class Preview(
+        val entry: TransferHistoryEntry,
         val file: HistoryFileItem,
         parent: Detail?,
-        val incomingOpId: String?,
     ) : Overlay("preview", parent)
 
     sealed class Confirmation(traceName: String, private val source: HistoryEntrySource) :
@@ -113,8 +113,8 @@ internal class HistoryInteractions(
     fun openFromList(entry: TransferHistoryEntry) =
         show(HistoryInteraction.Detail(entry, HistoryInteraction.Detail.Origin.LIST))
 
-    fun preview(file: HistoryFileItem, incomingOpId: String? = null) =
-        show(HistoryInteraction.Preview(file, detail, incomingOpId))
+    fun preview(entry: TransferHistoryEntry, file: HistoryFileItem) =
+        show(HistoryInteraction.Preview(entry, file, detail))
 
     // A window can still deliver events after another opening of the very same record.
     fun dismiss(owner: HistoryInteraction): Boolean {

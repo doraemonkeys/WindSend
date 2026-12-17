@@ -288,7 +288,7 @@ class TransferHistoryRepositoryTest {
                 if (record.diagnosticOpId != failedOpId) return rows.insert(record)
                 // Assertions here would be caught by the repository's write failure handler.
                 spilledTextAtInsert = spill.readSpilledText(record.payloadFileName)
-                throw IOException("simulated insert failure")
+                throw IOException("insert failed for $spilledTextAtInsert", SecurityException("private cause"))
             }
         }
         val diagnostics = DiagnosticRecorder(initialMinLevel = DiagnosticLevel.DEBUG)
@@ -326,7 +326,11 @@ class TransferHistoryRepositoryTest {
         assertTrue(checkNotNull(spillDir.listFiles()).isEmpty())
         assertEquals(0L, repo.changeVersion.value)
         val events = diagnostics.recentEvents()
-        assertEquals(failedOpId, events.single { it.event == "history.write.failed" }.opId)
+        val failure = events.single { it.event == "history.write.failed" }
+        assertEquals(failedOpId, failure.opId)
+        assertEquals("IOException", failure.fields["errorType"])
+        assertEquals("SecurityException", failure.fields["causeType"])
+        assertFalse(diagnostics.exportBundleText().contains("private"))
         assertFalse(events.any { it.event == "history.recorded" })
         assertFalse(events.any { it.toString().contains(text) })
 

@@ -263,14 +263,14 @@ class HistoryInteractionsTest {
 
     @Test
     fun previewReturnsToItsSourceAndRefreshKeepsTheSameSheet() = runTest {
-        history.preview(image)
+        history.preview(first, image)
         assertNull(history.detail)
         history.dismiss(history.current)
         assertSame(Browsing, history.current)
 
         history.openFromList(first)
         val sheet = requireNotNull(history.detail)
-        history.preview(image)
+        history.preview(first, image)
         val preview = history.current
         assertFalse(history.dismiss(sheet))
         history.refreshDetail(sheet, listOf(first.copy(isPinned = true))) { error("Already in page") }
@@ -284,7 +284,7 @@ class HistoryInteractionsTest {
     fun incomingResultReplacesPreviewAndItsParentTogether() = runTest {
         history.openFromList(first)
         val sheet = history.current
-        history.preview(image)
+        history.preview(first, image)
         val preview = history.current
         val request = Lookup.Incoming("second")
         history.show(request)
@@ -419,7 +419,7 @@ class HistoryInteractionsTest {
     fun confirmedDeletionClosesTheCurrentDetailAndItsPreview() = runTest {
         history.openFromList(first)
         val sheet = requireNotNull(history.detail)
-        history.preview(image)
+        history.preview(first, image)
 
         history.refreshDetail(sheet, emptyList()) { id ->
             assertEquals(first.id, id)

@@ -4,6 +4,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -536,10 +537,10 @@ class TransferHistoryRepository(
                 stage = DiagnosticStage.STORAGE,
                 event = "history.cleanup.failed",
                 errorKind = DiagnosticErrorKind.IO_SOURCE,
-                fields = mapOf(
-                    "trigger" to trigger,
-                    "error" to (err.message ?: err::class.java.simpleName),
-                ),
+                fields = buildMap {
+                    put("trigger", trigger)
+                    putFailureTypes(err)
+                },
             )
             HistoryCleanupSummary()
         }
@@ -617,11 +618,10 @@ class TransferHistoryRepository(
             opId = opId,
             deviceId = peerDeviceId,
             errorKind = DiagnosticErrorKind.IO_SOURCE,
-            fields = mapOf(
-                "type" to contentType.name,
-                "errorType" to err::class.java.simpleName,
-                "errorMessage" to (err.message ?: "no message"),
-            ),
+            fields = buildMap {
+                put("type", contentType.name)
+                putFailureTypes(err)
+            },
         )
     }
 

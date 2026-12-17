@@ -17,6 +17,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
+import com.doraemon.windsend.diagnostics.putFailureTypes
 import com.doraemon.windsend.protocol.WireFrameCodec
 import com.doraemon.windsend.protocol.sync.ClipboardRevision
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
@@ -33,6 +34,25 @@ import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.floor
 import kotlin.math.sqrt
+
+internal fun DiagnosticRecorder.recordClipboardWriteFailure(
+    opId: String?,
+    kind: String,
+    charLength: Int?,
+    error: Exception,
+) {
+    record(
+        level = DiagnosticLevel.WARN,
+        stage = DiagnosticStage.CLIPBOARD,
+        event = "clipboard.write.failed",
+        opId = opId,
+        fields = buildMap {
+            put("kind", kind)
+            if (charLength != null) put("charLength", charLength.toString())
+            putFailureTypes(error)
+        },
+    )
+}
 
 /**
  * Native Android clipboard adapter supporting text, image URIs, and file URIs without corrupting
@@ -424,20 +444,7 @@ class AndroidClipboardBridge(
         } catch (err: CancellationException) {
             throw err
         } catch (err: Exception) {
-            val fields = buildMap {
-                put("kind", kind)
-                if (charLength != null) put("charLength", charLength.toString())
-                put("errorType", err::class.java.simpleName)
-                err.cause?.let { put("causeType", it::class.java.simpleName) }
-                put("errorMessage", err.message ?: "no message")
-            }
-            diagnostics?.record(
-                level = DiagnosticLevel.WARN,
-                stage = DiagnosticStage.CLIPBOARD,
-                event = "clipboard.write.failed",
-                opId = opId,
-                fields = fields,
-            )
+            diagnostics?.recordClipboardWriteFailure(opId, kind, charLength, err)
             false
         }
     }

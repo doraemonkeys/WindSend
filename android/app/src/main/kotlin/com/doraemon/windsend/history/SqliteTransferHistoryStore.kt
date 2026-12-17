@@ -72,7 +72,7 @@ class SqliteTransferHistoryStore(
             val dbPath = context.applicationContext.getDatabasePath(databaseName).absolutePath
             runCatching { helper?.close() }
             helper = null
-            recoverCorruptedFile(dbPath, reason = err.message ?: err::class.java.simpleName)
+            recoverCorruptedFile(dbPath, reason = err.javaClass.simpleName)
         }
     }
 

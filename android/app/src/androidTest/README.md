@@ -13,8 +13,9 @@ $runner = 'com.doraemon.windsend.test/androidx.test.runner.AndroidJUnitRunner'
 $sync = 'com.doraemon.windsend.sync'
 adb -s $serial shell am instrument -w -e historySelection true -e draftSelection true -e class "$sync.HistorySelectionTest,$sync.SyncDraftSelectionTest,$sync.ClipboardCatchUpTest" $runner
 
-# Fixed-device shortcuts, transfer round trips, copy recovery and background completion
-adb -s $serial shell am instrument -w -e shortcutTransfers true -e class com.doraemon.windsend.shortcut.ShortcutTransferTest $runner
+# Home and shortcut actions with history writes paused, round trips and recovery
+$shortcut = 'com.doraemon.windsend.shortcut'
+adb -s $serial shell am instrument -w -e shortcutTransfers true -e class "$shortcut.ClipboardFastPathTest,$shortcut.ShortcutTransferTest" $runner
 ```
 
 Open and Share stop at the outgoing Android intent. Launcher pinning and third-party viewers are outside this suite.

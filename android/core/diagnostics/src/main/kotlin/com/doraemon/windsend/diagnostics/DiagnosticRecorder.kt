@@ -434,14 +434,7 @@ class OperationTrace internal constructor(
     ) {
         val merged = LinkedHashMap<String, String>(fields.size + 2).apply {
             putAll(fields)
-            if (throwable != null) {
-                put("errorType", throwable::class.java.simpleName)
-                put("errorMessage", throwable.message ?: "no message")
-                throwable.cause?.let { cause ->
-                    put("causeType", cause::class.java.name)
-                    put("causeMessage", cause.message ?: "no message")
-                }
-            }
+            if (throwable != null) putFailureTypes(throwable)
         }
         recorder.record(
             level = DiagnosticLevel.ERROR,

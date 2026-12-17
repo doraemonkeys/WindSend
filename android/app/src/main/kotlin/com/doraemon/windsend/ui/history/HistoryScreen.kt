@@ -78,10 +78,10 @@ internal fun HistoryScreen(
     settings: AppUiSettings,
     devices: List<DeviceProfile>,
     onRecordActionFailure: (deviceId: String, opId: String, err: Throwable) -> Unit,
-    onRecordLoadFailure: (err: Throwable) -> Unit,
+    onRecordLoadFailure: (opId: String?, err: Throwable) -> Unit,
     onIncomingCopied: (String) -> Unit,
     onCopyDownload: suspend (String, SavedDownloadItem) -> DownloadClipboardResult?,
-    onCopyText: (String) -> Boolean,
+    onCopyText: (text: String, opId: String) -> Boolean,
     onCopyImage: suspend (uri: Uri, fileName: String, mimeType: String) -> Boolean,
     onSendTextToDevice: suspend (deviceId: String, text: String) -> Unit,
     onUploadFilesToDevice: (deviceId: String, uris: List<Uri>, uriAccess: HistoryUriAccess) -> Unit,
@@ -144,7 +144,7 @@ internal fun HistoryScreen(
         settings = settings,
         nextDiagnosticOpId = diagnostics::nextOperationId,
         onRecordActionFailure = onRecordActionFailure,
-        onIncomingCopied = onIncomingCopied,
+        clipboard = HistoryClipboard(diagnostics, onIncomingCopied),
         onCopyDownload = onCopyDownload,
         onCopyText = onCopyText,
         onCopyImage = onCopyImage,
@@ -220,7 +220,7 @@ internal fun HistoryScreen(
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
-            onRecordLoadFailure(err)
+            onRecordLoadFailure(null, err)
             if (entries.isEmpty()) {
                 loadFailed = true
             } else {
@@ -254,7 +254,7 @@ internal fun HistoryScreen(
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
-            onRecordLoadFailure(err)
+            onRecordLoadFailure(null, err)
             postToastMessage(resources.getString(R.string.history_load_failed_toast), isError = true)
         } finally {
             isLoadingMore = false
@@ -392,7 +392,7 @@ internal fun HistoryScreen(
                                         onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
                                         interactions = interactions,
                                         onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
-                                        onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
+                                        onOpenFileItem = { actions.openFileItem(entry, it, ::postToastMessage) },
                                         onShare = { actions.shareEntry(it, ::postToastMessage) },
                                         onTogglePin = { item ->
                                             scope.launch { repository.setPinned(item.id, !item.isPinned) }
@@ -417,7 +417,7 @@ internal fun HistoryScreen(
                                     onPrimaryAction = { actions.performPrimaryAction(it, ::postToastMessage) },
                                     interactions = interactions,
                                     onOpenSavedFolder = { actions.openSavedFolder(it, ::postToastMessage) },
-                                    onOpenFileItem = { actions.openFileItem(it, ::postToastMessage) },
+                                    onOpenFileItem = { actions.openFileItem(entry, it, ::postToastMessage) },
                                     onShare = { actions.shareEntry(it, ::postToastMessage) },
                                     onTogglePin = { item ->
                                         scope.launch { repository.setPinned(item.id, !item.isPinned) }
@@ -508,7 +508,7 @@ internal fun HistoryScreen(
                     }
                 },
                 onPrimaryAction = { withActiveDetail { actions.performPrimaryAction(it, detailFeedback::post) } },
-                onOpenFileItem = { item -> withActiveDetail { actions.openFileItem(item, detailFeedback::post) } },
+                onOpenFileItem = { item -> withActiveDetail { actions.openFileItem(it, item, detailFeedback::post) } },
                 onShare = { withActiveDetail { actions.shareEntry(it, detailFeedback::post) } },
                 onResend = { interactions.show(HistoryInteraction.Resend(detail)) },
                 onTogglePin = {
@@ -532,7 +532,7 @@ internal fun HistoryScreen(
                 byId = repository::getEntryById,
                 onMissing = { postToastMessage(resources.getString(R.string.history_result_missing), true) },
                 onFailure = { error ->
-                    onRecordLoadFailure(error)
+                    onRecordLoadFailure((modal as? HistoryInteraction.Lookup.Incoming)?.opId, error)
                     postToastMessage(resources.getString(R.string.history_load_failed_toast), true)
                 },
             )

@@ -5,6 +5,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureTypes
 import com.doraemon.windsend.protocol.ProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -432,11 +433,10 @@ internal class SyncAttachLoop(
                 opId = eventOpId,
                 sessionId = sessionId,
                 deviceId = deviceId,
-                fields = mapOf(
-                    "eventId" to head.eventId.toString(),
-                    "errorType" to err::class.java.simpleName,
-                    "errorMessage" to (err.message ?: "no message"),
-                ),
+                fields = buildMap {
+                    put("eventId", head.eventId.toString())
+                    putFailureTypes(err)
+                },
             )
         }
         outboundWakeup.trySend(Unit)

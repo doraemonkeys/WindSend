@@ -44,6 +44,7 @@ import com.doraemon.windsend.diagnostics.CrashMarker
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureTypes
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.PickerDiagnosticEvent
 import com.doraemon.windsend.platform.classifyErrorKind
@@ -387,15 +388,15 @@ internal fun MainAppContent(
                         onRecordActionFailure = { deviceId, opId, err ->
                             recordUiFailure(graph, "ui.history_resend.failed", deviceId, opId, err)
                         },
-                        onRecordLoadFailure = { err ->
-                            recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = null, err = err)
+                        onRecordLoadFailure = { opId, err ->
+                            recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = opId, err = err)
                         },
                         onIncomingCopied = results::onHistoryCopied,
                         onCopyDownload = { opId, item ->
                             graph.copyRecovery.withCopyClaim(opId) { at -> graph.localCopy.publishSavedItem(item, at) }
                         },
-                        onCopyText = { text ->
-                            graph.clipboardBridge.writeText("WindSend", text)
+                        onCopyText = { text, opId ->
+                            graph.clipboardBridge.writeText("WindSend", text, opId)
                         },
                         onCopyImage = { uri, fileName, mimeType ->
                             graph.clipboardBridge.writeImageFromUri(uri, fileName, mimeType) != null
@@ -518,10 +519,7 @@ private fun recordUiFailure(
         opId = opId?.takeIf { it.isNotBlank() },
         deviceId = deviceId?.takeIf { it.isNotBlank() },
         errorKind = classifyErrorKind(err),
-        fields = mapOf(
-            "errorType" to err::class.java.simpleName,
-            "errorMessage" to (err.message ?: "no message"),
-        ),
+        fields = buildMap { putFailureTypes(err) },
     )
 }
 
