@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -338,7 +340,10 @@ internal fun HomeScreen(
             }
 
             is DeviceStoreState.Ready -> if (deviceStoreState.devices.isEmpty()) {
-                EmptyDevicesCanvas(modifier = Modifier.fillMaxSize().padding(innerPadding))
+                EmptyDevicesCanvas(
+                    onOpenBackup = onOpenBackup,
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                )
             } else {
                 val pullSyncTarget = settings.pullSyncTarget.resolve(deviceStoreState.devices)
                 val listContentPadding = PaddingValues(
@@ -476,9 +481,14 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun EmptyDevicesCanvas(modifier: Modifier = Modifier) {
+private fun EmptyDevicesCanvas(
+    onOpenBackup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = modifier.padding(horizontal = 32.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -500,6 +510,10 @@ private fun EmptyDevicesCanvas(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        Spacer(modifier = Modifier.height(16.dp))
+        TextButton(onClick = onOpenBackup) {
+            Text(stringResource(R.string.home_empty_restore_backup))
+        }
     }
 }
 

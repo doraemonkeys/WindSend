@@ -92,6 +92,7 @@
     <string name="home_add_device">Add device</string>
     <string name="home_empty_title">No devices yet</string>
     <string name="home_empty_body">Tap + to pair a desktop WindSend peer via LAN Quick Pair, direct IP, or manual setup.</string>
+    <string name="home_empty_restore_backup">Restore from backup</string>
     <string name="home_about_title">WindSend Native</string>
     <string name="home_about_body">Version %1$s\nPackage: %2$s\n\nNative Kotlin client built for fast cold start, zero-copy file streaming, and structured diagnostics.</string>
     <string name="about_link_github_title">GitHub</string>

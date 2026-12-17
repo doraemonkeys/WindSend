@@ -90,6 +90,7 @@
     <string name="home_add_device">添加设备</string>
     <string name="home_empty_title">暂无设备</string>
     <string name="home_empty_body">点击右下角 +，通过局域网自动发现、指定地址或手动配置配对桌面端 WindSend。</string>
+    <string name="home_empty_restore_backup">从备份恢复</string>
     <string name="home_about_title">WindSend 原生版</string>
     <string name="home_about_body">版本 %1$s\n包名：%2$s\n\n面向极速冷启、零拷贝直读传输与结构化可观测性打造的原生 Kotlin 客户端。</string>
     <string name="about_link_github_title">GitHub</string>
