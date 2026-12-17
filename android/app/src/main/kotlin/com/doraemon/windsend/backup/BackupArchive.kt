@@ -20,7 +20,6 @@ import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-@Serializable
 internal data class BackupContents(
     val createdAtMillis: Long,
     val source: String,
@@ -44,7 +43,6 @@ internal data class BackupContents(
             checkField(device.relayServerAddress.isBlank() || device.relayEndpointOrNull != null, "device.relay_address")
             checkField(device.hasDirectEndpoint || device.canUseRelay, "device.endpoint")
             checkField(device.uploadThreads in threads && device.downloadThreads in threads, "device.threads")
-            checkField(device.relayKdfSaltB64 == null && device.relayKdfSecretB64 == null, "device.relay_cache")
             if (runCatching { AesGcmCipher.fromHex(device.secretKeyHex) }.isFailure) {
                 throw InvalidBackup("device.secret_key")
             }
@@ -94,11 +92,105 @@ internal sealed interface BackupArchive {
                 } catch (_: CharacterCodingException) {
                     throw InvalidBackup("payload.utf8")
                 }
-                json.decodeBackup<BackupContents>(decoded, "payload.json")
+                json.decodeBackup<WireContents>(decoded, "payload.json")
+                    .toDomain()
                     .also { it.validate() }
             } finally {
                 bytes.fill(0)
             }
+        }
+    }
+
+    // Explicit allowlist isolating the v1 backup schema from :core:protocol's DeviceProfile so
+    // local/runtime fields (such as relay KDF caches) never leak into archives or silently mutate v1.
+    // Non-nullable fields omit defaults on purpose so truncated payloads fail strict decoding.
+    @Serializable
+    private data class PortableDevice(
+        val id: String,
+        val name: String,
+        val ip: String,
+        val port: Int,
+        val secretKeyHex: String,
+        val trustedCertificatePem: String,
+        val autoSelect: Boolean,
+        val unfolded: Boolean,
+        val actionCopy: Boolean,
+        val actionPasteText: Boolean,
+        val actionPasteFile: Boolean,
+        val uploadThreads: Int,
+        val downloadThreads: Int,
+        val enableRelay: Boolean,
+        val onlyUseRelay: Boolean,
+        val relayServerAddress: String,
+        val relaySecretKey: String? = null,
+    ) {
+        fun toDomain(): DeviceProfile = DeviceProfile(
+            id = id,
+            name = name,
+            ip = ip,
+            port = port,
+            secretKeyHex = secretKeyHex,
+            trustedCertificatePem = trustedCertificatePem,
+            autoSelect = autoSelect,
+            unfolded = unfolded,
+            actionCopy = actionCopy,
+            actionPasteText = actionPasteText,
+            actionPasteFile = actionPasteFile,
+            uploadThreads = uploadThreads,
+            downloadThreads = downloadThreads,
+            enableRelay = enableRelay,
+            onlyUseRelay = onlyUseRelay,
+            relayServerAddress = relayServerAddress,
+            relaySecretKey = relaySecretKey,
+        )
+
+        companion object {
+            fun from(device: DeviceProfile): PortableDevice = PortableDevice(
+                id = device.id,
+                name = device.name,
+                ip = device.ip,
+                port = device.port,
+                secretKeyHex = device.secretKeyHex,
+                trustedCertificatePem = device.trustedCertificatePem,
+                autoSelect = device.autoSelect,
+                unfolded = device.unfolded,
+                actionCopy = device.actionCopy,
+                actionPasteText = device.actionPasteText,
+                actionPasteFile = device.actionPasteFile,
+                uploadThreads = device.uploadThreads,
+                downloadThreads = device.downloadThreads,
+                enableRelay = device.enableRelay,
+                onlyUseRelay = device.onlyUseRelay,
+                relayServerAddress = device.relayServerAddress,
+                relaySecretKey = device.relaySecretKey,
+            )
+        }
+    }
+
+    @Serializable
+    private data class WireContents(
+        val createdAtMillis: Long,
+        val source: String,
+        val appVersion: String,
+        val devices: List<PortableDevice>,
+        val settings: PortableSettings?,
+    ) {
+        fun toDomain(): BackupContents = BackupContents(
+            createdAtMillis = createdAtMillis,
+            source = source,
+            appVersion = appVersion,
+            devices = devices.map(PortableDevice::toDomain),
+            settings = settings,
+        )
+
+        companion object {
+            fun from(contents: BackupContents): WireContents = WireContents(
+                createdAtMillis = contents.createdAtMillis,
+                source = contents.source,
+                appVersion = contents.appVersion,
+                devices = contents.devices.map(PortableDevice::from),
+                settings = contents.settings,
+            )
         }
     }
 
@@ -112,7 +204,7 @@ internal sealed interface BackupArchive {
     private data class Envelope(
         val format: String,
         val version: Int,
-        val plain: BackupContents? = null,
+        val plain: WireContents? = null,
         val encrypted: Encrypted? = null,
     )
 
@@ -131,14 +223,16 @@ internal sealed interface BackupArchive {
         private val json = Json { encodeDefaults = true }
         private val headerJson = Json { ignoreUnknownKeys = true }
 
+        // Runtime-only DeviceProfile fields (such as relay KDF caches) are stripped here via WireContents.
         fun encode(contents: BackupContents, password: CharArray?): ByteArray {
             contents.validate()
+            val wire = WireContents.from(contents)
             val envelope = if (password == null) {
-                Envelope(FORMAT, VERSION, plain = contents)
+                Envelope(FORMAT, VERSION, plain = wire)
             } else {
                 val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
                 val cipher = deriveCipher(password, salt)
-                val raw = json.encodeToString(contents).encodeToByteArray()
+                val raw = json.encodeToString(wire).encodeToByteArray()
                 val packet = try {
                     cipher.encrypt(raw, ASSOCIATED_DATA)
                 } finally {
@@ -178,8 +272,9 @@ internal sealed interface BackupArchive {
             val plain = envelope.plain
             if (plain != null) {
                 checkField(envelope.encrypted == null, "envelope.payload")
-                plain.validate()
-                return Plain(plain)
+                val decoded = plain.toDomain()
+                decoded.validate()
+                return Plain(decoded)
             }
             val encrypted = envelope.encrypted ?: throw InvalidBackup("envelope.payload")
             val decoder = Base64.getDecoder()

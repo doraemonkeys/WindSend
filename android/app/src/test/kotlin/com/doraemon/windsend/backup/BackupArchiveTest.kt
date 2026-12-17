@@ -11,6 +11,9 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PortableSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -173,6 +176,9 @@ class BackupArchiveTest {
             """{"format":"WindSend.Android","version":"two"}""",
             text.replace("\"createdAtMillis\":1", "\"createdAtMillis\":\"bad\""),
             text.replace("\"theme\":\"DARK\"", "\"theme\":\"FUTURE_THEME\""),
+            text.replace("\"enableRelay\":true", "\"enableRelay\":true,\"relayKdfSaltB64\":\"c2FsdA==\""),
+            text.replace("\"enableRelay\":true", "\"enableRelay\":true,\"relayKdfSecretB64\":\"a2V5\""),
+            text.replace("\"uploadThreads\":3,", ""),
         )) {
             val error = assertThrows(InvalidBackup::class.java) {
                 BackupArchive.read(malformed.byteInputStream())
@@ -209,9 +215,12 @@ class BackupArchiveTest {
             return BackupArchive.read(envelopeJson.byteInputStream()) as BackupArchive.Locked
         }
 
+        val plainPayloadJson = Json.parseToJsonElement(BackupArchive.encode(contents, null).decodeToString())
+            .jsonObject.getValue("plain").toString()
         val corruptJsonPayloads = listOf(
             """{"secretKeyHex":"top-secret-canary","broken":""",
             "{}",
+            plainPayloadJson.replace("\"enableRelay\":true", "\"enableRelay\":true,\"relayKdfSaltB64\":\"c2FsdA==\""),
         )
         for (payload in corruptJsonPayloads) {
             val locked = lockRawPayload(payload.encodeToByteArray())
@@ -225,6 +234,94 @@ class BackupArchiveTest {
         val utf8Error = assertThrows(InvalidBackup::class.java) { badUtf8Locked.unlock(password) }
         assertEquals("payload.utf8", utf8Error.reason)
         assertNull(utf8Error.cause)
+    }
+
+    @Test
+    fun portableDeviceAllowlistStripsRelayCachePreservesAllFieldsAndGuardsSchemaDrift() {
+        val fullCustom = DeviceProfile(
+            id = UUID.randomUUID().toString(),
+            name = "Workstation",
+            ip = "192.168.10.42",
+            port = 16779,
+            secretKeyHex = "d4".repeat(32),
+            trustedCertificatePem = ca,
+            autoSelect = false,
+            unfolded = false,
+            actionCopy = false,
+            actionPasteText = false,
+            actionPasteFile = false,
+            uploadThreads = 7,
+            downloadThreads = 4,
+            enableRelay = true,
+            onlyUseRelay = true,
+            relayServerAddress = "relay.custom.example:16778",
+            relaySecretKey = "custom-relay-secret",
+            relayKdfSaltB64 = "c2FsdA==",
+            relayKdfSecretB64 = "a2V5",
+        )
+        val directDefaults = DeviceProfile(
+            id = UUID.randomUUID().toString(),
+            name = "Home PC",
+            ip = "10.0.0.5",
+            port = 6779,
+            secretKeyHex = "e5".repeat(32),
+            trustedCertificatePem = ca,
+            autoSelect = true,
+            unfolded = true,
+            actionCopy = true,
+            actionPasteText = true,
+            actionPasteFile = true,
+            uploadThreads = 10,
+            downloadThreads = 6,
+            enableRelay = false,
+            onlyUseRelay = false,
+            relayServerAddress = "",
+            relaySecretKey = null,
+            relayKdfSaltB64 = "b3RoZXI=",
+            relayKdfSecretB64 = "Y2FjaGU=",
+        )
+        val snapshotWithCache = BackupContents(
+            createdAtMillis = 42L,
+            source = "Pixel 9",
+            appVersion = "0.9.5",
+            devices = listOf(fullCustom, directDefaults),
+            settings = null,
+        )
+        val expectedDevices = listOf(fullCustom, directDefaults).map {
+            it.copy(relayKdfSaltB64 = null, relayKdfSecretB64 = null)
+        }
+
+        val plainBytes = BackupArchive.encode(snapshotWithCache, null)
+        val plainText = plainBytes.decodeToString()
+        for (forbidden in listOf("relayKdfSaltB64", "relayKdfSecretB64", "c2FsdA==", "a2V5", "b3RoZXI=", "Y2FjaGU=")) {
+            assertFalse("Exported JSON must not contain $forbidden", plainText.contains(forbidden))
+        }
+        val plainDecoded = BackupArchive.read(plainBytes.inputStream()) as BackupArchive.Plain
+        assertEquals(expectedDevices, plainDecoded.contents.devices)
+
+        val password = "round-trip-pass".toCharArray()
+        val encryptedBytes = BackupArchive.encode(snapshotWithCache, password)
+        val locked = BackupArchive.read(encryptedBytes.inputStream()) as BackupArchive.Locked
+        assertEquals(expectedDevices, locked.unlock(password).devices)
+
+        // Guard against silent drift when :core:protocol adds or renames persisted DeviceProfile fields.
+        val exportedDeviceKeys = Json.parseToJsonElement(plainText)
+            .jsonObject.getValue("plain")
+            .jsonObject.getValue("devices")
+            .jsonArray.first()
+            .jsonObject.keys
+        val descriptor = DeviceProfile.serializer().descriptor
+        val protocolFields = (0 until descriptor.elementsCount).mapTo(linkedSetOf()) { descriptor.getElementName(it) }
+        val nonPortableProtocolFields = setOf("relayKdfSaltB64", "relayKdfSecretB64")
+        assertTrue(
+            "Excluded non-portable fields must remain in sync with DeviceProfile",
+            protocolFields.containsAll(nonPortableProtocolFields),
+        )
+        assertEquals(
+            "Every persisted DeviceProfile field must be explicitly listed in PortableDevice or excluded as non-portable",
+            protocolFields - nonPortableProtocolFields,
+            exportedDeviceKeys,
+        )
     }
 
     @Test

@@ -117,12 +117,9 @@ internal class BackupService(
 
     suspend fun prepare(includeDevices: Boolean, includeSettings: Boolean, password: CharArray?): ByteArray {
         val current = preferences.awaitCurrentSettings()
-        val profiles = if (includeDevices) {
-            // The relay can regenerate its derived keys. Export only the user-provided secret.
-            devices.awaitReadyDevices().map { it.copy(relayKdfSaltB64 = null, relayKdfSecretB64 = null) }
-        } else {
-            emptyList()
-        }
+        // Runtime-only device fields (such as relay KDF caches) are stripped by BackupArchive's
+        // PortableDevice allowlist during encoding.
+        val profiles = if (includeDevices) devices.awaitReadyDevices() else emptyList()
         val contents = BackupContents(
             createdAtMillis = nowMillis(),
             source = current.localDeviceName,
