@@ -17,6 +17,7 @@ import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.VpnRouting
 import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -341,9 +342,31 @@ class AppSettingsStore(
                 }
                 val after = store.mutate(*PORTABLE_SETTING_FIELDS) { effectiveSnapshot.applyTo(it) }
                 diagnostics.minLevel = after.diagnosticMinLevel
-                notifyIfHistoryRetentionTightened(before, after)
+                // Preferences are already durable on disk; post-commit hooks must never turn a
+                // succeeded commit into a false PartialCommit or restore failure.
+                runPostCommitSideEffect("history_retention_cleanup") {
+                    notifyIfHistoryRetentionTightened(before, after)
+                }
                 SettingsRestoreResult(localeRefreshError = localeError)
             }
+        }
+    }
+
+    private inline fun runPostCommitSideEffect(target: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            diagnostics.record(
+                level = DiagnosticLevel.WARN,
+                stage = DiagnosticStage.STORAGE,
+                event = "settings.restore.post_commit.failed",
+                fields = mapOf(
+                    "target" to target,
+                    "errorType" to error::class.java.simpleName,
+                ),
+            )
         }
     }
 

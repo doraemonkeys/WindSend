@@ -43,19 +43,23 @@ internal sealed interface BackupStep {
     }
 }
 
+internal enum class RestoreWarning {
+    LOCALE_REFRESH_FAILED,
+    PARTIAL_COMMIT,
+}
+
 internal sealed interface BackupNotice {
     data object Exported : BackupNotice
     class Restored(
         plan: RestorePlan,
-        val refreshFailed: Boolean,
-        val partialCommit: Boolean,
+        val warning: RestoreWarning? = null,
         val opId: String? = null,
     ) : BackupNotice {
         val added = plan.added
         val updated = plan.updated.size
         val skipped = plan.skipped
-        val settingsRestored = plan.settings != null && !partialCommit
-        val isWarning: Boolean get() = refreshFailed || partialCommit
+        val settingsRestored = plan.settings != null && warning != RestoreWarning.PARTIAL_COMMIT
+        val isWarning: Boolean get() = warning != null
     }
 }
 
@@ -245,31 +249,25 @@ internal class BackupSession(
             ),
         ) {
             val restoredNotice = when (val result = service.restore(plan)) {
-                RestoreResult.Applied -> BackupNotice.Restored(plan, refreshFailed = false, partialCommit = false)
+                RestoreResult.Applied -> BackupNotice.Restored(plan)
                 is RestoreResult.RefreshFailed -> {
-                    result.deviceRefreshError?.let {
-                        record("restore.refresh.failed", fields = mapOf("target" to "devices"), failure = it)
-                    }
-                    result.localeRefreshError?.let {
-                        record("restore.refresh.failed", fields = mapOf("target" to "locale"), failure = it)
-                    }
+                    record(
+                        "restore.refresh.failed",
+                        fields = mapOf("target" to "locale"),
+                        failure = result.localeRefreshError,
+                    )
                     BackupNotice.Restored(
                         plan = plan,
-                        refreshFailed = true,
-                        partialCommit = false,
+                        warning = RestoreWarning.LOCALE_REFRESH_FAILED,
                         opId = operationId,
                     )
                 }
 
                 is RestoreResult.PartialCommit -> {
                     record("restore.partial_commit", failure = result.cause)
-                    result.deviceRefreshError?.let {
-                        record("restore.refresh.failed", fields = mapOf("target" to "devices"), failure = it)
-                    }
                     BackupNotice.Restored(
                         plan = plan,
-                        refreshFailed = result.deviceRefreshError != null,
-                        partialCommit = true,
+                        warning = RestoreWarning.PARTIAL_COMMIT,
                         opId = operationId,
                     )
                 }

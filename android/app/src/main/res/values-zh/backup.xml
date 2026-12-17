@@ -67,6 +67,6 @@
     <string name="backup_too_large">备份文件过大，请选择较小的 WindSend 备份。</string>
     <string name="backup_changed">本机设备已变化，请重新核对预览并确认。</string>
     <string name="backup_picker_error">无法打开系统文件选择器，请检查系统设置。</string>
-    <string name="backup_refresh_error">主要数据已恢复，但部分系统项（如应用语言或快捷方式）未能立即生效，请检查语言和快捷方式设置。</string>
+    <string name="backup_refresh_error">备份已恢复，但应用语言未能立即切换，请前往设置检查语言。</string>
     <string name="backup_partial_commit_error">设备已保存，但应用设置保存失败。可重新打开备份文件以恢复应用设置。</string>
 </resources>

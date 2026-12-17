@@ -24,19 +24,8 @@ import java.io.OutputStream
 
 internal sealed interface RestoreResult {
     data object Applied : RestoreResult
-    class RefreshFailed(
-        val deviceRefreshError: Throwable? = null,
-        val localeRefreshError: Throwable? = null,
-    ) : RestoreResult {
-        init {
-            require(deviceRefreshError != null || localeRefreshError != null)
-        }
-    }
-
-    class PartialCommit(
-        val cause: Throwable,
-        val deviceRefreshError: Throwable? = null,
-    ) : RestoreResult
+    class RefreshFailed(val localeRefreshError: Throwable) : RestoreResult
+    class PartialCommit(val cause: Throwable) : RestoreResult
 }
 
 internal interface BackupDocumentStore {
@@ -148,52 +137,36 @@ internal class BackupService(
     suspend fun restore(plan: RestorePlan): RestoreResult {
         require(plan.canApply)
         return withContext(NonCancellable) {
-            var devicesCommitted = false
-            var settingsCommitted = false
-            var deviceRefreshError: Throwable? = null
-            try {
-                if (plan.hasDeviceChanges) {
-                    val committedDevices = devices.restore(plan.base, plan.devices)
-                    devicesCommitted = true
-                    val updatedIds = plan.updated.mapTo(HashSet(plan.updated.size)) { it.id }
-                    val committedUpdated = committedDevices.filter { it.id in updatedIds }
-                    // Refresh runtime caches, active sync, and share shortcuts immediately after
-                    // committing devices so a subsequent settings failure never leaves them stale.
-                    deviceRefreshError = runPostCommitHook { onDevicesRestored(committedUpdated, committedDevices) }
-                }
-                val localeError = plan.settings?.let { snapshot ->
-                    val outcome = preferences.restore(snapshot)
-                    settingsCommitted = true
-                    outcome.localeRefreshError
-                }
-                if (deviceRefreshError != null || localeError != null) {
-                    RestoreResult.RefreshFailed(
-                        deviceRefreshError = deviceRefreshError,
-                        localeRefreshError = localeError,
-                    )
-                } else {
-                    RestoreResult.Applied
-                }
+            if (plan.hasDeviceChanges) {
+                val committedDevices = devices.restore(plan.base, plan.devices)
+                val updatedIds = plan.updated.mapTo(HashSet(plan.updated.size)) { it.id }
+                val committedUpdated = committedDevices.filter { it.id in updatedIds }
+                // Refresh runtime caches, active sync, and share shortcuts immediately after
+                // committing devices so a subsequent settings failure never leaves them stale.
+                // Post-commit hooks are best-effort and must never abort or misclassify restore.
+                runBestEffort { onDevicesRestored(committedUpdated, committedDevices) }
+            }
+            val snapshot = plan.settings ?: return@withContext RestoreResult.Applied
+            val outcome = try {
+                preferences.restore(snapshot)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                when {
-                    !devicesCommitted && !settingsCommitted -> throw failure
-                    devicesCommitted && plan.settings != null && !settingsCommitted -> {
-                        RestoreResult.PartialCommit(failure, deviceRefreshError)
-                    }
-                    else -> RestoreResult.RefreshFailed(deviceRefreshError = deviceRefreshError, localeRefreshError = failure)
-                }
+                if (plan.hasDeviceChanges) return@withContext RestoreResult.PartialCommit(failure)
+                throw failure
             }
+            outcome.localeRefreshError?.let(RestoreResult::RefreshFailed) ?: RestoreResult.Applied
         }
     }
 
-    private inline fun runPostCommitHook(block: () -> Unit): Throwable? = try {
-        block()
-        null
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        error
+    private inline fun runBestEffort(block: () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Production callers isolate and record diagnostics inside the hook itself; this
+            // guard ensures a failing hook can never skip settings restore or fake PartialCommit.
+        }
     }
 }

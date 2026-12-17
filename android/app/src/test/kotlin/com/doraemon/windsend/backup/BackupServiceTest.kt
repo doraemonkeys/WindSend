@@ -132,26 +132,27 @@ class BackupServiceTest {
         val plan = backup.plan(emptyList(), RestoreSelection(backup))
 
         val outcome = service.restore(plan) as RestoreResult.PartialCommit
-        assertNull(outcome.deviceRefreshError)
+        assertTrue(outcome.cause is IOException)
         assertEquals(1, deviceCallbackCalls)
         assertEquals(listOf(cleanPeer), deviceStore.devices)
 
-        // If the device post-commit hook also throws, PartialCommit retains both failures.
-        val failingRefreshService = BackupService(
+        // A throwing best-effort device hook must neither skip settings restore nor mask its failure.
+        val settingsStoreAfterHookFailure = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("disk full"))
+        val failingHookService = BackupService(
             documents = FakeDocumentStore(),
             devices = FakeDeviceStore(emptyList()),
-            preferences = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("disk full")),
-            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
+            preferences = settingsStoreAfterHookFailure,
+            onDevicesRestored = { _, _ -> throw IllegalStateException("hook boom") },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
-        val bothFailed = failingRefreshService.restore(plan) as RestoreResult.PartialCommit
-        assertTrue(bothFailed.cause is IOException)
-        assertTrue(bothFailed.deviceRefreshError is IllegalStateException)
+        val hookAndSettingsFailed = failingHookService.restore(plan) as RestoreResult.PartialCommit
+        assertEquals(1, settingsStoreAfterHookFailure.restoreCalls)
+        assertTrue(hookAndSettingsFailed.cause is IOException)
     }
 
     @Test
-    fun restoreReportsRefreshFailedWhenLocaleOrPostCommitHookFails() = runBlocking {
+    fun restoreReportsRefreshFailedWhenLocaleFailsAndIsolatesBestEffortDeviceHook() = runBlocking {
         val cleanPeer = peer.copy(relayKdfSaltB64 = null, relayKdfSecretB64 = null)
         val backup = BackupContents(
             createdAtMillis = 1L,
@@ -174,36 +175,24 @@ class BackupServiceTest {
             appVersion = "0.9.5",
         )
         val localeOutcome = localeFailureService.restore(plan) as RestoreResult.RefreshFailed
-        assertNull(localeOutcome.deviceRefreshError)
         assertTrue(localeOutcome.localeRefreshError is SecurityException)
 
+        // Post-commit device hooks are best-effort: failures must not abort settings restore or
+        // fabricate a RefreshFailed / PartialCommit result.
+        val settingsAfterHookFailure = FakeSettingsStore(AppUiSettings())
         val callbackFailureService = BackupService(
             documents = FakeDocumentStore(),
             devices = FakeDeviceStore(emptyList()),
-            preferences = FakeSettingsStore(AppUiSettings()),
-            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
+            preferences = settingsAfterHookFailure,
+            onDevicesRestored = { _, _ -> throw IllegalStateException("hook boom") },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
-        val callbackOutcome = callbackFailureService.restore(plan) as RestoreResult.RefreshFailed
-        assertTrue(callbackOutcome.deviceRefreshError is IllegalStateException)
-        assertNull(callbackOutcome.localeRefreshError)
+        assertEquals(RestoreResult.Applied, callbackFailureService.restore(plan))
+        assertEquals(1, settingsAfterHookFailure.restoreCalls)
 
-        // When both hooks fail, neither error is dropped.
-        val bothFailureService = BackupService(
-            documents = FakeDocumentStore(),
-            devices = FakeDeviceStore(emptyList()),
-            preferences = FakeSettingsStore(
-                AppUiSettings(),
-                restoreResult = SettingsRestoreResult(localeRefreshError = SecurityException("locale blocked")),
-            ),
-            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
-            cryptoDispatcher = Dispatchers.Unconfined,
-            appVersion = "0.9.5",
-        )
-        val bothOutcome = bothFailureService.restore(plan) as RestoreResult.RefreshFailed
-        assertTrue(bothOutcome.deviceRefreshError is IllegalStateException)
-        assertTrue(bothOutcome.localeRefreshError is SecurityException)
+        val devicesOnlyPlan = backup.plan(emptyList(), RestoreSelection(setOf(cleanPeer.id), includeSettings = false))
+        assertEquals(RestoreResult.Applied, callbackFailureService.restore(devicesOnlyPlan))
     }
 
     @Test
@@ -244,7 +233,7 @@ class BackupServiceTest {
     }
 
     @Test
-    fun restoreRethrowsWhenDeviceCommitFailsBeforeAnythingCommits() = runBlocking {
+    fun restoreRethrowsWhenCommitFailsBeforeAnythingCommits() = runBlocking {
         val deviceStore = FakeDeviceStore(emptyList(), failRestoreWith = DevicesChanged())
         val settingsStore = FakeSettingsStore(AppUiSettings())
         val service = BackupService(
@@ -268,6 +257,18 @@ class BackupServiceTest {
         val failure = runCatching { service.restore(plan) }.exceptionOrNull()
         assertTrue(failure is DevicesChanged)
         assertEquals(0, settingsStore.restoreCalls)
+
+        val settingsOnlyService = BackupService(
+            documents = FakeDocumentStore(),
+            devices = FakeDeviceStore(emptyList()),
+            preferences = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("prefs write failed")),
+            onDevicesRestored = { _, _ -> },
+            cryptoDispatcher = Dispatchers.Unconfined,
+            appVersion = "0.9.5",
+        )
+        val settingsOnlyPlan = backup.plan(emptyList(), RestoreSelection(emptySet(), includeSettings = true))
+        val settingsFailure = runCatching { settingsOnlyService.restore(settingsOnlyPlan) }.exceptionOrNull()
+        assertTrue(settingsFailure is IOException)
     }
 
     private class FakeDocumentStore : BackupDocumentStore {

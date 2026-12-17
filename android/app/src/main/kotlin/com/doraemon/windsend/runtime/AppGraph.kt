@@ -72,6 +72,7 @@ import com.doraemon.windsend.transfer.TransferStartKind
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -386,11 +387,22 @@ class AppGraph internal constructor(
     )
     internal val backups by lazy {
         BackupService(applicationContext.contentResolver, deviceRepository, settingsStore) { updated, allDevices ->
-            updated.forEach { device ->
-                runtimeRegistry.resetDevice(device.id)
-                clipboardSyncStore.updateDeviceIfActive(device)
+            try {
+                updated.forEach { device ->
+                    runtimeRegistry.resetDevice(device.id)
+                    clipboardSyncStore.updateDeviceIfActive(device)
+                }
+                shareShortcuts.syncDevicesAsync(allDevices)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                diagnostics.record(
+                    level = DiagnosticLevel.WARN,
+                    stage = DiagnosticStage.STORAGE,
+                    event = "backup.restore.devices_hook.failed",
+                    fields = mapOf("errorType" to error::class.java.simpleName),
+                )
             }
-            shareShortcuts.syncDevicesAsync(allDevices)
         }
     }
 

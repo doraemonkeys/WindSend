@@ -245,13 +245,18 @@ private fun BackupNoticeBanner(
     val message = when (notice) {
         BackupNotice.Exported -> stringResource(R.string.backup_saved)
         is BackupNotice.Restored -> {
+            val headline = stringResource(
+                when (notice.warning) {
+                    null -> R.string.backup_restored
+                    RestoreWarning.LOCALE_REFRESH_FAILED -> R.string.backup_refresh_error
+                    RestoreWarning.PARTIAL_COMMIT -> R.string.backup_partial_commit_error
+                },
+            )
             val summary = stringResource(R.string.backup_counts, notice.added, notice.updated, notice.skipped)
             listOfNotNull(
-                stringResource(R.string.backup_restored).takeIf { !notice.partialCommit },
+                headline,
                 summary.takeIf { notice.added + notice.updated + notice.skipped > 0 },
                 stringResource(R.string.backup_settings_restored).takeIf { notice.settingsRestored },
-                stringResource(R.string.backup_partial_commit_error).takeIf { notice.partialCommit },
-                stringResource(R.string.backup_refresh_error).takeIf { notice.refreshFailed },
             ).joinToString("\n")
         }
     }

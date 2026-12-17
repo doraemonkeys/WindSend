@@ -214,13 +214,35 @@ class BackupSessionTest {
     }
 
     @Test
-    fun partialCommitMapsToNoticeWithOpIdAndTargetedDiagnosticsAndClearsOnFormEdit() {
+    fun appliedRestoreMapsToNonWarningNoticeWithoutOpId() {
+        val session = createSession(docs = MemoryDocumentStore())
+        val backup = BackupContents(
+            createdAtMillis = 10L,
+            source = "Old Phone",
+            appVersion = "0.9.5",
+            devices = listOf(peer),
+            settings = PortableSettings.from(AppUiSettings(themePreference = ThemePreference.DARK)),
+        )
+        val plan = backup.plan(emptyList(), RestoreSelection(backup))
+
+        session.confirm(plan)
+
+        assertEquals(BackupStep.Start, session.step)
+        val restored = session.notice as BackupNotice.Restored
+        assertEquals(1, restored.added)
+        assertNull(restored.warning)
+        assertFalse(restored.isWarning)
+        assertTrue(restored.settingsRestored)
+        assertNull(restored.opId)
+    }
+
+    @Test
+    fun partialCommitMapsToNoticeWithOpIdAndClearsOnFormEdit() {
         val diagnostics = DiagnosticRecorder()
         val session = createSession(
             docs = MemoryDocumentStore(),
             diagnostics = diagnostics,
             settingsError = IOException("prefs write failed"),
-            refreshError = IllegalStateException("shortcuts failed"),
         )
         val backup = BackupContents(
             createdAtMillis = 10L,
@@ -236,17 +258,15 @@ class BackupSessionTest {
         assertEquals(BackupStep.Start, session.step)
         val restored = session.notice as BackupNotice.Restored
         assertEquals(1, restored.added)
-        assertTrue(restored.partialCommit)
-        assertTrue(restored.refreshFailed)
+        assertEquals(RestoreWarning.PARTIAL_COMMIT, restored.warning)
         assertTrue(restored.isWarning)
         assertFalse(restored.settingsRestored)
         assertNotNull(restored.opId)
         assertTrue(
             diagnostics.recentEvents().any {
-                it.event == "backup.restore.refresh.failed" &&
+                it.event == "backup.restore.partial_commit" &&
                     it.opId == restored.opId &&
-                    it.fields["target"] == "devices" &&
-                    it.fields["errorType"] == "IllegalStateException"
+                    it.fields["errorType"] == "IOException"
             },
         )
 
@@ -256,13 +276,12 @@ class BackupSessionTest {
     }
 
     @Test
-    fun refreshFailureLogsBothDeviceAndLocaleTargetsWithNoticeOpId() {
+    fun localeRefreshFailureLogsLocaleTargetWithNoticeOpId() {
         val diagnostics = DiagnosticRecorder()
         val session = createSession(
             docs = MemoryDocumentStore(),
             diagnostics = diagnostics,
             localeRefreshError = SecurityException("locale blocked"),
-            refreshError = IllegalStateException("shortcuts failed"),
         )
         val backup = BackupContents(
             createdAtMillis = 10L,
@@ -276,11 +295,15 @@ class BackupSessionTest {
         session.confirm(plan)
 
         val restored = session.notice as BackupNotice.Restored
-        assertTrue(restored.refreshFailed)
-        assertFalse(restored.partialCommit)
+        assertEquals(RestoreWarning.LOCALE_REFRESH_FAILED, restored.warning)
+        assertTrue(restored.isWarning)
+        assertTrue(restored.settingsRestored)
         assertNotNull(restored.opId)
         val refreshEvents = diagnostics.recentEvents().filter { it.event == "backup.restore.refresh.failed" }
-        assertEquals(setOf("devices", "locale"), refreshEvents.mapNotNull { it.fields["target"] }.toSet())
+        assertEquals(1, refreshEvents.size)
+        assertEquals("locale", refreshEvents.single().fields["target"])
+        assertEquals("SecurityException", refreshEvents.single().fields["errorType"])
+        assertEquals(restored.opId, refreshEvents.single().opId)
     }
 
     private fun createSession(
@@ -288,7 +311,6 @@ class BackupSessionTest {
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
         localeRefreshError: Throwable? = null,
-        refreshError: Throwable? = null,
     ): BackupSession {
         val service = BackupService(
             documents = docs,
@@ -309,7 +331,7 @@ class BackupSessionTest {
                     return SettingsRestoreResult(localeRefreshError = localeRefreshError)
                 }
             },
-            onDevicesRestored = { _, _ -> refreshError?.let { throw it } },
+            onDevicesRestored = { _, _ -> },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )

@@ -67,6 +67,6 @@
     <string name="backup_too_large">File too large. Choose a smaller WindSend backup.</string>
     <string name="backup_changed">Local devices changed. Check the preview again before restoring.</string>
     <string name="backup_picker_error">Could not open the system file picker. Check system settings.</string>
-    <string name="backup_refresh_error">Backup restored, but some system updates (such as app language or shortcuts) could not be applied. Check your language and shortcuts.</string>
+    <string name="backup_refresh_error">Backup restored, but the app language could not be updated immediately. Check Language in Settings.</string>
     <string name="backup_partial_commit_error">Devices were saved, but app settings could not be saved. Open the backup again to restore app settings.</string>
 </resources>
