@@ -553,9 +553,7 @@ internal fun HistoryScreen(
 
         is HistoryInteraction.Delete -> key(modal) {
             HistoryDeleteConfirmDialog(
-                onConfirm = {
-                    interactions.confirm(modal) { entry -> scope.launch { repository.deleteEntry(entry.id) } }
-                },
+                onConfirm = { interactions.confirm(modal, actions::deleteEntry) },
                 onDismiss = { interactions.dismiss(modal) },
             )
         }
@@ -618,13 +616,7 @@ internal fun HistoryScreen(
         is HistoryInteraction.Clear -> {
             HistoryClearConfirmDialog(
                 onConfirm = { includePinned ->
-                    if (!interactions.dismiss(modal)) return@HistoryClearConfirmDialog
-                    scope.launch {
-                        val cleared = repository.clearHistory(includePinned = includePinned)
-                        postToastMessage(
-                            resources.getQuantityString(R.plurals.history_clear_result, cleared, cleared),
-                        )
-                    }
+                    if (interactions.dismiss(modal)) actions.clearHistory(includePinned)
                 },
                 onDismiss = { interactions.dismiss(modal) },
             )

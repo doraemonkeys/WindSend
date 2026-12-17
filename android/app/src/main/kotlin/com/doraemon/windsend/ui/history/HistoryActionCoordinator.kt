@@ -3,6 +3,7 @@ package com.doraemon.windsend.ui.history
 import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.core.net.toUri
 import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
@@ -54,6 +55,37 @@ internal class HistoryActionCoordinator(
     // A swap can record both directions under the same operation.
     private val TransferHistoryEntry.incomingOpId: String?
         get() = diagnosticOpId.takeIf { direction == HistoryDirection.INCOMING }
+
+    fun deleteEntry(entry: TransferHistoryEntry) {
+        runDeletion(R.string.history_delete_failed, { repository.deleteEntry(entry.id) }) { deleted ->
+            if (!deleted) {
+                onPostFeedback(ActionFeedback(0L, resources.getString(R.string.history_result_missing), isError = true))
+            }
+        }
+    }
+
+    fun clearHistory(includePinned: Boolean) {
+        runDeletion(R.string.history_clear_failed, { repository.clearHistory(includePinned) }) { count ->
+            onPostFeedback(ActionFeedback(0L, resources.getQuantityString(R.plurals.history_clear_result, count, count)))
+        }
+    }
+
+    private fun <T> runDeletion(@StringRes failureMessage: Int, delete: suspend () -> T, onSuccess: (T) -> Unit) {
+        val opId = nextDiagnosticOpId()
+        scope.launch(DiagnosticOperationContext(opId)) {
+            val result = try {
+                delete()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                onPostFeedback(
+                    ActionFeedback(0L, resources.getString(failureMessage), isError = true, diagnosticOpId = opId),
+                )
+                return@launch
+            }
+            onSuccess(result)
+        }
+    }
 
     fun openFileItem(
         item: HistoryFileItem,

@@ -83,6 +83,105 @@ class TransferHistoryRepositoryTest {
     }
 
     @Test
+    fun failedClearAndMissingDeleteLeaveRowsCopiesAndSpilledTextAlone() = runBlocking {
+        val rows = InMemoryHistoryStore()
+        val store = object : TransferHistoryStore by rows {
+            override fun deleteAll(includePinned: Boolean): HistoryDeletionBatch = throw IOException("rollback")
+            override fun listReferencedPayloadFiles(): Set<String> = error("A rollback must not sweep files")
+        }
+        val discarded = mutableListOf<IncomingRecord>()
+        val diagnostics = DiagnosticRecorder()
+        val repo = TransferHistoryRepository(
+            store, HistoryTextSpillStore(tempFolder.newFolder("rollback"), inlineMaxBytes = 4),
+            this, { HistoryRetentionPolicy(0, 0) }, diagnostics, onIncomingDeleted = { discarded.add(it) },
+        )
+        val short = checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "ok", "short"))
+        val long = checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "spilled body", "long"))
+        val row = checkNotNull(repo.incomingResult("long"))
+        assertNotNull(row.payloadFileName)
+        assertTrue(repo.setPinned(row.id, true))
+        val version = repo.changeVersion.value
+
+        assertFalse(repo.deleteEntry(Long.MAX_VALUE))
+        for (includePinned in listOf(false, true)) {
+            assertTrue(runCatching { repo.clearHistory(includePinned) }.exceptionOrNull() is IOException)
+            assertFalse(short.revokedByUser)
+            assertFalse(long.revokedByUser)
+            assertTrue(discarded.isEmpty())
+            assertEquals(version, repo.changeVersion.value)
+            assertNotNull(repo.incomingResult("short"))
+            assertEquals(HistoryTextContent.Complete("spilled body"), repo.loadIncomingText("long"))
+        }
+        val failures = diagnostics.recentEvents(query = "history.delete.failed")
+        assertEquals(setOf("false", "true"), failures.map { it.fields["includePinned"] }.toSet())
+        assertEquals(2, failures.mapNotNull { it.opId }.distinct().size)
+    }
+
+    @Test
+    fun failedOrphanLookupCannotUndoCommittedClearOrHideItsRefresh() = runBlocking {
+        val rows = InMemoryHistoryStore()
+        val discarded = mutableListOf<IncomingRecord>()
+        val diagnostics = DiagnosticRecorder()
+        val spill = HistoryTextSpillStore(tempFolder.newFolder("orphan-sweep"), inlineMaxBytes = 4)
+        lateinit var repo: TransferHistoryRepository
+        var versionAtSweep = -1L
+        val store = object : TransferHistoryStore by rows {
+            override fun listReferencedPayloadFiles(): Set<String> {
+                versionAtSweep = repo.changeVersion.value
+                throw IOException("private contents")
+            }
+        }
+        repo = TransferHistoryRepository(
+            store, spill, this, { HistoryRetentionPolicy(0, 0) }, diagnostics, onIncomingDeleted = { discarded.add(it) },
+        )
+        val removed = checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "delete me", "a"))
+        val pinned = checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", "keep me", "b"))
+        val deletedFile = checkNotNull(repo.incomingResult("a")?.payloadFileName)
+        assertTrue(repo.setPinned(checkNotNull(repo.incomingResult("b")).id, true))
+        val version = repo.changeVersion.value
+
+        assertEquals(1, repo.clearHistory(includePinned = false))
+        assertEquals(version + 1, versionAtSweep)
+        assertEquals(versionAtSweep, repo.changeVersion.value)
+        assertNull(repo.incomingResult("a"))
+        assertNull(spill.readSpilledText(deletedFile))
+        assertEquals(HistoryTextContent.Complete("keep me"), repo.loadIncomingText("b"))
+        assertTrue(removed.revokedByUser)
+        assertFalse(pinned.revokedByUser)
+        assertEquals(listOf(removed), discarded)
+        val warning = diagnostics.recentEvents(query = "history.orphan_sweep.failed").single()
+        assertEquals(DiagnosticLevel.WARN, warning.level)
+        assertNotNull(warning.opId)
+        assertEquals(diagnostics.recentEvents(query = "history.cleared").single().opId, warning.opId)
+        assertTrue(diagnostics.recentEvents(query = "history.delete.failed").isEmpty())
+        assertFalse(diagnostics.recentEvents().toString().contains("private contents"))
+    }
+
+    @Test
+    fun failedObserverCannotInterruptOtherRevocationsOrRefresh() = runBlocking {
+        val diagnostics = DiagnosticRecorder()
+        val notified = mutableListOf<IncomingRecord>()
+        val repo = TransferHistoryRepository(
+            InMemoryHistoryStore(), HistoryTextSpillStore(tempFolder.newFolder("observer")),
+            this, { HistoryRetentionPolicy(0, 0) }, diagnostics,
+            onIncomingDeleted = {
+                notified.add(it)
+                if (notified.size == 1) error("observer failed")
+            },
+        )
+        val receipts = listOf("one", "two").map { id ->
+            checkNotNull(repo.recordTextAsync(HistoryDirection.INCOMING, "dev", "PC", id, id))
+        }
+        assertNotNull(repo.incomingResult("two"))
+        val version = repo.changeVersion.value
+        assertEquals(2, repo.clearHistory(includePinned = true))
+        assertTrue(receipts.all { it.revokedByUser })
+        assertEquals(receipts.toSet(), notified.toSet())
+        assertEquals(version + 1, repo.changeVersion.value)
+        assertEquals(1, diagnostics.recentEvents(query = "history.incoming.discard_failed").size)
+    }
+
+    @Test
     fun incomingTextDistinguishesCompleteTruncatedAndClearedRecords() = runBlocking {
         val repo = TransferHistoryRepository(
             store = InMemoryHistoryStore(),

@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -115,14 +114,13 @@ class TransferHistoryRepository(
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
     private val autoCleanupWriteInterval: Int = DEFAULT_AUTO_CLEANUP_WRITE_INTERVAL,
     private val autoCleanupTimeIntervalMs: Long = DEFAULT_AUTO_CLEANUP_TIME_INTERVAL_MS,
-    private val onIncomingDeleted: (IncomingRecord) -> Unit = {},
+    onIncomingDeleted: (IncomingRecord) -> Unit = {},
 ) : TransferHistoryRecorder {
     private val _changeVersion = MutableStateFlow(0L)
     val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
 
     // Owned exclusively by the single-lane [writeDispatcher].
-    // Receipts are owned by live results. Never retain clipboard bodies or a permanent set of deleted ids.
-    private val incomingRows = WeakHashMap<IncomingRecord, Long>()
+    private val deletions = HistoryDeletions(store, spillStore, diagnostics, onIncomingDeleted, ::bumpChangeVersion)
     private var writesSinceAutoCleanup: Int = 0
     private var lastAutoCleanupEpochMs: Long = 0L
 
@@ -314,56 +312,12 @@ class TransferHistoryRepository(
         updated
     }
 
-    private fun revokeDeleted(batch: HistoryDeletionBatch) {
-        if (batch.deletedRows == 0 || batch.removedIds.isEmpty()) return
-        val entries = incomingRows.entries.iterator()
-        while (entries.hasNext()) {
-            val (receipt, row) = entries.next()
-            if (row !in batch.removedIds) continue
-            receipt.revokeByUser()
-            entries.remove()
-            onIncomingDeleted(receipt)
-            diagnostics.record(
-                level = DiagnosticLevel.INFO, stage = DiagnosticStage.STORAGE,
-                event = "history.incoming.deleted", opId = receipt.opId,
-                fields = mapOf("entryId" to row.toString()),
-            )
-        }
-    }
-
     suspend fun deleteEntry(id: Long): Boolean = withContext(writeDispatcher) {
-        val batch = store.deleteById(id)
-        revokeDeleted(batch)
-        if (batch.removedPayloadFiles.isNotEmpty()) {
-            spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
-        }
-        if (batch.deletedRows > 0) {
-            bumpChangeVersion()
-        }
-        batch.deletedRows > 0
+        deletions.deleteEntry(id)
     }
 
     suspend fun clearHistory(includePinned: Boolean): Int = withContext(writeDispatcher) {
-        val batch = store.deleteAll(includePinned = includePinned)
-        revokeDeleted(batch)
-        if (batch.removedPayloadFiles.isNotEmpty()) {
-            spillStore.deleteSpilledFiles(batch.removedPayloadFiles)
-        }
-        val orphans = spillStore.deleteOrphanFiles(store.listReferencedPayloadFiles())
-        if (batch.deletedRows > 0) {
-            bumpChangeVersion()
-        }
-        diagnostics.record(
-            level = DiagnosticLevel.INFO,
-            stage = DiagnosticStage.STORAGE,
-            event = "history.cleared",
-            fields = mapOf(
-                "deletedRows" to batch.deletedRows.toString(),
-                "includePinned" to includePinned.toString(),
-                "orphanFilesRemoved" to orphans.toString(),
-            ),
-        )
-        batch.deletedRows
+        deletions.clearHistory(includePinned)
     }
 
     suspend fun runCleanup(
@@ -430,7 +384,7 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
             val rowId = store.insert(record)
-            if (receipt != null) incomingRows[receipt] = rowId
+            deletions.track(receipt, rowId)
             spilledFile = null
             bumpChangeVersion()
             diagnostics.record(
@@ -493,7 +447,7 @@ class TransferHistoryRepository(
                 diagnosticOpId = diagnosticOpId,
             )
             val rowId = store.insert(record)
-            if (receipt != null) incomingRows[receipt] = rowId
+            deletions.track(receipt, rowId)
             bumpChangeVersion()
             diagnostics.record(
                 level = DiagnosticLevel.DEBUG,

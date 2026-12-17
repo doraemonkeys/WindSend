@@ -78,6 +78,14 @@ internal class SelectionDevice(val app: WindSendApplication, private val ui: UiA
         }
     }
 
+    suspend fun awaitDescription(description: String): AccessibilityNodeInfo {
+        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && node.contentDescription?.toString() == description) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { node.getChild(it)?.let(::find) }
+        }
+        return await(description) { ui.rootInActiveWindow?.let(::find) }
+    }
+
     private fun AccessibilityNodeInfo.findText(label: String): AccessibilityNodeInfo? {
         if (isVisibleToUser && label.equals(text?.toString(), ignoreCase = true)) return this
         return (0 until childCount).firstNotNullOfOrNull { getChild(it)?.findText(label) }

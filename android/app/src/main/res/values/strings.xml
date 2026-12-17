@@ -421,6 +421,7 @@
     <string name="history_title">Transfer History</string>
     <string name="history_search">Search history</string>
     <string name="history_search_placeholder">Search text, filename, or device</string>
+    <string name="history_entry_actions">Actions for this record</string>
     <string name="history_more_actions">History actions</string>
     <string name="history_tab_all">All</string>
     <string name="history_tab_text">Text</string>
@@ -514,10 +515,12 @@
     <string name="history_clear_title">Clear transfer history?</string>
     <string name="history_clear_message">Deletes unpinned records and their pending copies. Saved files and the system clipboard stay unchanged.</string>
     <string name="history_clear_include_pinned">Also delete pinned records and their pending copies</string>
+    <string name="history_clear_failed">Could not clear transfer history. Please try again.</string>
     <plurals name="history_clear_result">
         <item quantity="one">Cleared %1$d record</item>
         <item quantity="other">Cleared %1$d records</item>
     </plurals>
+    <string name="history_delete_failed">Could not delete this record. Please try again.</string>
     <string name="history_delete_title">Delete this record?</string>
     <string name="history_delete_message">Deletes this record and its pending copy, if any. Saved files and the system clipboard stay unchanged.</string>
     <string name="history_resend_select_device">Send to device</string>

@@ -1,10 +1,17 @@
 package com.doraemon.windsend.ui.history
 
+import android.database.sqlite.SQLiteDatabase
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
+import com.doraemon.windsend.clipboard.CopySource
+import com.doraemon.windsend.feedback.ClipboardOrigin
+import com.doraemon.windsend.feedback.CopyDeferral
+import com.doraemon.windsend.feedback.CopyOffer
 import com.doraemon.windsend.history.HistoryDirection
+import com.doraemon.windsend.history.SqliteTransferHistoryStore
+import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
@@ -15,6 +22,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HistoryDialogTest {
@@ -60,6 +69,43 @@ class HistoryDialogTest {
     }
 
     @Test
+    fun failedDeleteAndClearKeepThePendingCopyUntilRetry() = withSelectionDevice("historyDialogs") {
+        val graph = app.appGraph
+        val history = graph.transferHistory
+        val opId = UUID.randomUUID().toString()
+        val text = "Pending $opId"
+        val receipt = checkNotNull(history.recordTextAsync(HistoryDirection.INCOMING, "sender", PEER, text, opId))
+        val entry = checkNotNull(history.incomingResult(opId))
+        val source = CopySource.ReceivedClip(RemoteClip.Text(text), receipt)
+        val offer = CopyOffer.Reply(ClipboardOrigin.Copy(PEER), opId, source)
+        try {
+            assertTrue(graph.copyRecovery.defer(offer, CopyDeferral.BACKGROUND))
+            withRejectedDelete(entry.id) {
+                ActivityScenario.launch<MainActivity>(MainActivity.createHistoryIntent(app, opId)).use {
+                    awaitText(app.getString(R.string.history_action_delete)).clickButton()
+                    awaitText(app.getString(R.string.common_delete), app.getString(R.string.history_delete_title))
+                        .clickButton()
+                    awaitText(app.getString(R.string.history_delete_failed))
+                    assertTrue(graph.copyRecovery.items.any { it.target.opId == opId })
+
+                    val more = awaitDescription(app.getString(R.string.history_more_actions))
+                    more.clickButton()
+                    awaitLabel(app.getString(R.string.history_menu_clear)) { it != more.windowId }.clickButton()
+                    awaitText(app.getString(R.string.common_clear), app.getString(R.string.history_clear_title))
+                        .clickButton()
+                    awaitText(app.getString(R.string.history_clear_failed))
+                    assertNotNull(history.getEntryById(entry.id))
+                    assertTrue(graph.copyRecovery.items.any { it.target.opId == opId })
+                }
+            }
+        } finally {
+            history.deleteEntry(entry.id)
+        }
+        assertNull(history.getEntryById(entry.id))
+        assertTrue(graph.copyRecovery.items.none { it.target.opId == opId })
+    }
+
+    @Test
     fun cancellingSingleDeviceConfirmationKeepsTheOriginalWindow() = withDetail(PEER) {
         cancelFromDetail(R.string.history_action_resend, app.getString(R.string.history_resend_confirm_title, PEER))
     }
@@ -75,6 +121,23 @@ class HistoryDialogTest {
         button.clickButton()
         val message = awaitText(app.getString(R.string.history_resend_no_devices))
         assertEquals(button.windowId, message.windowId)
+    }
+
+    private suspend fun SelectionDevice.withRejectedDelete(id: Long, test: suspend () -> Unit) {
+        val path = app.getDatabasePath(SqliteTransferHistoryStore.DATABASE_NAME)
+        SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING).use { db ->
+            // Both confirmation paths must see a real rollback, scoped to this test's row.
+            val trigger = "reject_delete_$id"
+            db.execSQL(
+                "CREATE TRIGGER $trigger BEFORE DELETE ON transfer_history WHEN OLD.id = $id " +
+                    "BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+            )
+            try {
+                test()
+            } finally {
+                db.execSQL("DROP TRIGGER $trigger")
+            }
+        }
     }
 
     private fun AccessibilityNodeInfo.clickButton() {

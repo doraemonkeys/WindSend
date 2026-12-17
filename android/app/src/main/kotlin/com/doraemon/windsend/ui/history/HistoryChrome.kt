@@ -606,7 +606,7 @@ internal fun CardTrailingControls(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = stringResource(R.string.history_more_actions),
+                        contentDescription = stringResource(R.string.history_entry_actions),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
