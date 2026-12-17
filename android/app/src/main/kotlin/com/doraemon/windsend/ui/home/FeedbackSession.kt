@@ -9,6 +9,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.ClipboardOrigin
+import com.doraemon.windsend.feedback.CopyDeferral
 import com.doraemon.windsend.feedback.CopyOffer
 import com.doraemon.windsend.feedback.CopyRecovery
 import com.doraemon.windsend.feedback.CopyTarget
@@ -63,7 +64,7 @@ internal class FeedbackSession(
         is AppCompletion.Files -> when (val outcome = event.outcome) {
             is TransferOutcome.Failed -> FailedCompletion.Files(outcome)
             is TransferOutcome.Cancelled -> FeedbackMessage.Cancelled(outcome)
-            is TransferOutcome.Success -> FeedbackMessage.Transfer(outcome, recoveryId, directories)
+            is TransferOutcome.Success -> FeedbackMessage.Transfer(outcome, opId, directories)
         }
         is AppCompletion.Clipboard -> when (val outcome = result) {
             ClipboardOutcome.EmptyLocal -> FeedbackMessage.EmptyClipboard
@@ -82,17 +83,17 @@ internal class FeedbackSession(
     private fun replace(message: FeedbackMessage, prior: List<FeedbackMessage>) {
         val currentId = (message as? FeedbackMessage.Receipt)?.opId
         val previous = feedback?.message as? FeedbackMessage.Receipt
-        if (currentId != null) recoveries.forget(currentId, "current")
+        if (currentId != null) recoveries.onPresented(currentId)
         pendingUpdate = null
         val entryId = ++lastEntryId
         val interrupted = mutableSetOf<String>()
         // Surface a review shortcut only on the interruption, never on unrelated later successes.
-        fun interrupt(result: FeedbackMessage.Receipt, reason: String) {
+        fun interrupt(result: FeedbackMessage.Receipt, reason: CopyDeferral) {
             if (result.opId == currentId) return
             if (recoveries.defer(result.offer, reason)) interrupted.add(result.opId)
         }
-        if (previous != null) interrupt(previous, "replaced")
-        val summary = summarize(prior) { interrupt(it, "batch") }
+        if (previous != null) interrupt(previous, CopyDeferral.REPLACED)
+        val summary = summarize(prior) { interrupt(it, CopyDeferral.BATCH) }
         current = FeedbackEntry(entryId, message, summary, interrupted)
         summary?.failures?.forEach { failure ->
             diagnostics.record(
@@ -126,7 +127,7 @@ internal class FeedbackSession(
     }
 
     fun onHistoryCopied(opId: String) {
-        recoveries.consume(opId)
+        recoveries.onHistoryCopied(opId)
         val entry = feedback ?: return
         if ((entry.message as? FeedbackMessage.Receipt)?.copyTarget?.opId == opId) dismiss(entry)
     }
@@ -138,12 +139,12 @@ internal class FeedbackSession(
         if (pendingUpdate is Update.Refresh) pendingUpdate = null
     }
 
-    fun expire(entry: FeedbackEntry?) = deferAndDismiss(entry, "timeout")
+    fun expire(entry: FeedbackEntry?) = deferAndDismiss(entry, CopyDeferral.TIMEOUT)
 
     // Opening a viewer or share sheet leaves the clipboard action available for later.
-    fun onActionLaunched(entry: FeedbackEntry?) = deferAndDismiss(entry, "action_launched")
+    fun onActionLaunched(entry: FeedbackEntry?) = deferAndDismiss(entry, CopyDeferral.ACTION_LAUNCHED)
 
-    private fun deferAndDismiss(entry: FeedbackEntry?, reason: String) {
+    private fun deferAndDismiss(entry: FeedbackEntry?, reason: CopyDeferral) {
         if (entry == null || feedback !== entry) return
         recoveries.defer((entry.message as? FeedbackMessage.Receipt)?.offer, reason)
         dismiss(entry)
@@ -168,7 +169,14 @@ internal class FeedbackSession(
         ) { result ->
             val next = offer.message(result)
             if (pendingUpdate !== update) {
-                recoveries.defer((next as? FeedbackMessage.Receipt)?.offer, "late")
+                val deferred = recoveries.defer((next as? FeedbackMessage.Receipt)?.offer, CopyDeferral.LATE)
+                if (!deferred) {
+                    diagnostics.record(
+                        level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
+                        event = "ui.feedback.copy_result_ignored", opId = offer.target.opId,
+                        fields = mapOf("reason" to "feedback_changed"),
+                    )
+                }
                 return@start
             }
             pendingUpdate = null
@@ -189,7 +197,7 @@ internal class FeedbackSession(
         val interrupted = batch.interruptedIds.toMutableSet()
         interrupted.remove(id)
         val previous = batch.message
-        if (previous is FeedbackMessage.Receipt && recoveries.defer(previous.offer, "replaced")) {
+        if (previous is FeedbackMessage.Receipt && recoveries.defer(previous.offer, CopyDeferral.REPLACED)) {
             interrupted.add(previous.opId)
         }
         val earlier = if (previous is FailedCompletion) {
@@ -208,7 +216,7 @@ internal class FeedbackSession(
     }
 
     fun close() {
-        recoveries.defer((feedback?.message as? FeedbackMessage.Receipt)?.offer, "window_closed")
+        recoveries.defer((feedback?.message as? FeedbackMessage.Receipt)?.offer, CopyDeferral.WINDOW_CLOSED)
         pendingUpdate = null
         current = null
         scope.cancel()

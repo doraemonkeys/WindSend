@@ -53,7 +53,7 @@ internal class CompletionNotificationPublisher(
     ): NotificationPostResult {
         val outcome = event.outcome
         if (outcome is TransferOutcome.Cancelled) return NotificationPostResult.NO_CONTENT
-        return publish(language, outcome.diagnosticOpId, event.transferId.value) { resources ->
+        return publish(language, event.opId, event.transferId.value) { resources ->
             outcome.notification(resources, directories, companionFailure)
         }
     }
@@ -62,7 +62,7 @@ internal class CompletionNotificationPublisher(
     @SuppressLint("MissingPermission")
     private inline fun publish(
         language: AppLanguage,
-        opId: String?,
+        opId: String,
         transferId: String?,
         describe: (Resources) -> CompletionNotification?,
     ): NotificationPostResult {

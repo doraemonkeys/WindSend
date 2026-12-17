@@ -17,13 +17,12 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 internal sealed interface AppCompletion {
-    val opId: String?
+    val opId: String
     val copySource: CopySource?
     val textHistory: IncomingRecord? get() = null
 
     data class Files(val event: TransferCompletionEvent) : AppCompletion {
-        override val opId get() = event.outcome.diagnosticOpId
-        val recoveryId get() = opId?.takeIf(String::isNotBlank) ?: event.transferId.value
+        override val opId get() = event.opId
         override val copySource get() = CopySource.SavedFile.from(event.outcome)
     }
 

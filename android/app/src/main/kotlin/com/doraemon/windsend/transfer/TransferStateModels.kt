@@ -109,7 +109,10 @@ sealed interface TransferOutcome {
 data class TransferCompletionEvent(
     val transferId: TransferId,
     val outcome: TransferOutcome,
-)
+) {
+    // Routing, notifications and recovery must remain searchable together even without a parent trace.
+    val opId: String get() = outcome.diagnosticOpId?.takeIf(String::isNotBlank) ?: transferId.value
+}
 
 class TransferHandle internal constructor(
     val transferId: TransferId,

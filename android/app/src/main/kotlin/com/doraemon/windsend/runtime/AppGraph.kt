@@ -24,6 +24,7 @@ import com.doraemon.windsend.diagnostics.RollingJsonlSink
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.CompletionNotificationPublisher
 import com.doraemon.windsend.feedback.CompletionRouter
+import com.doraemon.windsend.feedback.CopyDeferral
 import com.doraemon.windsend.feedback.CopyRecovery
 import com.doraemon.windsend.feedback.copyOffer
 import com.doraemon.windsend.feedback.NotificationTarget
@@ -213,7 +214,7 @@ class AppGraph internal constructor(
         diagnostics = diagnostics,
         isMainActivityResumed = { foregroundTracker.isMainActivityResumed },
         onBackgroundCopy = { completion ->
-            copyRecovery.defer(completion.copyOffer(), "background")
+            copyRecovery.defer(completion.copyOffer(), CopyDeferral.BACKGROUND)
         },
         postBackgroundNotification = { completion ->
             val current = settings.value

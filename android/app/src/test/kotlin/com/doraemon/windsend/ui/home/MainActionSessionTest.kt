@@ -153,7 +153,7 @@ class MainActionSessionTest {
         window.results.dismiss(skipped)
         assertEquals(1, calls)
         assertEquals(listOf(clip to now), writes)
-        assertEquals(1, diagnostics.recentEvents(query = message.opId).count { it.event == "ui.clipboard.copy_received" })
+        assertEquals(1, diagnostics.recentEvents(query = message.opId).count { it.event == "clipboard.recovery.started" })
         val recovered = window.results.feedback?.message as FeedbackMessage.Clipboard
         assertEquals(ClipboardReceipt.Received(clip, ClipboardWriteResult.WRITTEN), recovered.receipt)
         assertNull(recovered.copyTarget)

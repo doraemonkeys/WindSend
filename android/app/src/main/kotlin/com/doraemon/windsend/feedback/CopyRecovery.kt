@@ -30,6 +30,10 @@ internal sealed interface RecoveryResult {
     data class Failed(val failure: OperationFailure) : RecoveryResult
 }
 
+internal enum class CopyDeferral {
+    BACKGROUND, REPLACED, BATCH, TIMEOUT, ACTION_LAUNCHED, WINDOW_CLOSED, LATE, EXCEPTION, CANCELLED,
+}
+
 /** Process-local recovery survives a background delivery without creating a second inbox. */
 internal class CopyRecovery(
     private val diagnostics: DiagnosticRecorder,
@@ -42,58 +46,86 @@ internal class CopyRecovery(
     private class Attempt(val history: IncomingRecord?)
     private val active = mutableMapOf<String, Attempt>()
 
-    // Notification delivery can finish on a worker while the window is consuming a selection.
-    // The lock only protects admission and ownership. Never hold it across provider or history I/O.
-    @Synchronized
-    fun defer(offer: CopyOffer?, reason: String): Boolean {
-        if (offer == null || offer.isRevoked || offer.target.opId in active) return false
-        val retained = offer.forReview()
-        val opId = retained.target.opId
-        val others = items.filterNot { it.target.opId == opId }
-        pending = listOf(retained) + others.take(MAX_INTERRUPTED_COPIES - 1)
-        if (others.size == MAX_INTERRUPTED_COPIES) {
-            diagnostics.record(
-                level = DiagnosticLevel.INFO, stage = DiagnosticStage.UI,
-                event = "ui.clipboard.copy_evicted", opId = others.last().target.opId,
-                fields = mapOf("capacity" to MAX_INTERRUPTED_COPIES.toString()),
-            )
+    // Snapshot decisions under the lock. Redaction and diagnostic listeners must not delay other claims.
+    fun defer(offer: CopyOffer?, reason: CopyDeferral): Boolean {
+        if (offer == null) return false
+        val opId = offer.target.opId
+        val retained: CopyOffer
+        val refreshed: Boolean
+        val evictedId: String?
+        val count: Int
+        synchronized(this) {
+            if (offer.isRevoked || opId in active) return false
+            retained = offer.forReview()
+            val current = items
+            val others = current.filterNot { it.target.opId == opId }
+            refreshed = current.size != others.size
+            evictedId = others.getOrNull(MAX_INTERRUPTED_COPIES - 1)?.target?.opId
+            pending = listOf(retained) + others.take(MAX_INTERRUPTED_COPIES - 1)
+            count = pending.size
         }
-        diagnostics.record(
-            level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI,
-            event = "ui.clipboard.copy_deferred", opId = opId,
-            fields = mapOf(
-                "reason" to reason, "pending" to items.size.toString(),
-                "source" to when (retained.target.source) {
-                    is CopySource.ReceivedClip -> "local"
-                    is CopySource.HistoryText -> "history"
-                    is CopySource.SavedFile -> "download"
-                },
-            ),
-        )
+        if (evictedId != null) {
+            record("clipboard.recovery.evicted", evictedId) {
+                put("capacity", MAX_INTERRUPTED_COPIES.toString())
+            }
+        }
+        val level = if (refreshed) DiagnosticLevel.DEBUG else DiagnosticLevel.INFO
+        record("clipboard.recovery.deferred", opId, level) {
+            put("reason", reason.name.lowercase())
+            put("change", if (refreshed) "updated" else "added")
+            put("pending", count.toString())
+            put("source", when (retained.target.source) {
+                is CopySource.ReceivedClip -> "local"
+                is CopySource.HistoryText -> "history"
+                is CopySource.SavedFile -> "download"
+            })
+        }
         return true
     }
 
     @Synchronized
-    fun forget(opId: String, reason: String) {
-        if (pending.none { it.target.opId == opId }) return
-        pending = pending.filterNot { it.isRevoked || it.target.opId == opId }
-        diagnostics.record(
-            level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.CLIPBOARD,
-            event = "clipboard.recovery.removed", opId = opId, fields = mapOf("reason" to reason),
-        )
+    private fun removePending(opId: String): Boolean {
+        if (pending.none { it.target.opId == opId }) return false
+        pending = pending.filterNot { it.target.opId == opId }
+        return true
     }
 
-    @Synchronized
-    fun discard(record: IncomingRecord) {
-        // Purge the body as well as hiding the action. A different result may share a trace id.
-        pending = pending.filterNot { it.target.source.history === record }
-        active.entries.removeAll { it.value.history === record }
+    fun onPresented(opId: String) {
+        if (!removePending(opId)) return
+        record("clipboard.recovery.removed", opId) { put("reason", "current") }
     }
 
-    @Synchronized
-    fun consume(opId: String) {
-        active.remove(opId)
-        forget(opId, "history_copy")
+    fun onHistoryCopied(opId: String) {
+        val inFlight: Boolean
+        synchronized(this) {
+            inFlight = active.remove(opId) != null
+            if (!removePending(opId) && !inFlight) return
+        }
+        record("clipboard.recovery.removed", opId) {
+            put("reason", "history_copy")
+            put("inFlight", inFlight.toString())
+        }
+    }
+
+    fun discard(deleted: IncomingRecord) {
+        // A different result may share the same trace id. Only report offers owned by the deleted row.
+        val queued: List<String>
+        val claimed: Set<String>
+        synchronized(this) {
+            if (pending.isEmpty() && active.isEmpty()) return
+            queued = pending.mapNotNull { if (it.target.source.history === deleted) it.target.opId else null }
+            if (queued.isNotEmpty()) pending = pending.filterNot { it.target.source.history === deleted }
+            claimed = active.filterValues { it.history === deleted }.keys
+            claimed.forEach { active.remove(it) }
+        }
+        fun revoked(opId: String, from: String) {
+            record("clipboard.recovery.revoked", opId) {
+                put("reason", "history_deleted")
+                put("from", from)
+            }
+        }
+        queued.forEach { revoked(it, "pending") }
+        claimed.forEach { revoked(it, "in_flight") }
     }
 
     @Synchronized
@@ -106,7 +138,7 @@ internal class CopyRecovery(
     private fun claim(offer: CopyOffer, fromReview: Boolean): Attempt? {
         if (offer.isRevoked || fromReview && pending.none { it === offer }) return null
         val attempt = claim(offer.target.opId, offer.target.source.history) ?: return null
-        forget(offer.target.opId, "selected")
+        removePending(offer.target.opId)
         return attempt
     }
 
@@ -121,17 +153,18 @@ internal class CopyRecovery(
     suspend fun <T : Any> withCopyClaim(opId: String, publish: suspend (requestedAtMillis: Long) -> T): T? {
         val attempt = claim(opId)
         if (attempt == null) {
-            diagnostics.record(
-                level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.CLIPBOARD,
-                event = "clipboard.recovery.skipped", opId = opId,
-                fields = mapOf("source" to "history", "reason" to "copy_in_progress"),
-            )
+            record("clipboard.recovery.skipped", opId, DiagnosticLevel.DEBUG) {
+                put("source", "history")
+                put("reason", "copy_in_progress")
+            }
             return null
         }
         try {
             val at = nowMillis()
             val result = withContext(DiagnosticOperationContext(opId)) { publish(at) }
-            return result.takeIf { owns(opId, attempt) }
+            if (owns(opId, attempt)) return result
+            ignored(opId, "history_result", "claim_lost")
+            return null
         } finally {
             release(opId, attempt)
         }
@@ -149,28 +182,31 @@ internal class CopyRecovery(
         val opId = offer.target.opId
         val requestedAt = nowMillis()
         onStart()
+        // Selecting an offer takes it out of review before the clipboard has accepted anything.
+        record("clipboard.recovery.started", opId) {
+            put("entry", if (fromReview) "review" else "feedback")
+        }
         scope.launch(DiagnosticOperationContext(opId)) {
-            diagnostics.record(
-                level = DiagnosticLevel.INFO, stage = DiagnosticStage.UI,
-                event = "ui.clipboard.copy_received", opId = opId,
-                fields = mapOf("entry" to if (fromReview) "review" else "feedback"),
-            )
             val result = try {
                 publish(offer, attempt, requestedAt)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                diagnostics.record(
-                    level = DiagnosticLevel.WARN, stage = DiagnosticStage.UI, opId = opId,
-                    event = "ui.clipboard.copy_received.failed", fields = mapOf("errorType" to error.javaClass.simpleName),
-                )
+                record("clipboard.recovery.failed", opId, DiagnosticLevel.WARN) {
+                    put("errorType", error.javaClass.simpleName)
+                }
                 RecoveryResult.Failed(OperationFailure.from(error))
             }
-            if (!release(opId, attempt) || offer.isRevoked || !isActive) return@launch
-            if (result is RecoveryResult.Failed) defer(offer, "exception")
+            val owned = release(opId, attempt)
+            when {
+                offer.isRevoked -> return@launch ignored(opId, "result", "history_deleted")
+                !owned -> return@launch ignored(opId, "result", "claim_lost")
+                !isActive -> return@launch ignored(opId, "result", "cancelled")
+            }
+            if (result is RecoveryResult.Failed) defer(offer, CopyDeferral.EXCEPTION)
             onResult(result)
         }.invokeOnCompletion {
-            if (release(opId, attempt) && (fromReview || !scope.isActive)) defer(offer, "cancelled")
+            if (release(opId, attempt) && (fromReview || !scope.isActive)) defer(offer, CopyDeferral.CANCELLED)
         }
     }
 
@@ -178,7 +214,9 @@ internal class CopyRecovery(
         val opId = offer.target.opId
         // Deletion may win while the tap is queued or while a large reply is loading.
         fun ensureCurrent() {
-            if (!owns(opId, attempt) || offer.isRevoked) throw CancellationException("Copy withdrawn")
+            if (owns(opId, attempt) && !offer.isRevoked) return
+            ignored(opId, "before_write", if (offer.isRevoked) "history_deleted" else "claim_lost")
+            throw CancellationException("Copy withdrawn")
         }
         ensureCurrent()
         val reply = when (offer) {
@@ -202,13 +240,31 @@ internal class CopyRecovery(
         return RecoveryResult.Reply(written.receipt.forRetention(), origin)
     }
 
+    private fun ignored(opId: String, phase: String, reason: String) {
+        record("clipboard.recovery.ignored", opId, DiagnosticLevel.DEBUG) {
+            put("phase", phase)
+            put("reason", reason)
+        }
+    }
+
     private fun skipped(opId: String, reason: String, result: RecoveryResult): RecoveryResult {
-        diagnostics.record(
-            level = DiagnosticLevel.WARN, stage = DiagnosticStage.CLIPBOARD,
-            event = "clipboard.recovery.skipped", opId = opId,
-            fields = mapOf("source" to "history", "reason" to reason),
-        )
+        record("clipboard.recovery.skipped", opId, DiagnosticLevel.WARN) {
+            put("source", "history")
+            put("reason", reason)
+        }
         return result
+    }
+
+    private inline fun record(
+        event: String,
+        opId: String,
+        level: DiagnosticLevel = DiagnosticLevel.INFO,
+        fields: MutableMap<String, String>.() -> Unit,
+    ) {
+        if (level.priority < diagnostics.minLevel.priority) return
+        diagnostics.record(
+            level = level, stage = DiagnosticStage.CLIPBOARD, event = event, opId = opId, fields = buildMap(fields),
+        )
     }
 
     private companion object {

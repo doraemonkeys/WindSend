@@ -5,10 +5,12 @@ import com.doraemon.windsend.clipboard.ClipboardReceipt
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.LocalCopy
 import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
+import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.currentDiagnosticOpId
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.CompletionRouter
+import com.doraemon.windsend.feedback.CopyDeferral
 import com.doraemon.windsend.feedback.CopyRecovery
 import com.doraemon.windsend.feedback.CopyTarget
 import com.doraemon.windsend.feedback.FileOpenTarget
@@ -151,7 +153,7 @@ class FeedbackSessionTest {
             )
             val router = CompletionRouter(
                 { false }, { status }, diagnostics,
-                onBackgroundCopy = { recovery.defer(it.copyOffer(), "background") },
+                onBackgroundCopy = { recovery.defer(it.copyOffer(), CopyDeferral.BACKGROUND) },
             )
             router.route(file("id", downloaded(DownloadClipboardResult.NEWER_CLIP)))
             val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
@@ -179,6 +181,46 @@ class FeedbackSessionTest {
     }
 
     @Test
+    fun notificationFallbackAndTimeoutAreNotSuccessfulWrites() {
+        val local = LocalCopy(
+            RemoteClipboard { _, _ -> error("unexpected clip") },
+            DownloadClipboard { _, _ -> DownloadClipboardResult.FILE },
+            diagnostics,
+        )
+        val recovery = CopyRecovery(diagnostics, local, { error("unexpected history read") })
+        val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
+        val router = CompletionRouter(
+            { false }, { NotificationPostResult.NOTIFICATIONS_DISABLED }, diagnostics,
+            onBackgroundCopy = { recovery.defer(it.copyOffer(), CopyDeferral.BACKGROUND) },
+        )
+        val id = "transfer-without-parent"
+        router.route(file(id, downloaded(DownloadClipboardResult.NEWER_CLIP, opId = " ")))
+        results.showCompletions(router.drain(), SaveDirectoryConfig())
+        results.expire(results.feedback)
+        val before = diagnostics.recentEvents()
+        assertTrue(before.all { it.opId == id })
+        assertEquals(
+            listOf(
+                "clipboard.recovery.deferred" to "background",
+                "completion.routed" to "notifications_disabled",
+                "clipboard.recovery.removed" to "current",
+                "clipboard.recovery.deferred" to "timeout",
+            ),
+            before.map { it.event to it.fields["reason"] },
+        )
+        val choice = results.interruptedCopies.single()
+        repeat(2) { results.copyInterrupted(choice) }
+        val copy = diagnostics.recentEvents().drop(before.size)
+        assertEquals(listOf("clipboard.recovery.started", "clipboard.recovery.publish"), copy.map { it.event })
+        assertTrue(copy.all { it.opId == id })
+        assertEquals("review", copy.first().fields["entry"])
+        assertEquals("FILE", copy.last().fields["outcome"])
+        val log = diagnostics.exportBundleText()
+        assertTrue(listOf("note.txt", "content://saved/note", peer.name).none { it in log })
+        results.close()
+    }
+
+    @Test
     fun historySharesTheHomeClaimButOnlySuccessConsumesTheOffer() = runBlocking {
         val localCopy = LocalCopy(
             RemoteClipboard { _, _ -> error("unexpected clip") },
@@ -188,7 +230,7 @@ class FeedbackSessionTest {
         val recovery = CopyRecovery(diagnostics, localCopy, { error("unexpected lookup") }) { now }
         val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
         val completion = file("id", downloaded(DownloadClipboardResult.NEWER_CLIP))
-        recovery.defer(completion.copyOffer(), "background")
+        recovery.defer(completion.copyOffer(), CopyDeferral.BACKGROUND)
         val choice = results.interruptedCopies.single()
         val id = choice.target.opId
         val failed = recovery.withCopyClaim(id) { at ->
@@ -200,11 +242,16 @@ class FeedbackSessionTest {
         }
         assertEquals(DownloadClipboardResult.WRITE_FAILED, failed)
         assertSame(choice, results.interruptedCopies.single())
+        assertTrue(diagnostics.recentEvents().none { it.event == "clipboard.recovery.removed" })
         val written = recovery.withCopyClaim(id) { DownloadClipboardResult.FILE }
         assertEquals(DownloadClipboardResult.FILE, written)
         results.onHistoryCopied(id)
         assertTrue(results.interruptedCopies.isEmpty())
         assertEquals(DownloadClipboardResult.FILE, recovery.withCopyClaim(id) { DownloadClipboardResult.FILE })
+        results.onHistoryCopied(id)
+        val removed = diagnostics.recentEvents().single { it.event == "clipboard.recovery.removed" }
+        assertEquals(id, removed.opId)
+        assertEquals("history_copy", removed.fields["reason"])
         results.close()
     }
 
@@ -308,6 +355,7 @@ class FeedbackSessionTest {
 
     @Test
     fun deletionBetweenATapAndDispatchCannotPublishTheSavedFile() {
+        diagnostics.minLevel = DiagnosticLevel.DEBUG
         var writes = 0
         val dispatcher = StandardTestDispatcher()
         val localCopy = LocalCopy(
@@ -325,6 +373,13 @@ class FeedbackSessionTest {
         recovery.discard(record)
         dispatcher.scheduler.runCurrent()
         assertEquals(0, writes)
+        val events = diagnostics.recentEvents()
+        assertTrue(events.all { it.opId == "download" })
+        assertEquals("in_flight", events.single { it.event == "clipboard.recovery.revoked" }.fields["from"])
+        val ignored = events.single { it.event == "clipboard.recovery.ignored" }
+        assertEquals("history_deleted", ignored.fields["reason"])
+        assertEquals("before_write", ignored.fields["phase"])
+        assertTrue(events.none { it.event == "clipboard.recovery.publish" })
         assertNull(results.fileFeedback().copyTarget)
         results.close()
     }
@@ -510,6 +565,7 @@ class FeedbackSessionTest {
 
     @Test
     fun duplicateFileTapsAndDismissalDuringPublicationCannotReplayTheBar() {
+        diagnostics.minLevel = DiagnosticLevel.DEBUG
         val write = CompletableDeferred<DownloadClipboardResult>()
         var calls = 0
         val results = session(downloads = DownloadClipboard { _, _ -> calls++; write.await() })
@@ -521,6 +577,9 @@ class FeedbackSessionTest {
         results.dismiss(results.feedback)
         write.complete(DownloadClipboardResult.FILE)
         assertEquals(1, calls)
+        val ignored = diagnostics.recentEvents().single { it.event == "ui.feedback.copy_result_ignored" }
+        assertEquals("transfer", ignored.opId)
+        assertEquals("feedback_changed", ignored.fields["reason"])
         assertNull(results.feedback)
         assertTrue(results.interruptedCopies.isEmpty())
         results.showCompletions(listOf(blocked), SaveDirectoryConfig())
@@ -918,8 +977,9 @@ class FeedbackSessionTest {
         repeat(8) { offer(it.toString()) }
         results.copyInterrupted(old)
         assertEquals((7 downTo 0).map { it.toString() }, results.interruptedCopies.map { it.target.opId })
-        val eviction = diagnostics.recentEvents().single { it.event == "ui.clipboard.copy_evicted" }
+        val eviction = diagnostics.recentEvents().single { it.event == "clipboard.recovery.evicted" }
         assertEquals("a", eviction.opId)
+        assertEquals("8", eviction.fields["capacity"])
         assertTrue("preview" !in eviction.toString())
         assertNull(results.feedback)
         results.close()

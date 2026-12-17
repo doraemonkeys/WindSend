@@ -33,7 +33,7 @@ internal sealed class CopyOffer(val peer: String, val target: CopyTarget) {
 
 internal fun AppCompletion.copyOffer(): CopyOffer? = when (this) {
     is AppCompletion.Files -> copySource?.let {
-        CopyOffer.Download(event.outcome.deviceName.orEmpty(), recoveryId, it)
+        CopyOffer.Download(event.outcome.deviceName.orEmpty(), opId, it)
     }
     is AppCompletion.Clipboard -> copySource?.let { CopyOffer.Reply(ClipboardOrigin.Shortcut(peer), opId, it) }
 }
