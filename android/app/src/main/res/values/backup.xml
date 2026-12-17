@@ -54,6 +54,7 @@
     <string name="backup_confirm">Restore selection</string>
     <string name="backup_saved">Backup saved</string>
     <string name="backup_restored">Restore complete</string>
+    <string name="backup_return_home">Back to home</string>
     <string name="backup_settings_restored">App settings restored</string>
     <string name="backup_preparing">Preparing backup…</string>
     <string name="backup_writing">Saving backup…</string>

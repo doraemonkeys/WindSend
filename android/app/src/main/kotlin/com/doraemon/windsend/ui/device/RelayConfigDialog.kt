@@ -44,6 +44,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
 import com.doraemon.windsend.protocol.relay.RelayPingResult
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.home.StatusBannerAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -285,19 +286,15 @@ fun RelayConfigDialog(
                         containerColor = bg,
                         contentColor = fg,
                         text = msg,
-                        actionLabel = if (testStatus == RelayTestStatus.ERROR &&
+                        action = if (testStatus == RelayTestStatus.ERROR &&
                             !failedOpId.isNullOrBlank() &&
                             onOpenDiagnostics != null
                         ) {
-                            stringResource(R.string.feedback_action_diagnostics)
-                        } else {
-                            null
-                        },
-                        onAction = if (testStatus == RelayTestStatus.ERROR &&
-                            !failedOpId.isNullOrBlank() &&
-                            onOpenDiagnostics != null
-                        ) {
-                            { onOpenDiagnostics(failedOpId) }
+                            StatusBannerAction(
+                                label = stringResource(R.string.feedback_action_diagnostics),
+                                iconRes = R.drawable.ic_bug_report,
+                                onClick = { onOpenDiagnostics(failedOpId) },
+                            )
                         } else {
                             null
                         },

@@ -28,6 +28,7 @@ import com.doraemon.windsend.ui.home.ActionFeedbackBar
 import com.doraemon.windsend.ui.home.FeedbackActions
 import com.doraemon.windsend.ui.home.FeedbackTitle
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.home.StatusBannerAction
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -131,8 +132,11 @@ internal fun TextComposerScreen(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.error,
                                 text = failure.message,
-                                actionLabel = stringResource(R.string.feedback_action_diagnostics),
-                                onAction = { onOpenDiagnostics(failure.opId) },
+                                action = StatusBannerAction(
+                                    label = stringResource(R.string.feedback_action_diagnostics),
+                                    iconRes = R.drawable.ic_bug_report,
+                                    onClick = { onOpenDiagnostics(failure.opId) },
+                                ),
                             )
                         }
                     }

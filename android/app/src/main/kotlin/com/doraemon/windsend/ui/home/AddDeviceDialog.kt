@@ -520,15 +520,12 @@ private fun PairingFeedbackCard(
                 containerColor = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 text = mapDiscoveryFailureMessage(LocalResources.current, attempt.error),
-                actionLabel = if (onOpenDiagnostics != null) {
-                    stringResource(R.string.feedback_action_diagnostics)
-                } else {
-                    null
-                },
-                onAction = if (onOpenDiagnostics != null) {
-                    { onOpenDiagnostics(opId) }
-                } else {
-                    null
+                action = onOpenDiagnostics?.let { openDiagnostics ->
+                    StatusBannerAction(
+                        label = stringResource(R.string.feedback_action_diagnostics),
+                        iconRes = R.drawable.ic_bug_report,
+                        onClick = { openDiagnostics(opId) },
+                    )
                 },
             )
         }

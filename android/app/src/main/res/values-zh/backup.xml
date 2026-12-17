@@ -54,6 +54,7 @@
     <string name="backup_confirm">确认恢复</string>
     <string name="backup_saved">备份已保存</string>
     <string name="backup_restored">恢复完成</string>
+    <string name="backup_return_home">返回首页</string>
     <string name="backup_settings_restored">已恢复应用设置</string>
     <string name="backup_preparing">正在创建备份…</string>
     <string name="backup_writing">正在保存备份…</string>

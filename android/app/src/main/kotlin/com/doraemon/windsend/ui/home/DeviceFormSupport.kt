@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.home
 
 import android.content.res.Resources
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,13 +69,18 @@ internal fun AutoSelectSwitchRow(
     }
 }
 
+internal data class StatusBannerAction(
+    val label: String,
+    @param:DrawableRes val iconRes: Int? = null,
+    val onClick: () -> Unit,
+)
+
 @Composable
 internal fun StatusBanner(
     containerColor: Color,
     contentColor: Color,
     text: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
+    action: StatusBannerAction? = null,
 ) {
     Surface(
         color = containerColor,
@@ -88,7 +94,7 @@ internal fun StatusBanner(
                     start = 12.dp,
                     end = 12.dp,
                     top = 10.dp,
-                    bottom = if (actionLabel != null && onAction != null) 4.dp else 10.dp,
+                    bottom = if (action != null) 4.dp else 10.dp,
                 ),
         ) {
             Text(
@@ -96,24 +102,26 @@ internal fun StatusBanner(
                 style = MaterialTheme.typography.bodySmall,
                 color = contentColor,
             )
-            if (actionLabel != null && onAction != null) {
+            if (action != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(
-                        onClick = onAction,
+                        onClick = action.onClick,
                         colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_bug_report),
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        action.iconRes?.let { iconRes ->
+                            Icon(
+                                painter = painterResource(iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         Text(
-                            text = actionLabel,
+                            text = action.label,
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }

@@ -340,6 +340,11 @@ internal fun MainAppContent(
                                 deviceStoreState = deviceStoreState,
                                 settings = settings,
                                 onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
+                                onReturnHome = if (current.returnPage == AppRoute.Home) {
+                                    { onRouteChange(AppRoute.Home) }
+                                } else {
+                                    null
+                                },
                                 onBack = { onRouteChange(current.parent()) },
                             )
                         }

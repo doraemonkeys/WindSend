@@ -166,4 +166,58 @@ class BackupPresentationTest {
             ),
         )
     }
+
+    @Test
+    fun backupNoticeActionPrioritizesWarningsAndGatesReturnHomeOnHomeOrigin() {
+        val device = DeviceProfile(
+            id = "11111111-1111-4111-8111-111111111111",
+            name = "Workstation",
+            ip = "192.168.1.42",
+            secretKeyHex = "a1".repeat(32),
+            trustedCertificatePem = "cert-existing",
+        )
+        val contents = BackupContents(1L, "Phone", "0.9", listOf(device), settings = null)
+        val plan = contents.plan(emptyList(), RestoreSelection(contents))
+
+        assertNull(resolveBackupNoticeAction(BackupNotice.Exported, hasReturnHomeAction = true))
+        assertNull(resolveBackupNoticeAction(BackupNotice.Exported, hasReturnHomeAction = false))
+
+        val cleanRestore = BackupNotice.Restored(plan)
+        assertEquals(
+            BackupNoticeAction.ReturnHome,
+            resolveBackupNoticeAction(cleanRestore, hasReturnHomeAction = true),
+        )
+        assertNull(resolveBackupNoticeAction(cleanRestore, hasReturnHomeAction = false))
+
+        val localeWarning = BackupNotice.Restored(
+            plan = plan,
+            warning = RestoreWarning.LOCALE_REFRESH_FAILED,
+            opId = "op-locale",
+        )
+        assertEquals(
+            BackupNoticeAction.OpenDiagnostics("op-locale"),
+            resolveBackupNoticeAction(localeWarning, hasReturnHomeAction = true),
+        )
+        assertEquals(
+            BackupNoticeAction.OpenDiagnostics("op-locale"),
+            resolveBackupNoticeAction(localeWarning, hasReturnHomeAction = false),
+        )
+
+        val partialCommitWarning = BackupNotice.Restored(
+            plan = plan,
+            warning = RestoreWarning.PARTIAL_COMMIT,
+            opId = "op-partial",
+        )
+        assertEquals(
+            BackupNoticeAction.OpenDiagnostics("op-partial"),
+            resolveBackupNoticeAction(partialCommitWarning, hasReturnHomeAction = true),
+        )
+
+        val warningWithoutOpId = BackupNotice.Restored(
+            plan = plan,
+            warning = RestoreWarning.LOCALE_REFRESH_FAILED,
+            opId = "   ",
+        )
+        assertNull(resolveBackupNoticeAction(warningWithoutOpId, hasReturnHomeAction = true))
+    }
 }

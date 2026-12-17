@@ -57,6 +57,7 @@ import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.ui.home.StatusBanner
+import com.doraemon.windsend.ui.home.StatusBannerAction
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
 import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
@@ -74,6 +75,7 @@ internal fun BackupScreen(
     deviceStoreState: DeviceStoreState,
     settings: AppUiSettings,
     onOpenDiagnostics: (String) -> Unit,
+    onReturnHome: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -157,7 +159,7 @@ internal fun BackupScreen(
                         item { UnlockForm(session) }
                     } else {
                         session.notice?.let { notice ->
-                            item { BackupNoticeBanner(notice, onOpenDiagnostics) }
+                            item { BackupNoticeBanner(notice, onOpenDiagnostics, onReturnHome) }
                         }
                         if (deviceStoreState is DeviceStoreState.Failed) {
                             item {
@@ -267,10 +269,9 @@ internal fun BackupScreen(
 private fun BackupNoticeBanner(
     notice: BackupNotice,
     onOpenDiagnostics: (String) -> Unit,
+    onReturnHome: (() -> Unit)?,
 ) {
-    val restoredWarning = (notice as? BackupNotice.Restored)?.takeIf { it.isWarning }
-    val isWarning = restoredWarning != null
-    val diagnosticOpId = restoredWarning?.opId?.takeIf { it.isNotBlank() }
+    val isWarning = (notice as? BackupNotice.Restored)?.isWarning == true
     val message = when (notice) {
         BackupNotice.Exported -> stringResource(R.string.backup_saved)
         is BackupNotice.Restored -> {
@@ -289,6 +290,22 @@ private fun BackupNoticeBanner(
             ).joinToString("\n")
         }
     }
+    val action = when (val resolved = resolveBackupNoticeAction(notice, hasReturnHomeAction = onReturnHome != null)) {
+        is BackupNoticeAction.OpenDiagnostics -> StatusBannerAction(
+            label = stringResource(R.string.feedback_action_diagnostics),
+            iconRes = R.drawable.ic_bug_report,
+            onClick = { onOpenDiagnostics(resolved.opId) },
+        )
+
+        BackupNoticeAction.ReturnHome -> onReturnHome?.let { returnHome ->
+            StatusBannerAction(
+                label = stringResource(R.string.backup_return_home),
+                onClick = returnHome,
+            )
+        }
+
+        null -> null
+    }
     StatusBanner(
         containerColor = if (isWarning) {
             MaterialTheme.colorScheme.errorContainer
@@ -301,8 +318,7 @@ private fun BackupNoticeBanner(
             MaterialTheme.colorScheme.onPrimaryContainer
         },
         text = message,
-        actionLabel = if (diagnosticOpId != null) stringResource(R.string.feedback_action_diagnostics) else null,
-        onAction = diagnosticOpId?.let { opId -> { onOpenDiagnostics(opId) } },
+        action = action,
     )
 }
 
@@ -492,4 +508,23 @@ internal fun plainBackupWarningOrNull(
     )
 
     else -> null
+}
+
+internal sealed interface BackupNoticeAction {
+    data class OpenDiagnostics(val opId: String) : BackupNoticeAction
+    data object ReturnHome : BackupNoticeAction
+}
+
+internal fun resolveBackupNoticeAction(
+    notice: BackupNotice,
+    hasReturnHomeAction: Boolean,
+): BackupNoticeAction? = when (notice) {
+    BackupNotice.Exported -> null
+    is BackupNotice.Restored -> if (notice.isWarning) {
+        notice.opId?.takeIf { it.isNotBlank() }?.let(BackupNoticeAction::OpenDiagnostics)
+    } else if (hasReturnHomeAction) {
+        BackupNoticeAction.ReturnHome
+    } else {
+        null
+    }
 }
