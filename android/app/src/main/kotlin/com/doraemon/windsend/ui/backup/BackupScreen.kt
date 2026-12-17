@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,19 +152,35 @@ internal fun BackupScreen(
             if (step is BackupStep.Review) {
                 RestorePreview(step, deviceStoreState, settings, session::confirm)
             } else {
+                val listState = rememberLazyListState()
+                // Scroll back to the top once per completion notice so an Exported banner inserted
+                // above a scrolled form is immediately visible, while keeping cancel/error scroll
+                // positions and post-rotation scroll offsets intact.
+                var scrolledForNotice by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(session.notice, isCurrentRoute) {
+                    if (session.notice == null) {
+                        scrolledForNotice = false
+                    } else if (isCurrentRoute && !scrolledForNotice) {
+                        scrolledForNotice = true
+                        listState.animateScrollToItem(0)
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.centeredMaxContentWidth(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     if (step is BackupStep.Unlock) {
-                        item { UnlockForm(session) }
+                        item(key = ITEM_KEY_UNLOCK) { UnlockForm(session) }
                     } else {
                         session.notice?.let { notice ->
-                            item { BackupNoticeBanner(notice, onOpenDiagnostics, onReturnHome) }
+                            item(key = ITEM_KEY_NOTICE) {
+                                BackupNoticeBanner(notice, onOpenDiagnostics, onReturnHome)
+                            }
                         }
                         if (deviceStoreState is DeviceStoreState.Failed) {
-                            item {
+                            item(key = ITEM_KEY_UNREADABLE_DEVICES) {
                                 StatusBanner(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -170,7 +188,7 @@ internal fun BackupScreen(
                                 )
                             }
                         }
-                        item {
+                        item(key = ITEM_KEY_RESTORE) {
                             SettingsSectionCard {
                                 ListItem(
                                     modifier = Modifier.clickable(enabled = !busy) {
@@ -194,7 +212,7 @@ internal fun BackupScreen(
                                 )
                             }
                         }
-                        item {
+                        item(key = ITEM_KEY_EXPORT) {
                             ExportForm(
                                 session = session,
                                 deviceCount = exportableDeviceCount,
@@ -478,6 +496,11 @@ private fun PasswordField(
 }
 
 private const val BUSY_SCRIM_ALPHA: Float = 0.32f
+private const val ITEM_KEY_UNLOCK: String = "unlock"
+private const val ITEM_KEY_NOTICE: String = "notice"
+private const val ITEM_KEY_UNREADABLE_DEVICES: String = "unreadable_devices"
+private const val ITEM_KEY_RESTORE: String = "restore"
+private const val ITEM_KEY_EXPORT: String = "export"
 // Delay revealing the scrim's cancel button so normal CreateDocument launches never flash
 // a height jump before the system picker covers the screen, while dropped or stalled pickers
 // still present an immediate escape hatch once visible.
