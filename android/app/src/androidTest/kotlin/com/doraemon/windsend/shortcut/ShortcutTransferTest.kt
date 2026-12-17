@@ -168,13 +168,21 @@ class ShortcutTransferTest {
             addCategory(Intent.CATEGORY_LAUNCHER)
         })
         val ui = SelectionDevice(app, instrumentation.uiAutomation)
-        val button = ui.awaitText(context.getString(R.string.history_action_copy), context.getString(R.string.history_detail_content))
-        assertEquals(newer, clipboardItem().text.toString())
-        val node = generateSequence(button) { it.parent }.first { it.isClickable }
-        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        ui.awaitText(context.getString(R.string.clipboard_copied))
-        assertEquals(saved, clipboardItem().uri)
+        suspend fun copyFromDetail(expectedText: String) {
+            val button = ui.awaitText(context.getString(R.string.history_action_copy), context.getString(R.string.history_detail_content))
+            assertEquals(expectedText, clipboardItem().text.toString())
+            val node = generateSequence(button) { it.parent }.first { it.isClickable }
+            check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
+            ui.awaitText(context.getString(R.string.history_copied_file))
+        }
+        copyFromDetail(newer)
         assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
+        assertDialogLabelFits(R.string.history_action_resend)
+        // A successful recovery retires the offer, but history must remain reusable.
+        val replacement = "another local copy"
+        copyText(replacement)
+        copyFromDetail(replacement)
         assertEquals(originalRow.id, history(fetch).id)
         assertEquals(requests, peer.downloadRequests)
         assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })

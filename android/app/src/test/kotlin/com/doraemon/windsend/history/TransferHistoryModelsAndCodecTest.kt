@@ -227,8 +227,10 @@ class TransferHistoryModelsAndCodecTest {
             assertEquals(null, entry(plan.copy(directories = listOf("folder"))).standaloneDownload)
             val nested = plan.files.single().copy(relativeParentDir = "folder")
             assertEquals(null, entry(DownloadPlan(listOf(nested))).standaloneDownload)
-            val unknown = standalone.filesPayload.items.single().copy(standaloneDownloadBucket = null)
-            assertEquals(null, standalone.copy(filesPayload = HistoryFilesPayload(listOf(unknown))).standaloneDownload)
+            val encoded = HistoryFilesCodec.encode(standalone.filesPayload)
+            val unknown = HistoryFilesCodec.decode(encoded.replace(item.bucket.name, "UNKNOWN_BUCKET"))
+            assertEquals(HistoryFileOrigin.Unspecified, unknown.items.single().origin)
+            assertEquals(null, standalone.copy(filesPayload = unknown).standaloneDownload)
         }
     }
 

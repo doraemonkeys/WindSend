@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -84,7 +86,7 @@ internal fun HistoryDetailSheet(
     inlineFeedback: InlineModalFeedback?,
     onDismissInlineFeedback: () -> Unit,
     onLoadTextContent: suspend (TransferHistoryEntry) -> HistoryTextContent,
-    onCopyDownload: () -> Unit,
+    onCopyDownload: (HistoryDownloadCopy) -> Unit,
     onCopyDisplayedText: (HistoryTextContent.Readable) -> Unit,
     onPrimaryAction: () -> Unit,
     onOpenFileItem: (HistoryFileItem) -> Unit,
@@ -300,26 +302,25 @@ internal fun HistoryDetailSheet(
                     )
                 }
 
-                Row(
+                // Let the labels determine when to wrap. A fixed split can hide the destination
+                // of a send action, especially in translated or large-font layouts.
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (actionPlan.showSeparateResendButton) {
-                        Arrangement.spacedBy(10.dp)
-                    } else {
-                        Arrangement.End
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (entry.standaloneDownload != null) {
-                        OutlinedButton(onClick = onCopyDownload, modifier = Modifier.weight(1f)) {
+                    actionPlan.downloadCopy?.let { target ->
+                        OutlinedButton(onClick = { onCopyDownload(target) }) {
                             Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.history_action_copy))
                         }
                     }
                     if (actionPlan.showSeparateResendButton) {
                         OutlinedButton(
                             onClick = onResend,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).width(IntrinsicSize.Max),
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_send),
@@ -327,7 +328,7 @@ internal fun HistoryDetailSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.history_action_resend))
                         }
                     }
                     TextButton(

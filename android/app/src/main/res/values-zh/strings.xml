@@ -458,7 +458,8 @@
     </plurals>
     <string name="history_empty_text">空文本</string>
     <string name="history_kept_newer_clipboard">已保留较新的剪贴板内容</string>
-    <string name="history_copied_text">已复制到剪贴板</string>
+    <string name="history_copied_text">文本已复制到剪贴板</string>
+    <string name="history_copied_file">文件已复制到剪贴板</string>
     <string name="history_copy_text_failed">无法写入系统剪贴板（可能超过系统剪贴板大小限制）</string>
     <string name="history_copied_image">图片已复制到剪贴板</string>
     <string name="history_copy_image_failed">无法将图片复制到剪贴板</string>

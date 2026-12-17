@@ -1,15 +1,21 @@
 package com.doraemon.windsend.ui.history
 
+import com.doraemon.windsend.R
 import com.doraemon.windsend.history.HistoryContentType
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryDirectionFilter
 import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryFileOrigin
 import com.doraemon.windsend.history.HistoryFilesPayload
 import com.doraemon.windsend.history.HistoryPeerOption
 import com.doraemon.windsend.history.HistoryQuery
 import com.doraemon.windsend.history.HistoryTabFilter
 import com.doraemon.windsend.history.HistoryTextContent
+import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.history.TransferHistoryEntry
+import com.doraemon.windsend.protocol.transfer.DownloadTargetBucket
+import com.doraemon.windsend.transfer.DownloadClipboardResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -125,6 +131,76 @@ class HistoryUiPolicyTest {
         )
         assertFalse(HistoryActionPolicy.detailActionPlan(emptyDirBatch).supportsShare)
         assertFalse(HistoryActionPolicy.supportsSystemShare(emptyDirBatch))
+    }
+
+    private val download = HistoryFileItem(
+        name = "report.txt",
+        mimeType = "text/plain",
+        locationUri = "content://downloads/42",
+        uriAccess = HistoryUriAccess.PERSISTENT,
+        origin = HistoryFileOrigin.StandaloneDownload(DownloadTargetBucket.FILES),
+    )
+
+    @Test
+    fun downloadCopyIsSecondaryAndIndependentOfAnyPendingOffer() {
+        for ((type, primary) in listOf(
+            HistoryContentType.FILE to HistoryDetailPrimaryAction.OpenFile,
+            HistoryContentType.IMAGE to HistoryDetailPrimaryAction.PreviewImage,
+        )) {
+            val file = if (type == HistoryContentType.IMAGE) download.copy(name = "a.png", mimeType = "image/png") else download
+            val entry = sampleEntry(type, HistoryDirection.INCOMING, HistoryFilesPayload(listOf(file)))
+            val plan = HistoryActionPolicy.detailActionPlan(entry.copy(diagnosticOpId = "download"))
+            assertEquals(primary, plan.primaryAction)
+            assertTrue(plan.supportsShare)
+            assertTrue(plan.showSeparateResendButton)
+            val copy = checkNotNull(plan.downloadCopy)
+            assertEquals("download", copy.incomingOpId)
+            assertEquals(file.locationUri, copy.item.locationUri)
+            assertEquals(copy.item, HistoryActionPolicy.detailActionPlan(entry).downloadCopy?.item)
+            assertNull(HistoryActionPolicy.detailActionPlan(entry.copy(direction = HistoryDirection.OUTGOING)).downloadCopy)
+        }
+    }
+
+    @Test
+    fun incompleteOrUncertifiedFileRowsKeepExistingActionsWithoutCopy() {
+        val rows = listOf(
+            download.copy(origin = HistoryFileOrigin.Unspecified),
+            download.copy(uriAccess = HistoryUriAccess.TEMPORARY),
+            download.copy(uriAccess = HistoryUriAccess.UNAVAILABLE),
+            download.copy(isDirectory = true),
+            download.copy(locationUri = null),
+            download.copy(mimeType = ""),
+        ).map { HistoryFilesPayload(listOf(it)) } + listOf(
+            HistoryFilesPayload(listOf(download), totalFileCount = 2),
+            HistoryFilesPayload(listOf(download), totalDirectoryCount = 1),
+        )
+        for (payload in rows) {
+            val entry = sampleEntry(HistoryContentType.FILE, HistoryDirection.INCOMING, payload)
+            val plan = HistoryActionPolicy.detailActionPlan(entry)
+            assertEquals(HistoryDetailPrimaryAction.OpenFile, plan.primaryAction)
+            assertNull(plan.downloadCopy)
+        }
+    }
+
+    @Test
+    fun downloadFeedbackUsesTheWrittenTypeAndOnlyProbesUnreadableFilesOnFailure() = runBlocking {
+        val entry = sampleEntry(HistoryContentType.FILE, HistoryDirection.INCOMING, HistoryFilesPayload(listOf(download)))
+        val target = checkNotNull(HistoryActionPolicy.detailActionPlan(entry).downloadCopy)
+        val image = target.copy(item = target.item.copy(mimeType = "IMAGE/PNG"))
+        suspend fun message(result: DownloadClipboardResult, copy: HistoryDownloadCopy = target) =
+            copy.feedbackFor(result) { error("unexpected provider read") }
+
+        assertEquals(R.string.history_copied_text, message(DownloadClipboardResult.TEXT))
+        // Undecodable text is published as a file, regardless of its declared MIME type.
+        assertEquals(R.string.history_copied_file, message(DownloadClipboardResult.FILE))
+        assertEquals(R.string.history_copied_image, message(DownloadClipboardResult.FILE, image))
+        assertEquals(R.string.history_kept_newer_clipboard, message(DownloadClipboardResult.NEWER_CLIP))
+        assertEquals(R.string.sync_clipboard_write_failed, message(DownloadClipboardResult.UNVERIFIED_CLIP))
+        assertEquals(R.string.sync_clipboard_write_failed, target.feedbackFor(DownloadClipboardResult.FAILED) { true })
+        assertEquals(R.string.history_file_unavailable, target.feedbackFor(DownloadClipboardResult.FAILED) {
+            assertEquals(download.locationUri, it)
+            false
+        })
     }
 
     @Test

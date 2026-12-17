@@ -389,7 +389,9 @@ internal fun MainAppContent(
                             recordUiFailure(graph, "ui.history_query.failed", deviceId = null, opId = null, err = err)
                         },
                         onIncomingCopied = results::onHistoryCopied,
-                        onCopyDownload = graph.copyRecovery::copyDownload,
+                        onCopyDownload = { opId, item ->
+                            graph.copyRecovery.withCopyClaim(opId) { at -> graph.localCopy.publishSavedItem(item, at) }
+                        },
                         onCopyText = { text ->
                             graph.clipboardBridge.writeText("WindSend", text)
                         },

@@ -1,6 +1,7 @@
 package com.doraemon.windsend.transfer
 
 import com.doraemon.windsend.history.HistoryFileItem
+import com.doraemon.windsend.history.HistoryFileOrigin
 import com.doraemon.windsend.history.HistoryFilesCodec
 import com.doraemon.windsend.history.HistoryUriAccess
 import com.doraemon.windsend.io.ResolvedUploadBatch
@@ -61,6 +62,8 @@ internal object TransferHistoryMapper {
         val maxItems = HistoryFilesCodec.MAX_STORED_ITEMS
         val items = ArrayList<HistoryFileItem>(minOf(result.fileCount + plan.emptyDirectories.size, maxItems))
 
+        // A one-file folder can lose every directory when it is saved to MediaStore.
+        val standalone = plan.isStandaloneFile && result.fileCount == 1
         for (saved in result.savedItems) {
             if (items.size >= maxItems) break
             items.add(
@@ -72,7 +75,11 @@ internal object TransferHistoryMapper {
                     mimeType = saved.mimeType,
                     locationUri = saved.locationUri,
                     uriAccess = HistoryUriAccess.PERSISTENT,
-                    standaloneDownloadBucket = saved.bucket.takeIf { plan.isStandaloneFile && result.fileCount == 1 },
+                    origin = if (standalone) {
+                        HistoryFileOrigin.StandaloneDownload(saved.bucket)
+                    } else {
+                        HistoryFileOrigin.Unspecified
+                    },
                 ),
             )
         }

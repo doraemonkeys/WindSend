@@ -16,8 +16,6 @@ import com.doraemon.windsend.history.IncomingRecord
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.OperationFailure
 import com.doraemon.windsend.platform.RemoteClip
-import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
-import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -119,16 +117,22 @@ internal class CopyRecovery(
     @Synchronized
     private fun release(id: String, attempt: Attempt) = active.remove(id, attempt)
 
-    suspend fun copyDownload(opId: String, item: SavedDownloadItem): DownloadClipboardResult? {
-        val attempt = claim(opId) ?: return null
-        val at = nowMillis()
+    // History can reuse a file long after its offer has gone. Share only the in-flight
+    // claim with home, leaving the offer intact until the caller confirms a successful copy.
+    suspend fun <T : Any> withCopyClaim(opId: String, publish: suspend (requestedAtMillis: Long) -> T): T? {
+        val attempt = claim(opId)
+        if (attempt == null) {
+            diagnostics.record(
+                level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.CLIPBOARD,
+                event = "clipboard.recovery.skipped", opId = opId,
+                fields = mapOf("source" to "history", "reason" to "copy_in_progress"),
+            )
+            return null
+        }
         try {
-            val write = withContext(DiagnosticOperationContext(opId)) { localCopy.publishSavedItem(item, at) }
-            if (!owns(opId, attempt)) return null
-            if (write.copied) {
-                forget(opId, "history_copy")
-            }
-            return write
+            val at = nowMillis()
+            val result = withContext(DiagnosticOperationContext(opId)) { publish(at) }
+            return result.takeIf { owns(opId, attempt) }
         } finally {
             release(opId, attempt)
         }

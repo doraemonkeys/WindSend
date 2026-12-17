@@ -28,6 +28,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal suspend fun HistoryDownloadCopy.feedbackFor(
+    result: DownloadClipboardResult,
+    isReadable: suspend (String) -> Boolean,
+): Int = when (result) {
+    DownloadClipboardResult.TEXT -> R.string.history_copied_text
+    DownloadClipboardResult.FILE -> if (item.mimeType.startsWith("image/", ignoreCase = true)) {
+        R.string.history_copied_image
+    } else {
+        R.string.history_copied_file
+    }
+    DownloadClipboardResult.NEWER_CLIP -> R.string.history_kept_newer_clipboard
+    DownloadClipboardResult.FAILED -> if (isReadable(item.locationUri)) {
+        R.string.sync_clipboard_write_failed
+    } else {
+        R.string.history_file_unavailable
+    }
+    DownloadClipboardResult.UNVERIFIED_CLIP, DownloadClipboardResult.NOT_APPLICABLE -> R.string.sync_clipboard_write_failed
+}
+
 /**
  * Coordinates user-triggered history item operations (open, share, copy, resend, and fullscreen
  * image actions) while routing feedback to either the main feedback bar or the active modal window.
@@ -79,22 +98,15 @@ internal class HistoryActionCoordinator(
     }
 
     suspend fun copyDownload(
-        entry: TransferHistoryEntry,
+        target: HistoryDownloadCopy,
         reportFeedback: (message: String, isError: Boolean) -> Unit,
     ) {
-        val item = entry.standaloneDownload ?: return
-        val opId = entry.incomingOpId ?: nextDiagnosticOpId()
-        val result = onCopyDownload(opId, item) ?: return
-        if (result.copied) onIncomingCopied(opId)
+        val opId = target.incomingOpId ?: nextDiagnosticOpId()
+        val result = onCopyDownload(opId, target.item) ?: return
+        if (result.copied) target.incomingOpId?.let(onIncomingCopied)
         // Probe the URI only after a failure. Reading it before the attempt would delay the
         // clipboard timestamp and risk replacing content copied while the provider was busy.
-        val message = when {
-            result.copied -> R.string.clipboard_copied
-            result == DownloadClipboardResult.NEWER_CLIP -> R.string.history_kept_newer_clipboard
-            result == DownloadClipboardResult.FAILED &&
-                !HistoryThumbnailLoader.isUriReadable(context, item.locationUri) -> R.string.history_file_unavailable
-            else -> R.string.sync_clipboard_write_failed
-        }
+        val message = target.feedbackFor(result) { HistoryThumbnailLoader.isUriReadable(context, it) }
         reportFeedback(resources.getString(message), !result.copied)
     }
 

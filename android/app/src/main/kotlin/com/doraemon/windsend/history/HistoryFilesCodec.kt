@@ -24,6 +24,7 @@ import kotlinx.serialization.json.put
 object HistoryFilesCodec {
     const val MAX_STORED_ITEMS: Int = 200
     private const val MAX_SEARCH_TEXT_CHARS: Int = 4_096
+    private const val STANDALONE_DOWNLOAD_BUCKET = "standaloneDownloadBucket"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -71,7 +72,10 @@ object HistoryFilesCodec {
                                 }
                                 item.mimeType?.takeIf { it.isNotBlank() }?.let { put("mimeType", it) }
                                 item.locationUri?.takeIf { it.isNotBlank() }?.let { put("locationUri", it) }
-                                item.standaloneDownloadBucket?.let { put("standaloneDownloadBucket", it.name) }
+                                when (val origin = item.origin) {
+                                    is HistoryFileOrigin.StandaloneDownload -> put(STANDALONE_DOWNLOAD_BUCKET, origin.bucket.name)
+                                    HistoryFileOrigin.Unspecified -> Unit
+                                }
                                 if (item.uriAccess != HistoryUriAccess.UNAVAILABLE) {
                                     put("uriAccess", item.uriAccess.wireValue)
                                 }
@@ -108,9 +112,7 @@ object HistoryFilesCodec {
                         mimeType = mimeType,
                         locationUri = locationUri,
                         uriAccess = uriAccess,
-                        standaloneDownloadBucket = itemObj.stringOrNull("standaloneDownloadBucket")?.let { bucket ->
-                            DownloadTargetBucket.entries.find { it.name == bucket }
-                        },
+                        origin = itemObj.fileOrigin(),
                     ),
                 )
             }
@@ -172,6 +174,12 @@ object HistoryFilesCodec {
 
     fun classifyFileTransferType(items: List<HistoryFileItem>): HistoryContentType {
         return classifyFileTransferType(buildPayload(items, totalBytes = 0L))
+    }
+
+    private fun JsonObject.fileOrigin(): HistoryFileOrigin {
+        val name = stringOrNull(STANDALONE_DOWNLOAD_BUCKET) ?: return HistoryFileOrigin.Unspecified
+        val bucket = DownloadTargetBucket.entries.find { it.name == name } ?: return HistoryFileOrigin.Unspecified
+        return HistoryFileOrigin.StandaloneDownload(bucket)
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =

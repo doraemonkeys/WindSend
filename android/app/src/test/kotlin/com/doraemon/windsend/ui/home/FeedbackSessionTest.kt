@@ -39,6 +39,7 @@ import com.doraemon.windsend.ui.feedback.FeedbackContent
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -167,6 +168,36 @@ class FeedbackSessionTest {
             assertTrue(next.interruptedCopies.isEmpty())
             next.close()
         }
+    }
+
+    @Test
+    fun historySharesTheHomeClaimButOnlySuccessConsumesTheOffer() = runBlocking {
+        val localCopy = LocalCopy(
+            RemoteClipboard { _, _ -> error("unexpected clip") },
+            DownloadClipboard { _, _ -> error("duplicate home write") },
+            diagnostics,
+        )
+        val recovery = CopyRecovery(diagnostics, localCopy, { error("unexpected lookup") }) { now }
+        val results = FeedbackSession(diagnostics, recovery, Dispatchers.Unconfined)
+        val completion = file("id", downloaded(DownloadClipboardResult.NEWER_CLIP))
+        recovery.defer(completion.copyOffer(SaveDirectoryConfig()), "background")
+        val choice = results.interruptedCopies.single()
+        val id = choice.target.opId
+        val failed = recovery.withCopyClaim(id) { at ->
+            assertEquals(now, at)
+            assertEquals(id, currentDiagnosticOpId())
+            assertNull(recovery.withCopyClaim(id) { error("duplicate history write") })
+            results.copyInterrupted(choice)
+            DownloadClipboardResult.FAILED
+        }
+        assertEquals(DownloadClipboardResult.FAILED, failed)
+        assertSame(choice, results.interruptedCopies.single())
+        val written = recovery.withCopyClaim(id) { DownloadClipboardResult.FILE }
+        assertEquals(DownloadClipboardResult.FILE, written)
+        results.onHistoryCopied(id)
+        assertTrue(results.interruptedCopies.isEmpty())
+        assertEquals(DownloadClipboardResult.FILE, recovery.withCopyClaim(id) { DownloadClipboardResult.FILE })
+        results.close()
     }
 
     @Test

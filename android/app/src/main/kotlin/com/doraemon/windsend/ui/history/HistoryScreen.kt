@@ -484,8 +484,8 @@ internal fun HistoryScreen(
             val detailScope = rememberCoroutineScope()
             HistoryDetailSheet(
                 entry = entry,
-                onCopyDownload = {
-                    withActiveDetail { target ->
+                onCopyDownload = { target ->
+                    withActiveDetail {
                         detailScope.launch {
                             actions.copyDownload(target) { message, error ->
                                 if (interactions.current === detail) detailFeedback.post(message, error)

@@ -7,11 +7,13 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.view.descendants
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -148,6 +150,38 @@ internal class ShortcutDevice(
                 check(click()) { "Click failed: $text" }
             }
         }
+    }
+
+    suspend fun assertDialogLabelFits(label: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val text = context.getString(label)
+        // Accessibility exposes the full string even when the sheet paints an ellipsis.
+        val layout = await("layout of $text") {
+            withContext(Dispatchers.Main) {
+                WindowInspector.getGlobalWindowViews().filterIsInstance<ViewGroup>()
+                    .firstNotNullOfOrNull { window ->
+                        window.descendants.filterIsInstance<ViewRootForTest>().firstNotNullOfOrNull {
+                            it.semanticsOwner.unmergedRootSemanticsNode.textLayout(text)
+                        }
+                    }
+            }
+        }
+        // Intrinsic measurement can leave a wider paragraph than the rendered glyphs.
+        val fits = (0 until layout.lineCount).all { line ->
+            !layout.isLineEllipsized(line) && layout.getLineRight(line) - layout.getLineLeft(line) <= layout.size.width
+        }
+        check(fits && !layout.didOverflowHeight && layout.getLineEnd(layout.lineCount - 1, visibleEnd = true) == text.length) {
+            "History action is clipped: $text at ${layout.size}"
+        }
+    }
+
+    private fun SemanticsNode.textLayout(text: String): TextLayoutResult? {
+        if (config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+            return layouts.firstOrNull()
+        }
+        return children.firstNotNullOfOrNull { it.textLayout(text) }
     }
 
     private fun SemanticsNode.button(text: String): (() -> Boolean)? {

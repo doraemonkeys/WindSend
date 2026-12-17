@@ -475,7 +475,8 @@
     </plurals>
     <string name="history_empty_text">Empty text</string>
     <string name="history_kept_newer_clipboard">Kept newer clipboard contents</string>
-    <string name="history_copied_text">Copied to clipboard</string>
+    <string name="history_copied_text">Text copied to clipboard</string>
+    <string name="history_copied_file">File copied to clipboard</string>
     <string name="history_copy_text_failed">Could not copy text to clipboard (may exceed Android size limit)</string>
     <string name="history_copied_image">Image copied to clipboard</string>
     <string name="history_copy_image_failed">Could not copy image to clipboard</string>

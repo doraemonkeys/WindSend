@@ -46,6 +46,11 @@ enum class HistoryUriAccess(val wireValue: String) {
     }
 }
 
+sealed interface HistoryFileOrigin {
+    data object Unspecified : HistoryFileOrigin
+    data class StandaloneDownload(val bucket: DownloadTargetBucket) : HistoryFileOrigin
+}
+
 data class HistoryFileItem(
     val name: String,
     val relativePath: String = name,
@@ -54,8 +59,7 @@ data class HistoryFileItem(
     val mimeType: String? = null,
     val locationUri: String? = null,
     val uriAccess: HistoryUriAccess = HistoryUriAccess.UNAVAILABLE,
-    // Only the original download plan can certify a standalone item. Counts alone lose folder semantics.
-    val standaloneDownloadBucket: DownloadTargetBucket? = null,
+    val origin: HistoryFileOrigin = HistoryFileOrigin.Unspecified,
 ) {
     val extension: String
         get() {
@@ -133,10 +137,10 @@ data class TransferHistoryEntry(
             if (contentType != HistoryContentType.FILE && contentType != HistoryContentType.IMAGE) return null
             if (filesPayload.totalFileCount != 1 || filesPayload.totalDirectoryCount != 0) return null
             val item = filesPayload.items.singleOrNull() ?: return null
+            val origin = item.origin as? HistoryFileOrigin.StandaloneDownload ?: return null
             if (item.isDirectory || item.uriAccess != HistoryUriAccess.PERSISTENT) return null
             return SavedDownloadItem(
-                item.name, item.relativePath, item.sizeBytes,
-                item.standaloneDownloadBucket ?: return null,
+                item.name, item.relativePath, item.sizeBytes, origin.bucket,
                 item.locationUri?.takeIf(String::isNotBlank) ?: return null,
                 item.mimeType?.takeIf(String::isNotBlank) ?: return null,
             )

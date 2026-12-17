@@ -8,6 +8,7 @@ import com.doraemon.windsend.history.HistoryQuery
 import com.doraemon.windsend.history.HistoryTabFilter
 import com.doraemon.windsend.history.HistoryTextContent
 import com.doraemon.windsend.history.TransferHistoryEntry
+import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 
 /**
  * Semantic primary action presented in [HistoryDetailSheet] for a history entry.
@@ -23,10 +24,13 @@ internal sealed interface HistoryDetailPrimaryAction {
     data object ResendToDevice : HistoryDetailPrimaryAction
 }
 
+internal data class HistoryDownloadCopy(val item: SavedDownloadItem, val incomingOpId: String?)
+
 internal data class HistoryDetailActionPlan(
     val primaryAction: HistoryDetailPrimaryAction?,
     val showSeparateResendButton: Boolean,
     val supportsShare: Boolean,
+    val downloadCopy: HistoryDownloadCopy? = null,
 )
 
 /**
@@ -48,16 +52,15 @@ internal object HistoryActionPolicy {
                 supportsShare = textContent is HistoryTextContent.Complete,
             )
 
-            HistoryContentType.IMAGE -> HistoryDetailActionPlan(
-                primaryAction = HistoryDetailPrimaryAction.PreviewImage,
+            HistoryContentType.IMAGE, HistoryContentType.FILE -> HistoryDetailActionPlan(
+                primaryAction = if (entry.contentType == HistoryContentType.IMAGE) {
+                    HistoryDetailPrimaryAction.PreviewImage
+                } else {
+                    HistoryDetailPrimaryAction.OpenFile
+                },
                 showSeparateResendButton = true,
                 supportsShare = supportsShare,
-            )
-
-            HistoryContentType.FILE -> HistoryDetailActionPlan(
-                primaryAction = HistoryDetailPrimaryAction.OpenFile,
-                showSeparateResendButton = true,
-                supportsShare = supportsShare,
+                downloadCopy = entry.standaloneDownload?.let { HistoryDownloadCopy(it, entry.diagnosticOpId) },
             )
 
             HistoryContentType.BATCH -> if (entry.direction == HistoryDirection.INCOMING) {
