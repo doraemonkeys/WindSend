@@ -18,6 +18,8 @@
     <string name="backup_mismatch">两次输入的密码不一致</string>
     <string name="backup_password_hint">请妥善保管密码。忘记密码后将无法恢复这份备份。</string>
     <string name="backup_plain_warning">文件将以明文保存。拿到文件的人可以读取其中的设置和配对密钥，请妥善保管。</string>
+    <string name="backup_plain_devices_warning">文件将以明文保存。拿到文件的人可以读取其中的设备信息和配对密钥，请妥善保管。</string>
+    <string name="backup_plain_settings_warning">文件将以明文保存。拿到文件的人可以读取其中的应用设置。</string>
     <string name="backup_destination">选择保存位置</string>
     <string name="backup_locked">输入密码以预览备份</string>
     <string name="backup_unlock">解密并预览</string>

@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContract
@@ -316,15 +317,12 @@ object FilePickerAppDiscovery {
                 if (!activityInfo.exported) continue
                 val pkg = activityInfo.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 if (pkg == context.packageName || pkg == ANDROID_FRAMEWORK_PACKAGE) continue
-                val appLabel = runCatching { pm.getApplicationLabel(activityInfo.applicationInfo).toString() }
-                    .getOrNull()
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                val activityLabel = runCatching { info.loadLabel(pm).toString() }
-                    .getOrNull()
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                add(InstalledFilePickerApp(packageName = pkg, label = appLabel ?: activityLabel ?: pkg))
+                add(
+                    InstalledFilePickerApp(
+                        packageName = pkg,
+                        label = extractResolvedLabel(pm, info, fallbackPackageName = pkg),
+                    ),
+                )
             }
         }
         return deduplicateAndSortApps(rawCandidates)
@@ -345,19 +343,35 @@ object FilePickerAppDiscovery {
         }.getOrNull()
     }
 
-    fun isCustomPickerAvailable(context: Context, packageName: String): Boolean {
+    /**
+     * Resolves an available custom file picker in a single PackageManager query so callers obtain
+     * availability and display label atomically, preventing an installed non-picker app from
+     * showing a resolved name alongside a missing-picker warning.
+     */
+    fun resolveAvailableCustomPicker(
+        context: Context,
+        packageName: String,
+    ): InstalledFilePickerApp? {
         val trimmed = packageName.trim()
-        if (!FilePickerPreference.isValidPackageName(trimmed)) return false
-        val probeIntent = FilePickerIntentFactory.createGetContentIntent(
-            ContentPickerRequest(packageName = trimmed),
+        val pm = context.packageManager
+        val match = findMatchingPickerActivity(pm, trimmed) ?: return null
+        return InstalledFilePickerApp(
+            packageName = trimmed,
+            label = extractResolvedLabel(pm, match, fallbackPackageName = trimmed),
         )
-        val resolved = runCatching { queryActivitiesCompat(context.packageManager, probeIntent) }
-            .getOrDefault(emptyList())
-        return resolved.any { info ->
-            val activityInfo = info.activityInfo
-            activityInfo != null && activityInfo.exported && activityInfo.packageName == trimmed
-        }
     }
+
+    fun isCustomPickerAvailable(context: Context, packageName: String): Boolean =
+        findMatchingPickerActivity(context.packageManager, packageName.trim()) != null
+
+    internal fun pickDisplayLabel(
+        appLabel: String?,
+        activityLabel: String?,
+        packageName: String,
+    ): String =
+        appLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: activityLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: packageName
 
     internal fun deduplicateAndSortApps(
         candidates: List<InstalledFilePickerApp>,
@@ -379,6 +393,38 @@ object FilePickerAppDiscovery {
     }
 
     private const val ANDROID_FRAMEWORK_PACKAGE: String = "android"
+
+    private fun findMatchingPickerActivity(
+        pm: PackageManager,
+        trimmedPackageName: String,
+    ): ResolveInfo? {
+        if (!FilePickerPreference.isValidPackageName(trimmedPackageName)) return null
+        val probeIntent = FilePickerIntentFactory.createGetContentIntent(
+            ContentPickerRequest(packageName = trimmedPackageName),
+        )
+        val resolved = runCatching { queryActivitiesCompat(pm, probeIntent) }
+            .getOrDefault(emptyList())
+        return resolved.firstOrNull { info ->
+            val activityInfo = info.activityInfo
+            activityInfo != null && activityInfo.exported && activityInfo.packageName == trimmedPackageName
+        }
+    }
+
+    private fun extractResolvedLabel(
+        pm: PackageManager,
+        info: ResolveInfo,
+        fallbackPackageName: String,
+    ): String {
+        val appLabel = runCatching {
+            info.activityInfo?.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
+        }.getOrNull()
+        val activityLabel = runCatching { info.loadLabel(pm).toString() }.getOrNull()
+        return pickDisplayLabel(
+            appLabel = appLabel,
+            activityLabel = activityLabel,
+            packageName = fallbackPackageName,
+        )
+    }
 
     private fun queryActivitiesCompat(pm: PackageManager, intent: Intent) =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

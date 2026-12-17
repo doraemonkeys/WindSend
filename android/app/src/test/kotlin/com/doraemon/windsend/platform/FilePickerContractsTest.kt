@@ -206,4 +206,32 @@ class FilePickerContractsTest {
             apps,
         )
     }
+
+    @Test
+    fun picksDisplayLabelWithAppThenActivityThenPackageFallback() {
+        assertEquals(
+            "MT Manager",
+            FilePickerAppDiscovery.pickDisplayLabel(
+                appLabel = "  MT Manager  ",
+                activityLabel = "File Picker",
+                packageName = "bin.mt.plus",
+            ),
+        )
+        assertEquals(
+            "File Picker",
+            FilePickerAppDiscovery.pickDisplayLabel(
+                appLabel = "   ",
+                activityLabel = " File Picker ",
+                packageName = "bin.mt.plus",
+            ),
+        )
+        assertEquals(
+            "bin.mt.plus",
+            FilePickerAppDiscovery.pickDisplayLabel(
+                appLabel = null,
+                activityLabel = "",
+                packageName = "bin.mt.plus",
+            ),
+        )
+    }
 }

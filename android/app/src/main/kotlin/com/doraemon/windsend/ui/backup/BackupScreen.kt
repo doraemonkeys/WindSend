@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -359,7 +360,17 @@ private fun ExportForm(
                 style = MaterialTheme.typography.bodySmall,
             )
         } else {
-            Text(stringResource(R.string.backup_plain_warning), color = MaterialTheme.colorScheme.error)
+            plainBackupWarningOrNull(includeDevices = devices, includeSettings = settings)?.let { warning ->
+                Text(
+                    stringResource(warning.messageRes),
+                    color = if (warning.containsSecrets) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
         Button(
             modifier = Modifier.fillMaxWidth(),
@@ -431,3 +442,30 @@ private fun PasswordField(
 }
 
 private const val BUSY_SCRIM_ALPHA: Float = 0.32f
+
+internal data class PlainBackupWarning(
+    @param:StringRes val messageRes: Int,
+    val containsSecrets: Boolean,
+)
+
+internal fun plainBackupWarningOrNull(
+    includeDevices: Boolean,
+    includeSettings: Boolean,
+): PlainBackupWarning? = when {
+    includeDevices && includeSettings -> PlainBackupWarning(
+        messageRes = R.string.backup_plain_warning,
+        containsSecrets = true,
+    )
+
+    includeDevices -> PlainBackupWarning(
+        messageRes = R.string.backup_plain_devices_warning,
+        containsSecrets = true,
+    )
+
+    includeSettings -> PlainBackupWarning(
+        messageRes = R.string.backup_plain_settings_warning,
+        containsSecrets = false,
+    )
+
+    else -> null
+}

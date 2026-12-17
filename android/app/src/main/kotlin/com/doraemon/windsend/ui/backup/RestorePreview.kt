@@ -39,6 +39,7 @@ import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.history.HistoryRetentionPolicy
 import com.doraemon.windsend.platform.FilePickerAppDiscovery
 import com.doraemon.windsend.platform.FilePickerPreference
+import com.doraemon.windsend.platform.InstalledFilePickerApp
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.ui.device.DeviceAddress
@@ -231,12 +232,18 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
         stringResource(prefs.colorSeed.labelRes)
     }
     val customPickerPackage = (prefs.picker as? FilePickerPreference.CustomApp)?.packageName
-    val pickerInstalled by produceState<Boolean?>(initialValue = null, key1 = customPickerPackage) {
-        value = if (customPickerPackage == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                FilePickerAppDiscovery.isCustomPickerAvailable(context, customPickerPackage)
+    val locale = resources.configuration.locales[0]
+    val pickerProbe by produceState<CustomPickerProbeState>(
+        initialValue = CustomPickerProbeState.Pending,
+        key1 = customPickerPackage,
+        key2 = locale,
+    ) {
+        value = CustomPickerProbeState.Pending
+        if (customPickerPackage != null) {
+            value = withContext(Dispatchers.IO) {
+                FilePickerAppDiscovery.resolveAvailableCustomPicker(context, customPickerPackage)
+                    ?.let(CustomPickerProbeState::Available)
+                    ?: CustomPickerProbeState.Missing(customPickerPackage)
             }
         }
     }
@@ -265,13 +272,16 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
             style = MaterialTheme.typography.bodyMedium,
         )
         if (customPickerPackage != null || prefs.picker != local.filePickerPreference) {
-            val pickerLabel = when (val picker = prefs.picker) {
+            val customPreview = customPickerPackage?.let {
+                resolveCustomPickerPreview(it, pickerProbe)
+            }
+            val pickerLabel = when (prefs.picker) {
                 FilePickerPreference.SystemDocument -> stringResource(R.string.settings_file_picker_system_document)
                 FilePickerPreference.SystemContent -> stringResource(R.string.settings_file_picker_system_content)
-                is FilePickerPreference.CustomApp -> picker.packageName
+                is FilePickerPreference.CustomApp -> requireNotNull(customPreview).displayLabel
             }
             Text(stringResource(R.string.backup_picker_package, pickerLabel), style = MaterialTheme.typography.bodyMedium)
-            if (customPickerPackage != null && pickerInstalled == false) {
+            if (customPreview?.showMissingWarning == true) {
                 Text(
                     stringResource(R.string.backup_picker_missing),
                     style = MaterialTheme.typography.bodySmall,
@@ -297,4 +307,39 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
             )
         }
     }
+}
+
+internal data class CustomPickerPreview(
+    val displayLabel: String,
+    val showMissingWarning: Boolean,
+)
+
+internal sealed interface CustomPickerProbeState {
+    data object Pending : CustomPickerProbeState
+    data class Available(val app: InstalledFilePickerApp) : CustomPickerProbeState
+    data class Missing(val packageName: String) : CustomPickerProbeState
+}
+
+internal fun resolveCustomPickerPreview(
+    packageName: String,
+    probeState: CustomPickerProbeState,
+): CustomPickerPreview = when (probeState) {
+    CustomPickerProbeState.Pending -> CustomPickerPreview(
+        displayLabel = packageName,
+        showMissingWarning = false,
+    )
+
+    is CustomPickerProbeState.Available -> CustomPickerPreview(
+        displayLabel = if (probeState.app.packageName == packageName) {
+            probeState.app.label
+        } else {
+            packageName
+        },
+        showMissingWarning = false,
+    )
+
+    is CustomPickerProbeState.Missing -> CustomPickerPreview(
+        displayLabel = packageName,
+        showMissingWarning = probeState.packageName == packageName,
+    )
 }

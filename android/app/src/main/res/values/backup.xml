@@ -18,6 +18,8 @@
     <string name="backup_mismatch">Passwords do not match</string>
     <string name="backup_password_hint">Keep your password safe. You will need it to restore this backup.</string>
     <string name="backup_plain_warning">Anyone with the unencrypted file can read its settings and pairing keys. Keep it private.</string>
+    <string name="backup_plain_devices_warning">Anyone with the unencrypted file can read its device details and pairing keys. Keep it private.</string>
+    <string name="backup_plain_settings_warning">Anyone with the unencrypted file can read its app settings.</string>
     <string name="backup_destination">Choose where to save</string>
     <string name="backup_locked">Enter your password to preview the backup</string>
     <string name="backup_unlock">Unlock and preview</string>
