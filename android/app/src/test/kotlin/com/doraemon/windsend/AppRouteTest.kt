@@ -6,9 +6,16 @@ import org.junit.Test
 
 class AppRouteTest {
     private val pages = listOf(
-        AppRoute.Home, AppRoute.Settings, AppRoute.DeviceSort, AppRoute.DeviceSettings("dev:1"),
+        AppRoute.Home, AppRoute.Settings, AppRoute.Backup, AppRoute.DeviceSort, AppRoute.DeviceSettings("dev:1"),
         AppRoute.TextComposer("dev:1"), AppRoute.CertificateDetail("dev:1"), AppRoute.ClipboardSync("dev:1"),
     )
+
+    @Test
+    fun backupReturnsToSettingsWithoutSavingAnyFormOrArchiveData() {
+        assertEquals(listOf("backup"), AppRoute.Backup.save())
+        assertEquals(AppRoute.Settings, roundTrip(AppRoute.Backup).parent())
+        assertEquals(AppRoute.Settings.depth() + 1, AppRoute.Backup.depth())
+    }
 
     @Test
     fun coldStartAndExistingTaskReturnToTheirWorkingPage() {

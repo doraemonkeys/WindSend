@@ -8,6 +8,7 @@ internal sealed interface AppRoute {
     sealed interface Page : AppRoute
     data object Home : Page
     data object Settings : Page
+    data object Backup : Page
     data object DeviceSort : Page
     data class DeviceSettings(val deviceId: String) : Page
     data class CertificateDetail(val deviceId: String) : Page
@@ -50,6 +51,7 @@ internal sealed interface AppRoute {
     }
 
     fun parent(): AppRoute = when (this) {
+        Backup -> Settings
         is CertificateDetail -> DeviceSettings(deviceId)
         is Page -> Home
         is TransferHistory -> returnRoute
@@ -58,7 +60,7 @@ internal sealed interface AppRoute {
 
     fun depth(): Int = when (this) {
         Home -> 0
-        is CertificateDetail -> 2
+        Backup, is CertificateDetail -> 2
         is Page -> 1
         is TransferHistory -> returnRoute.depth() + 1
         is Diagnostics -> returnRoute.depth() + 1
@@ -67,6 +69,7 @@ internal sealed interface AppRoute {
     fun stateKey(): String = when (this) {
         Home -> "home"
         Settings -> "settings"
+        Backup -> "backup"
         DeviceSort -> "device_sort"
         is TransferHistory -> "transfer_history"
         is DeviceSettings -> "device_settings:$deviceId"
@@ -92,6 +95,7 @@ internal sealed interface AppRoute {
             val id = key.substringAfter(':', "")
             val page = when (key.substringBefore(':')) {
                 "settings" -> Settings
+                "backup" -> Backup
                 "device_sort" -> DeviceSort
                 "device_settings" -> DeviceSettings(id)
                 "cert_detail" -> CertificateDetail(id)

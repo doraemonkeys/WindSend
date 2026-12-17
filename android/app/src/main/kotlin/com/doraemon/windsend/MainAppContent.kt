@@ -54,6 +54,7 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.transfer.ActiveTransferState
+import com.doraemon.windsend.ui.backup.BackupScreen
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
@@ -299,6 +300,14 @@ internal fun MainAppContent(
                         onCancelTransfer = graph.transferRegistry::cancelTransfer,
                     )
 
+                    AppRoute.Backup -> BackupScreen(
+                        service = graph.backups,
+                        diagnostics = graph.diagnostics,
+                        devices = devices,
+                        settings = settings,
+                        onBack = { onRouteChange(current.parent()) },
+                    )
+
                     AppRoute.Settings -> SettingsScreen(
                         shortcuts = shortcuts,
                         settings = settings,
@@ -306,6 +315,7 @@ internal fun MainAppContent(
                         startupMetrics = startupMetrics,
                         recordedEventCount = graph.diagnostics.recordedCount(),
                         onBack = { onRouteChange(AppRoute.Home) },
+                        onOpenBackup = { onRouteChange(AppRoute.Backup) },
                         onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
                         onVpnRoutingChanged = settingsStore::updateVpnRouting,
                         onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,

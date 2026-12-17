@@ -7,6 +7,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.device.DeviceProfileStore
 import com.doraemon.windsend.protocol.relay.RelayKdfCache
+import com.doraemon.windsend.runtime.PortableSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 sealed interface DeviceStoreState {
     data object Loading : DeviceStoreState
@@ -40,18 +36,15 @@ sealed interface DeviceStoreState {
 suspend fun StateFlow<DeviceStoreState>.awaitSettled(): DeviceStoreState.Settled =
     value as? DeviceStoreState.Settled ?: filterIsInstance<DeviceStoreState.Settled>().first()
 
-class DeviceRepository(
-    private val storageFile: File,
+class DeviceRepository internal constructor(
+    private val configuration: ConfigurationFile,
     private val diagnostics: DiagnosticRecorder,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DeviceProfileStore {
-    private val mutationMutex = Mutex()
-    private val json = Json {
-        encodeDefaults = true
-        ignoreUnknownKeys = true
-        prettyPrint = false
-    }
+    constructor(storageFile: File, diagnostics: DiagnosticRecorder, ioDispatcher: CoroutineDispatcher = Dispatchers.IO) :
+        this(ConfigurationFile(storageFile), diagnostics, ioDispatcher)
 
+    private val mutationMutex = Mutex()
     private val _state = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Loading)
     val state: StateFlow<DeviceStoreState> = _state.asStateFlow()
 
@@ -77,8 +70,7 @@ class DeviceRepository(
             } else {
                 base + profile
             }
-            _state.value = DeviceStoreState.Ready(updated)
-            persistToDisk(updated)
+            commitLocked(updated)
             profile
         }
     }
@@ -94,8 +86,7 @@ class DeviceRepository(
             val nextProfile = transform(base[index]) ?: return@withLock null
             if (nextProfile === base[index]) return@withLock nextProfile
             val updated = base.toMutableList().apply { set(index, nextProfile) }
-            _state.value = DeviceStoreState.Ready(updated)
-            persistToDisk(updated)
+            commitLocked(updated)
             nextProfile
         }
     }
@@ -129,8 +120,7 @@ class DeviceRepository(
                 }
             }
             if (reordered == base) return@withLock base
-            _state.value = DeviceStoreState.Ready(reordered)
-            persistToDisk(reordered)
+            commitLocked(reordered)
             reordered
         }
     }
@@ -140,8 +130,7 @@ class DeviceRepository(
             val base = ensureHydratedLocked()
             val updated = base.filterNot { it.id == deviceId }
             if (updated.size == base.size) return@withLock false
-            _state.value = DeviceStoreState.Ready(updated)
-            persistToDisk(updated)
+            commitLocked(updated)
             true
         }
     }
@@ -156,8 +145,7 @@ class DeviceRepository(
         _state.value = DeviceStoreState.Loading
         _state.value = try {
             val loaded = withContext(ioDispatcher) {
-                if (Files.notExists(storageFile.toPath())) emptyList()
-                else json.decodeFromString<List<DeviceProfile>>(storageFile.readText(StandardCharsets.UTF_8))
+                configuration.read().devices
             }
             diagnostics.record(
                 level = DiagnosticLevel.INFO,
@@ -182,34 +170,35 @@ class DeviceRepository(
         }
     }
 
-    private suspend fun persistToDisk(devices: List<DeviceProfile>) = withContext(NonCancellable + ioDispatcher) {
-        runCatching {
-            storageFile.parentFile?.mkdirs()
-            val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            val serialized = json.encodeToString(devices)
-            tmpFile.writeText(serialized, StandardCharsets.UTF_8)
-            runCatching {
-                Files.move(
-                    tmpFile.toPath(),
-                    storageFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
+    internal suspend fun restore(
+        expected: List<DeviceProfile>,
+        devices: List<DeviceProfile>,
+        settings: PortableSettings?,
+    ) {
+        mutationMutex.withLock {
+            // Never apply overwrite decisions to a different list from the one the user reviewed.
+            if (ensureHydratedLocked() != expected) throw DevicesChanged()
+            commitLocked(devices, settings)
+        }
+    }
+
+    private suspend fun commitLocked(devices: List<DeviceProfile>, settings: PortableSettings? = null) {
+        withContext(NonCancellable + ioDispatcher) {
+            try {
+                configuration.update { it.copy(devices = devices, settings = settings ?: it.settings) }
+                _state.value = DeviceStoreState.Ready(devices)
+            } catch (err: Exception) {
+                diagnostics.record(
+                    level = DiagnosticLevel.ERROR,
+                    stage = DiagnosticStage.STORAGE,
+                    event = "devices.save.failed",
+                    errorKind = DiagnosticErrorKind.IO_SOURCE,
+                    fields = mapOf("errorType" to err::class.java.simpleName),
                 )
-            }.recoverCatching {
-                Files.move(
-                    tmpFile.toPath(),
-                    storageFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }.getOrThrow()
-        }.onFailure { err ->
-            diagnostics.record(
-                level = DiagnosticLevel.ERROR,
-                stage = DiagnosticStage.STORAGE,
-                event = "devices.save.failed",
-                errorKind = DiagnosticErrorKind.IO_SOURCE,
-                fields = mapOf("error" to (err.message ?: err::class.java.simpleName)),
-            )
+                throw err
+            }
         }
     }
 }
+
+internal class DevicesChanged : Exception()

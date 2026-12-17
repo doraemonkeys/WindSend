@@ -2,10 +2,12 @@ package com.doraemon.windsend.runtime
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import com.doraemon.windsend.data.ConfigurationFile
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
@@ -18,16 +20,16 @@ import com.doraemon.windsend.ui.theme.AppColorSeed
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-/**
- * Off-main SharedPreferences store for application-level UI, storage, diagnostic, and sync
- * preferences, keeping [AppGraph] strictly a thin composition root.
- */
-class AppSettingsStore(
+class AppSettingsStore internal constructor(
+    private val configuration: ConfigurationFile,
     private val applicationContext: Context,
     private val backgroundScope: CoroutineScope,
     private val diagnostics: DiagnosticRecorder,
@@ -39,13 +41,11 @@ class AppSettingsStore(
         ?.takeIf { it.isNotEmpty() }
         ?: AppUiSettings.DEFAULT_LOCAL_DEVICE_NAME
 
-    private val store = SettingsHydrationStore(
-        onVpnRoutingChanged = onVpnRoutingChanged,
-        initial = AppUiSettings(
-            diagnosticMinLevel = diagnostics.minLevel,
-            localDeviceName = defaultLocalDeviceName,
-        ),
+    private val defaults = AppUiSettings(
+        diagnosticMinLevel = diagnostics.minLevel,
+        localDeviceName = defaultLocalDeviceName,
     )
+    private val store = SettingsHydrationStore(initial = defaults, onVpnRoutingChanged = onVpnRoutingChanged)
 
     private val preferenceWrites = Mutex()
     private val hydrated = CompletableDeferred<Unit>()
@@ -63,51 +63,28 @@ class AppSettingsStore(
     suspend fun hydrate() {
         try {
             val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val theme = prefs.getString(KEY_THEME_PREF, null)
-                ?.let { name -> ThemePreference.entries.firstOrNull { it.name == name } }
-            val seed = prefs.getString(KEY_COLOR_SEED, null)
-                ?.let { name -> AppColorSeed.entries.firstOrNull { it.name == name } }
-            val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
-            val level = prefs.getString(KEY_LOG_LEVEL, null)
-                ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
-            val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
-            val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
-            val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
-            val filePickerMode = prefs.getString(KEY_FILE_PICKER_MODE, null)
-            val filePickerPackage = prefs.getString(KEY_FILE_PICKER_PACKAGE, null)
-            val filePickerPreference = if (filePickerMode != null || filePickerPackage != null) {
-                FilePickerPreference.fromPersisted(filePickerMode, filePickerPackage)
-            } else {
-                null
+            val saved = try {
+                configuration.read().settings ?: prefs.initialPortableSettings()
+            } catch (failure: Exception) {
+                // An unreadable snapshot must never reactivate a previous clipboard or VPN policy.
+                recordStorageFailure("settings.load.failed", failure)
+                PortableSettings.from(defaults)
             }
-            val pullSyncTarget = PullSyncTarget.fromPersisted(
-                policy = prefs.getString(KEY_PULL_SYNC_POLICY, null),
-                deviceId = prefs.getString(KEY_PULL_SYNC_DEVICE_ID, null),
-            )
-            val notificationPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull()
-            val storedLanguage = prefs.getString(KEY_APP_LANGUAGE, null)?.let(AppLanguage::fromLanguageTag)
-            val effectiveLanguage = AppLocaleManager.currentLanguage(
-                context = applicationContext,
-                fallbackStored = storedLanguage ?: AppLanguage.FOLLOW_SYSTEM,
-            )
-            val historyMaxDays = prefs.getString(KEY_HISTORY_MAX_DAYS, null)?.toIntOrNull()?.coerceAtLeast(0)
-            val historyMaxCount = prefs.getString(KEY_HISTORY_MAX_COUNT, null)?.toIntOrNull()?.coerceAtLeast(0)
-
             val merged = store.applyHydrated(
-                themePreference = theme,
-                colorSeed = seed,
-                useDynamicColor = dynamic,
-                vpnRouting = VpnRouting.fromPersisted(prefs.getString(KEY_VPN_ROUTING, null)),
-                diagnosticMinLevel = level,
-                localDeviceName = localName,
-                fileSaveTreeUri = fileSaveTree,
-                imageSaveTreeUri = imageSaveTree,
-                filePickerPreference = filePickerPreference,
-                pullSyncTarget = pullSyncTarget,
-                notificationPermissionPrompted = notificationPrompted,
-                appLanguage = effectiveLanguage,
-                historyMaxDays = historyMaxDays,
-                historyMaxCount = historyMaxCount,
+                themePreference = saved.theme,
+                colorSeed = saved.colorSeed,
+                useDynamicColor = saved.dynamicColor,
+                vpnRouting = saved.vpnRouting,
+                diagnosticMinLevel = saved.diagnosticLevel,
+                localDeviceName = saved.localDeviceName,
+                fileSaveTreeUri = prefs.getString(KEY_FILE_SAVE_TREE_URI, null),
+                imageSaveTreeUri = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null),
+                filePickerPreference = saved.picker,
+                pullSyncTarget = saved.pullTarget,
+                notificationPermissionPrompted = prefs.getString(KEY_NOTIFICATION_PROMPTED, null)?.toBooleanStrictOrNull(),
+                appLanguage = AppLocaleManager.currentLanguage(applicationContext, saved.language),
+                historyMaxDays = saved.historyMaxDays,
+                historyMaxCount = saved.historyMaxCount,
             )
             diagnostics.minLevel = merged.diagnosticMinLevel
         } finally {
@@ -115,11 +92,47 @@ class AppSettingsStore(
         }
     }
 
+    // Existing installs seed their first snapshot from these keys. Only installation-bound
+    // directory grants and notification state continue to be written to SharedPreferences.
+    private fun SharedPreferences.initialPortableSettings(): PortableSettings {
+        fun value(key: String) = getString(key, null)
+        val theme = value(KEY_THEME_PREF)
+        val seed = value(KEY_COLOR_SEED)
+        val level = value(KEY_LOG_LEVEL)
+        val initial = defaults.copy(
+            themePreference = ThemePreference.entries.firstOrNull { it.name == theme }
+                ?: defaults.themePreference,
+            colorSeed = AppColorSeed.entries.firstOrNull { it.name == seed } ?: defaults.colorSeed,
+            useDynamicColor = value(KEY_DYNAMIC_COLOR)?.toBooleanStrictOrNull() ?: defaults.useDynamicColor,
+            vpnRouting = VpnRouting.fromPersisted(value(KEY_VPN_ROUTING)),
+            diagnosticMinLevel = DiagnosticLevel.entries.firstOrNull { it.name == level }
+                ?: defaults.diagnosticMinLevel,
+            localDeviceName = value(KEY_LOCAL_DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: defaultLocalDeviceName,
+            filePickerPreference = FilePickerPreference.fromPersisted(value(KEY_FILE_PICKER_MODE), value(KEY_FILE_PICKER_PACKAGE)),
+            pullSyncTarget = PullSyncTarget.fromPersisted(value(KEY_PULL_SYNC_POLICY), value(KEY_PULL_SYNC_DEVICE_ID)),
+            appLanguage = AppLanguage.fromLanguageTag(value(KEY_APP_LANGUAGE)),
+            historyMaxDays = value(KEY_HISTORY_MAX_DAYS)?.toIntOrNull()?.coerceAtLeast(0) ?: defaults.historyMaxDays,
+            historyMaxCount = value(KEY_HISTORY_MAX_COUNT)?.toIntOrNull()?.coerceAtLeast(0) ?: defaults.historyMaxCount,
+        )
+        return PortableSettings.from(initial)
+    }
+
+    private fun recordStorageFailure(event: String, failure: Exception) {
+        // Serialization failures can quote input containing pairing keys.
+        diagnostics.record(
+            level = DiagnosticLevel.ERROR,
+            stage = DiagnosticStage.STORAGE,
+            event = event,
+            opId = diagnostics.nextOperationId(),
+            fields = mapOf("errorType" to failure.javaClass.simpleName),
+        )
+    }
+
     fun markNotificationPermissionPrompted() {
         store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) {
             it.copy(notificationPermissionPrompted = true)
         }
-        persistSettingAsync(KEY_NOTIFICATION_PROMPTED, "true")
+        persistNullableSettingAsync(KEY_NOTIFICATION_PROMPTED, "true")
     }
 
     fun syncPlatformLanguage() {
@@ -136,9 +149,7 @@ class AppSettingsStore(
     fun updateAppLanguage(language: AppLanguage) {
         store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = language) }
         val handledByPlatform = AppLocaleManager.applyPlatformLocale(applicationContext, language)
-        if (!handledByPlatform) {
-            persistNullableSettingAsync(KEY_APP_LANGUAGE, language.languageTag)
-        }
+        persistPortableAsync()
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.UI,
@@ -152,7 +163,7 @@ class AppSettingsStore(
 
     fun updateThemePreference(preference: ThemePreference) {
         store.mutate(SettingField.THEME_PREFERENCE) { it.copy(themePreference = preference) }
-        persistSettingAsync(KEY_THEME_PREF, preference.name)
+        persistPortableAsync()
     }
 
     fun updateColorSeed(seed: AppColorSeed) {
@@ -161,35 +172,23 @@ class AppSettingsStore(
         store.mutate(SettingField.COLOR_SEED, SettingField.USE_DYNAMIC_COLOR) {
             it.copy(colorSeed = seed, useDynamicColor = false)
         }
-        backgroundScope.launch {
-            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putString(KEY_COLOR_SEED, seed.name)
-                putString(KEY_DYNAMIC_COLOR, false.toString())
-            }
-        }
+        persistPortableAsync()
     }
 
     fun updateUseDynamicColor(enabled: Boolean) {
         store.mutate(SettingField.USE_DYNAMIC_COLOR) { it.copy(useDynamicColor = enabled) }
-        persistSettingAsync(KEY_DYNAMIC_COLOR, enabled.toString())
+        persistPortableAsync()
     }
 
     fun updateVpnRouting(policy: VpnRouting) {
         store.mutate(SettingField.VPN_ROUTING) { it.copy(vpnRouting = policy) }
-        backgroundScope.launch {
-            // An out-of-order write must never re-enable bypass after the user turns it off.
-            preferenceWrites.withLock {
-                applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                    putString(KEY_VPN_ROUTING, settings.value.vpnRouting.name)
-                }
-            }
-        }
+        persistPortableAsync()
     }
 
     fun updateDiagnosticMinLevel(level: DiagnosticLevel) {
         diagnostics.minLevel = level
         store.mutate(SettingField.DIAGNOSTIC_MIN_LEVEL) { it.copy(diagnosticMinLevel = level) }
-        persistSettingAsync(KEY_LOG_LEVEL, level.name)
+        persistPortableAsync()
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.UI,
@@ -201,7 +200,7 @@ class AppSettingsStore(
     fun updateLocalDeviceName(rawName: String) {
         val sanitized = rawName.trim().ifEmpty { defaultLocalDeviceName }
         store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = sanitized) }
-        persistSettingAsync(KEY_LOCAL_DEVICE_NAME, sanitized)
+        persistPortableAsync()
     }
 
     fun updateHistoryMaxDays(days: Int) {
@@ -211,7 +210,7 @@ class AppSettingsStore(
             previous = current
             current.copy(historyMaxDays = sanitized)
         }
-        persistSettingAsync(KEY_HISTORY_MAX_DAYS, sanitized.toString())
+        persistPortableAsync()
         notifyIfHistoryRetentionTightened(previous, updated)
     }
 
@@ -222,7 +221,7 @@ class AppSettingsStore(
             previous = current
             current.copy(historyMaxCount = sanitized)
         }
-        persistSettingAsync(KEY_HISTORY_MAX_COUNT, sanitized.toString())
+        persistPortableAsync()
         notifyIfHistoryRetentionTightened(previous, updated)
     }
 
@@ -260,16 +259,7 @@ class AppSettingsStore(
     fun updateFilePickerPreference(preference: FilePickerPreference) {
         store.mutate(SettingField.FILE_PICKER) { it.copy(filePickerPreference = preference) }
         val customPackage = (preference as? FilePickerPreference.CustomApp)?.packageName
-        backgroundScope.launch {
-            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putString(KEY_FILE_PICKER_MODE, preference.wireMode)
-                if (customPackage == null) {
-                    remove(KEY_FILE_PICKER_PACKAGE)
-                } else {
-                    putString(KEY_FILE_PICKER_PACKAGE, customPackage)
-                }
-            }
-        }
+        persistPortableAsync()
         val fields = LinkedHashMap<String, String>(2).apply {
             put("mode", preference.wireMode)
             if (customPackage != null) {
@@ -286,7 +276,7 @@ class AppSettingsStore(
 
     fun updatePullSyncTarget(target: PullSyncTarget) {
         store.mutate(SettingField.PULL_SYNC_TARGET) { it.copy(pullSyncTarget = target) }
-        persistPullSyncTargetAsync()
+        persistPortableAsync()
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.UI,
@@ -300,7 +290,7 @@ class AppSettingsStore(
     suspend fun onDeviceDeleted(deviceId: String) {
         awaitHydrated()
         if (!store.disablePullSyncForDeletedDevice(deviceId)) return
-        persistPullSyncTargetAsync()
+        persistPortableAsync()
         diagnostics.record(
             level = DiagnosticLevel.INFO,
             stage = DiagnosticStage.UI,
@@ -310,19 +300,33 @@ class AppSettingsStore(
         )
     }
 
-    private fun persistPullSyncTargetAsync() {
+    private fun persistPortableAsync() {
         backgroundScope.launch {
-            // Deletion and a new selection can race on different dispatchers. A late writer must
-            // persist the current choice, never restore a stale device or undo the new selection.
+            awaitHydrated()
+            // A delayed writer must never re-enable a revoked VPN policy or a stale sync target.
             preferenceWrites.withLock {
-                val target = settings.value.pullSyncTarget
-                applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                    putString(KEY_PULL_SYNC_POLICY, target.wirePolicy)
-                    if (target is PullSyncTarget.Specific) {
-                        putString(KEY_PULL_SYNC_DEVICE_ID, target.deviceId)
-                    } else {
-                        remove(KEY_PULL_SYNC_DEVICE_ID)
-                    }
+                val snapshot = PortableSettings.from(settings.value)
+                try {
+                    configuration.update { it.copy(settings = snapshot) }
+                } catch (failure: Exception) {
+                    recordStorageFailure("settings.save.failed", failure)
+                }
+            }
+        }
+    }
+
+    internal suspend fun restore(snapshot: PortableSettings?, commit: suspend (PortableSettings?) -> Unit) {
+        awaitHydrated()
+        preferenceWrites.withLock {
+            withContext(NonCancellable + Dispatchers.IO) {
+                commit(snapshot)
+                if (snapshot == null) return@withContext
+                val before = settings.value
+                val after = store.mutate { snapshot.applyTo(it) }
+                diagnostics.minLevel = after.diagnosticMinLevel
+                notifyIfHistoryRetentionTightened(before, after)
+                if (before.appLanguage != after.appLanguage) {
+                    AppLocaleManager.applyPlatformLocale(applicationContext, after.appLanguage)
                 }
             }
         }
@@ -340,13 +344,6 @@ class AppSettingsStore(
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching {
             applicationContext.contentResolver.releasePersistableUriPermission(previousUriString.toUri(), flags)
-        }
-    }
-
-    private fun persistSettingAsync(key: String, value: String) {
-        backgroundScope.launch {
-            applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit { putString(key, value) }
         }
     }
 

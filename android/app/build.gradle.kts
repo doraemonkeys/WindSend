@@ -171,6 +171,7 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 
+    testImplementation(testFixtures(project(":core:protocol")))
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
 

@@ -91,6 +91,7 @@ internal fun SettingsScreen(
     startupMetrics: StartupMetrics,
     recordedEventCount: Long,
     onBack: () -> Unit,
+    onOpenBackup: () -> Unit,
     onLocalDeviceNameChanged: (String) -> Unit,
     onVpnRoutingChanged: (VpnRouting) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
@@ -240,6 +241,8 @@ internal fun SettingsScreen(
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
+                    HorizontalDivider()
+                    BackupSettingsRow(onOpenBackup)
                     HorizontalDivider()
                     ShortcutSettingsRow(shortcuts, devices)
                     HorizontalDivider()
@@ -695,7 +698,7 @@ internal fun SettingsScreen(
     }
 }
 
-private fun VpnRouting.labelRes(): Int = when (this) {
+internal fun VpnRouting.labelRes(): Int = when (this) {
     VpnRouting.SYSTEM -> R.string.settings_vpn_system
     VpnRouting.LAN_ONLY -> R.string.settings_vpn_lan
     VpnRouting.RELAY_ONLY -> R.string.settings_vpn_relay

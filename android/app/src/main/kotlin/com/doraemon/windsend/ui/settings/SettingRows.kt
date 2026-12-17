@@ -1,21 +1,27 @@
 package com.doraemon.windsend.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.doraemon.windsend.R
 
 internal const val DISABLED_CONTENT_ALPHA: Float = 0.38f
 private const val SECTION_CARD_BORDER_ALPHA: Float = 0.72f
@@ -92,5 +98,17 @@ internal fun SwitchSettingRow(
                 onCheckedChange = null,
             )
         },
+    )
+}
+
+@Composable
+internal fun BackupSettingsRow(onOpenBackup: () -> Unit) {
+    ListItem(
+        modifier = Modifier.clickable(onClick = onOpenBackup),
+        colors = listItemColorsForEnabled(true),
+        leadingContent = { Icon(painterResource(R.drawable.ic_backup), contentDescription = null) },
+        headlineContent = { Text(stringResource(R.string.backup_title)) },
+        supportingContent = { Text(stringResource(R.string.backup_subtitle)) },
+        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
     )
 }
