@@ -114,10 +114,12 @@ internal data class PortableSettings(
             useDynamicColor = dynamicColor,
             vpnRouting = vpnRouting,
             diagnosticMinLevel = diagnosticLevel,
-            customLocalDeviceName = when {
-                localDeviceName == null -> local.customLocalDeviceName
-                localDeviceName == local.defaultLocalDeviceName -> null
-                else -> localDeviceName
+            // Null means the backup omitted a custom name (keep destination's name), whereas
+            // normalizing to null means the explicit name matches destination's hardware model.
+            customLocalDeviceName = if (localDeviceName == null) {
+                local.customLocalDeviceName
+            } else {
+                AppUiSettings.normalizeCustomLocalDeviceName(localDeviceName, local.defaultLocalDeviceName)
             },
             filePickerPreference = picker,
             pullSyncTarget = pullTarget ?: local.pullSyncTarget,

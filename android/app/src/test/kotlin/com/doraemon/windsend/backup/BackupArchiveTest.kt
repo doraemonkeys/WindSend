@@ -102,6 +102,34 @@ class BackupArchiveTest {
     }
 
     @Test
+    fun applyToNormalizesLocalDeviceNameAcrossKeepResetAndUntrimmedInputs() {
+        val destination = AppUiSettings(
+            defaultLocalDeviceName = "Pixel 9",
+            customLocalDeviceName = "Current Phone",
+        )
+        val baseSnapshot = PortableSettings.from(AppUiSettings(defaultLocalDeviceName = "Pixel 7"))
+
+        // Omitted source custom name preserves destination's existing custom name.
+        val kept = baseSnapshot.applyTo(destination)
+        assertEquals("Current Phone", kept.localDeviceName)
+        assertEquals("Current Phone", kept.customLocalDeviceName)
+
+        // Explicit source name matching destination's hardware model resets destination's custom name.
+        val resetToHardwareDefault = baseSnapshot.copy(localDeviceName = "Pixel 9").applyTo(destination)
+        assertEquals("Pixel 9", resetToHardwareDefault.localDeviceName)
+        assertNull(resetToHardwareDefault.customLocalDeviceName)
+
+        // Direct untrimmed inputs normalize cleanly instead of violating AppUiSettings invariants.
+        val trimmedCustom = baseSnapshot.copy(localDeviceName = "  Work Phone  ").applyTo(destination)
+        assertEquals("Work Phone", trimmedCustom.localDeviceName)
+        assertEquals("Work Phone", trimmedCustom.customLocalDeviceName)
+
+        val trimmedDefault = baseSnapshot.copy(localDeviceName = "  Pixel 9  ").applyTo(destination)
+        assertEquals("Pixel 9", trimmedDefault.localDeviceName)
+        assertNull(trimmedDefault.customLocalDeviceName)
+    }
+
+    @Test
     fun rejectsMalformedOrIncompatibleFilesWithStructuredReasonsBeforePreview() {
         val text = BackupArchive.encode(contents, null).decodeToString()
         for (futureVersion in listOf(

@@ -10,6 +10,7 @@ import com.doraemon.windsend.ui.theme.ThemePreference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -238,5 +239,11 @@ class SettingsHydrationStoreTest {
         val resetByDefault = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("Pixel 9") }
         assertEquals("Pixel 9", resetByDefault.localDeviceName)
         assertNull(resetByDefault.customLocalDeviceName)
+
+        for (invalid in listOf("", "   ", " Work ", "Pixel 9")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                AppUiSettings(defaultLocalDeviceName = "Pixel 9", customLocalDeviceName = invalid)
+            }
+        }
     }
 }

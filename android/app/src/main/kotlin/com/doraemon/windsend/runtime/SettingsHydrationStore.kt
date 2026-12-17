@@ -38,11 +38,7 @@ data class AppUiSettings(
         require(defaultLocalDeviceName.isNotBlank()) { "defaultLocalDeviceName must not be blank" }
         require(
             customLocalDeviceName == null ||
-                (
-                    customLocalDeviceName.isNotBlank() &&
-                        customLocalDeviceName == customLocalDeviceName.trim() &&
-                        customLocalDeviceName != defaultLocalDeviceName
-                ),
+                customLocalDeviceName == normalizeCustomLocalDeviceName(customLocalDeviceName, defaultLocalDeviceName),
         ) { "customLocalDeviceName must be null or a trimmed non-blank name distinct from defaultLocalDeviceName" }
     }
 
@@ -51,14 +47,14 @@ data class AppUiSettings(
 
     val saveDirectories = SaveDirectoryConfig(fileTreeUri = fileSaveTreeUri, imageTreeUri = imageSaveTreeUri)
 
-    fun withLocalDeviceName(rawName: String?): AppUiSettings {
-        val trimmed = rawName?.trim()
-        val custom = trimmed?.takeIf { it.isNotEmpty() && it != defaultLocalDeviceName }
-        return copy(customLocalDeviceName = custom)
-    }
+    fun withLocalDeviceName(rawName: String?): AppUiSettings =
+        copy(customLocalDeviceName = normalizeCustomLocalDeviceName(rawName, defaultLocalDeviceName))
 
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
+
+        fun normalizeCustomLocalDeviceName(rawName: String?, defaultName: String): String? =
+            rawName?.trim()?.takeIf { it.isNotEmpty() && it != defaultName }
     }
 }
 
@@ -163,9 +159,10 @@ class SettingsHydrationStore(
                 customLocalDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
                     current.customLocalDeviceName
                 } else {
-                    customLocalDeviceName?.trim()
-                        ?.takeIf { it.isNotEmpty() && it != current.defaultLocalDeviceName }
-                        ?: current.customLocalDeviceName
+                    AppUiSettings.normalizeCustomLocalDeviceName(
+                        rawName = customLocalDeviceName,
+                        defaultName = current.defaultLocalDeviceName,
+                    ) ?: current.customLocalDeviceName
                 },
                 fileSaveTreeUri = if (SettingField.FILE_SAVE_TREE_URI in dirtyFields) {
                     current.fileSaveTreeUri

@@ -366,7 +366,7 @@ class AppSettingsStore(
         if (snapshot.localDeviceName != null) {
             putNullableString(
                 KEY_LOCAL_DEVICE_NAME,
-                snapshot.localDeviceName.takeIf { it != defaultLocalDeviceName },
+                AppUiSettings.normalizeCustomLocalDeviceName(snapshot.localDeviceName, defaultLocalDeviceName),
             )
         }
         val picker = snapshot.picker
