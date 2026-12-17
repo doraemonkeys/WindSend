@@ -471,6 +471,62 @@ class FeedbackSessionTest {
     }
 
     @Test
+    fun menuCopyReportsSuccessAfterAnUnrelatedBarTimesOut() {
+        val read = CompletableDeferred<HistoryTextContent>()
+        val writes = mutableListOf<RemoteClip>()
+        val results = session(
+            readIncomingText = { read.await() },
+            clipboard = RemoteClipboard { clip, _ -> writes += clip; ClipboardWriteResult.WRITTEN },
+        )
+        val reply = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.NEWER_CLIP, "preview"))
+        results.showClipboardCompletion(AppCompletion.Clipboard("saved", peer.name, reply))
+        results.expire(results.feedback)
+        results.postFeedback(ActionFeedback(0L, "unrelated"))
+        val unrelated = checkNotNull(results.feedback)
+        assertNull(results.review)
+
+        results.copyInterrupted(results.interruptedCopies.single())
+        results.expire(unrelated)
+        assertNull(results.feedback)
+        read.complete(HistoryTextContent.Complete("full text"))
+
+        assertEquals(listOf(RemoteClip.Text("full text")), writes)
+        val message = results.feedback?.message as? FeedbackMessage.Clipboard
+        assertEquals("saved", message?.opId)
+        assertNull(message?.copyTarget)
+        assertTrue(results.interruptedCopies.isEmpty())
+        results.close()
+    }
+
+    @Test
+    fun selectedCopyReportsUnavailableTextWithoutReopeningItsDismissedBatch() {
+        val read = CompletableDeferred<HistoryTextContent>()
+        val results = session(readIncomingText = { read.await() })
+        val reply = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview"))
+        results.showCompletions(
+            listOf(
+                AppCompletion.Clipboard("saved", peer.name, reply),
+                file("failed", uploadFailure),
+                AppCompletion.Clipboard("latest", peer.name, ClipboardOutcome.Pushed),
+            ),
+            SaveDirectoryConfig(),
+        )
+        val batch = checkNotNull(results.feedback)
+        val review = checkNotNull(results.review)
+        assertEquals("upload", review.failures.single().diagnosticOpId)
+
+        results.copyInterrupted(review.copies.single())
+        results.dismiss(batch)
+        read.complete(HistoryTextContent.Unavailable)
+
+        assertEquals(FeedbackMessage.TextUnavailable, results.feedback?.message)
+        assertNull(results.feedback?.earlier)
+        assertNull(results.review)
+        assertTrue(results.interruptedCopies.isEmpty())
+        results.close()
+    }
+
+    @Test
     fun inFlightRecoveryCannotDismissOrReplaceANewerResult() {
         val read = CompletableDeferred<HistoryTextContent>()
         var reads = 0

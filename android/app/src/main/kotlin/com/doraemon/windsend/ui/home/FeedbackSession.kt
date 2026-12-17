@@ -134,7 +134,8 @@ internal class FeedbackSession(
     fun dismiss(entry: FeedbackEntry?) {
         if (entry == null || feedback !== entry) return
         current = null
-        pendingUpdate = null
+        // A selection starts a new action. Only a refresh depends on the bar staying visible.
+        if (pendingUpdate is Update.Refresh) pendingUpdate = null
     }
 
     fun expire(entry: FeedbackEntry?) {
