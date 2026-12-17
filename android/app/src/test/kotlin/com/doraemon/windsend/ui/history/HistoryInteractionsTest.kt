@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -244,6 +245,46 @@ class HistoryInteractionsTest {
                 null
             }
             assertSame(second, history.detail?.entry)
+        }
+    }
+
+    @Test
+    fun suspendedRefreshAndOldCallbacksCannotConsumeANewConfirmationForTheSameEntry() = runTest {
+        val pinned = first.copy(isPinned = true, pinOrder = 1.0)
+        val outcomes = listOf(Result.success(first), Result.success(null), Result.failure(IllegalStateException()))
+        for (create in confirmationFactories) {
+            for (outcome in outcomes) {
+                history.openFromList(first)
+                val original = requireNotNull(history.detail)
+                val stale = create(original)
+                history.show(stale)
+                val read = CompletableDeferred<TransferHistoryEntry?>()
+                val refresh = launch(start = CoroutineStart.UNDISPATCHED) {
+                    history.refreshDetail(original, emptyList()) { id ->
+                        assertEquals(first.id, id)
+                        read.await()
+                    }
+                }
+                assertTrue(refresh.isActive)
+
+                // A notification can reopen the same ID while an off-page read is still in flight.
+                val request = Lookup.Incoming("first")
+                history.show(request)
+                history.resolveIncoming(request) { pinned }
+                val replacement = create(requireNotNull(history.detail))
+                history.show(replacement)
+                read.completeWith(outcome)
+                refresh.join()
+
+                assertFalse(history.dismiss(stale))
+                history.confirm(stale) { error("Old dialog committed against the new opening") }
+                assertSame(replacement, history.current)
+                assertSame(pinned, replacement.entry)
+                var committed: TransferHistoryEntry? = null
+                history.confirm(replacement) { committed = it }
+                assertSame(pinned, committed)
+                assertSame(Browsing, history.current)
+            }
         }
     }
 

@@ -53,16 +53,36 @@ class HistoryDialogTest {
 
     @Test
     fun openingAnotherNotificationReplacesDeleteConfirmationAndDetail() = withDetail {
+        replaceDuringConfirmation(R.string.history_action_delete, app.getString(R.string.history_delete_title))
+    }
+
+    @Test
+    fun openingAnotherNotificationReplacesSingleDeviceConfirmationAndDetail() = withDetail(PEER) {
+        replaceDuringConfirmation(R.string.history_action_resend, app.getString(R.string.history_resend_confirm_title, PEER))
+    }
+
+    @Test
+    fun openingAnotherNotificationReplacesDevicePickerAndDetail() = withDetail(PEER, "Laptop") {
+        replaceDuringConfirmation(R.string.history_action_resend, app.getString(R.string.history_resend_select_device))
+    }
+
+    private suspend fun SelectionDevice.replaceDuringConfirmation(action: Int, title: String) {
         val history = app.appGraph.transferHistory
         val opId = UUID.randomUUID().toString()
         val replacement = "Replacement $opId"
         history.recordTextAsync(HistoryDirection.INCOMING, "other", "Other", replacement, opId)
         val entry = checkNotNull(history.incomingResult(opId))
         try {
-            awaitText(app.getString(R.string.history_action_delete)).clickButton()
-            awaitText(app.getString(R.string.history_delete_title))
+            awaitText(app.getString(action)).clickButton()
+            awaitText(app.getString(R.string.common_cancel), title)
             app.startActivity(MainActivity.createHistoryIntent(app, opId))
-            awaitText(replacement, app.getString(R.string.history_detail_content))
+            val content = app.getString(R.string.history_detail_content)
+            awaitText(replacement, content)
+
+            // Reopen the same action to check which sheet now owns its cancellation.
+            cancelFromDetail(action, title)
+            awaitText(replacement, content)
+            assertNotNull(history.getEntryById(entry.id))
         } finally {
             history.deleteEntry(entry.id)
         }
