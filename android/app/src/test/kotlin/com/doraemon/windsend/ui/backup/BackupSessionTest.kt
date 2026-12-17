@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.backup
 
 import com.doraemon.windsend.R
+import com.doraemon.windsend.backup.AndroidBackupDocumentStore
 import com.doraemon.windsend.backup.BackupArchive
 import com.doraemon.windsend.backup.BackupContents
 import com.doraemon.windsend.backup.BackupDeviceStore
@@ -135,6 +136,44 @@ class BackupSessionTest {
                     it.fields["errorType"] == "UnsupportedBackup"
             },
         )
+    }
+
+    @Test
+    fun nonContentUriAndStreamFailuresMapToStorageErrorsRatherThanInvalidBackup() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+
+        // Fallback pickers returning file:// must report a read error, never "invalid or damaged backup".
+        val fileUri = "file:///storage/emulated/0/Download/WindSend-secret.json"
+        session.open(fileUri)
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_read_error, session.error?.messageRes)
+        assertNotNull(session.error?.opId)
+        val securityReadEvent = diagnostics.recentEvents().last { it.event == "backup.restore.read.failed" }
+        assertEquals("SecurityException", securityReadEvent.fields["errorType"])
+        assertNull(securityReadEvent.fields["reason"])
+        assertTrue(securityReadEvent.fields.values.none { "WindSend-secret" in it || "file://" in it })
+
+        // Missing or unreadable content:// streams also map to backup_read_error.
+        session.open("content://backup/missing")
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_read_error, session.error?.messageRes)
+        assertNotNull(session.error?.opId)
+        val ioReadEvent = diagnostics.recentEvents().last { it.event == "backup.restore.read.failed" }
+        assertEquals("IOException", ioReadEvent.fields["errorType"])
+
+        // Rejecting a non-content:// save target scrubs pending bytes and reports backup_write_error.
+        session.updateEncrypt(false)
+        session.prepare(hasExportableDevices = true)
+        val pendingBytes = (session.step as BackupStep.Save).bytes
+        session.save(fileUri)
+        assertEquals(BackupStep.Start, session.step)
+        assertTrue(pendingBytes.all { it == 0.toByte() })
+        assertEquals(R.string.backup_write_error, session.error?.messageRes)
+        assertNotNull(session.error?.opId)
+        val writeEvent = diagnostics.recentEvents().last { it.event == "backup.export.write.failed" }
+        assertEquals("SecurityException", writeEvent.fields["errorType"])
     }
 
     @Test
@@ -435,10 +474,13 @@ class BackupSessionTest {
         val deleted = mutableListOf<String>()
         var failWrite = false
 
-        override fun openInput(uri: String): InputStream =
-            ByteArrayInputStream(files[uri] ?: throw IOException("Missing $uri"))
+        override fun openInput(uri: String): InputStream {
+            AndroidBackupDocumentStore.ensureContentScheme(uriSchemeOrNull(uri))
+            return ByteArrayInputStream(files[uri] ?: throw IOException("Missing $uri"))
+        }
 
         override fun openOutput(uri: String): OutputStream {
+            AndroidBackupDocumentStore.ensureContentScheme(uriSchemeOrNull(uri))
             if (failWrite) throw IOException("Read-only target")
             return object : ByteArrayOutputStream() {
                 override fun close() {
@@ -451,6 +493,9 @@ class BackupSessionTest {
         override fun deleteBestEffort(uri: String) {
             deleted.add(uri)
         }
+
+        private fun uriSchemeOrNull(uri: String): String? =
+            uri.indexOf(':').takeIf { it > 0 }?.let { uri.substring(0, it) }
     }
 
     companion object {

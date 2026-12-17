@@ -271,6 +271,16 @@ class BackupServiceTest {
         assertTrue(settingsFailure is IOException)
     }
 
+    @Test
+    fun contentSchemeGuardAcceptsContentAndRejectsOtherSchemesWithSecurityException() {
+        AndroidBackupDocumentStore.ensureContentScheme("content")
+        for (rejected in listOf("file", "CONTENT", "android.resource", "", null)) {
+            val failure = runCatching { AndroidBackupDocumentStore.ensureContentScheme(rejected) }.exceptionOrNull()
+            assertTrue("Expected SecurityException for scheme=$rejected, got $failure", failure is SecurityException)
+            assertEquals("Unsupported backup URI scheme", failure?.message)
+        }
+    }
+
     private class FakeDocumentStore : BackupDocumentStore {
         val files = mutableMapOf<String, ByteArray>()
         val deleted = mutableListOf<String>()

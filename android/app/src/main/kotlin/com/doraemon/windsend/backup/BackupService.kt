@@ -1,6 +1,7 @@
 package com.doraemon.windsend.backup
 
 import android.content.ContentResolver
+import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import com.doraemon.windsend.BuildConfig
@@ -48,14 +49,12 @@ internal class AndroidBackupDocumentStore(
     private val resolver: ContentResolver,
 ) : BackupDocumentStore {
     override fun openInput(uri: String): InputStream {
-        val parsed = uri.toUri()
-        require(parsed.scheme == ContentResolver.SCHEME_CONTENT)
+        val parsed = parseContentUri(uri)
         return resolver.openInputStream(parsed) ?: throw IOException("Unable to open backup input stream")
     }
 
     override fun openOutput(uri: String): OutputStream {
-        val parsed = uri.toUri()
-        require(parsed.scheme == ContentResolver.SCHEME_CONTENT)
+        val parsed = parseContentUri(uri)
         return resolver.openOutputStream(parsed, "wt") ?: throw IOException("Unable to open backup output stream")
     }
 
@@ -63,6 +62,18 @@ internal class AndroidBackupDocumentStore(
         val parsed = uri.toUri()
         if (parsed.scheme != ContentResolver.SCHEME_CONTENT) return
         runCatching { DocumentsContract.deleteDocument(resolver, parsed) }
+    }
+
+    private fun parseContentUri(uri: String): Uri = uri.toUri().also { ensureContentScheme(it.scheme) }
+
+    companion object {
+        internal fun ensureContentScheme(scheme: String?) {
+            // Reject non-content URIs at the trust boundary so pickers returning file://
+            // map to storage read/write errors rather than "invalid or damaged backup".
+            if (scheme != ContentResolver.SCHEME_CONTENT) {
+                throw SecurityException("Unsupported backup URI scheme")
+            }
+        }
     }
 }
 
