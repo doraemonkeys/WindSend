@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -146,6 +147,12 @@ internal fun MainAppContent(
         }
     } else {
         null
+    }
+    if (backupSession != null) {
+        val backupIsForeground = route is AppRoute.Backup
+        SideEffect {
+            backupSession.setRouteForeground(backupIsForeground)
+        }
     }
     val entry = results.feedback
     // A history deletion can withdraw a single action without replacing the entry.

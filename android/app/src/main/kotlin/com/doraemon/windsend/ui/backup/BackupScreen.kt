@@ -62,6 +62,7 @@ import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
 import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 import com.doraemon.windsend.ui.theme.scaffoldTopBarColors
+import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -88,10 +89,15 @@ internal fun BackupScreen(
     val exportableDeviceCount = readyDevices?.size ?: 0
     val step = session.step
     val progress = session.progress
-    val busy = progress != null || step is BackupStep.Save
+    val working = session.isWorking
+    val awaitingSave = session.isAwaitingSavePicker
+    val busy = working || awaitingSave
     val back = {
-        if (!busy) {
-            if (step is BackupStep.Unlock || step is BackupStep.Review) session.reset() else onBack()
+        when {
+            working -> Unit
+            awaitingSave -> session.cancelSave()
+            step is BackupStep.Unlock || step is BackupStep.Review -> session.reset()
+            else -> onBack()
         }
     }
     // BackupSession stays alive while covered by Diagnostics or History, so only the foreground
@@ -100,6 +106,15 @@ internal fun BackupScreen(
         enabled = isCurrentRoute && (busy || step is BackupStep.Unlock || step is BackupStep.Review),
         onBack = back,
     )
+
+    var showSaveCancelAction by remember { mutableStateOf(false) }
+    LaunchedEffect(awaitingSave, step) {
+        showSaveCancelAction = false
+        if (awaitingSave) {
+            delay(SAVE_CANCEL_ACTION_DELAY_MS)
+            showSaveCancelAction = true
+        }
+    }
 
     LaunchedEffect(isCurrentRoute, step) {
         if (isCurrentRoute && step is BackupStep.Save && session.consumeSavePickerLaunch(step)) {
@@ -120,7 +135,7 @@ internal fun BackupScreen(
                 colors = scaffoldTopBarColors(),
                 title = { Text(stringResource(if (step is BackupStep.Review) R.string.backup_review else R.string.backup_title)) },
                 navigationIcon = {
-                    IconButton(enabled = !busy, onClick = back) {
+                    IconButton(enabled = !working, onClick = back) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.common_back))
                     }
                 },
@@ -210,6 +225,11 @@ internal fun BackupScreen(
                             ) {
                                 CircularProgressIndicator()
                                 Text(stringResource(progress ?: R.string.backup_destination))
+                                if (awaitingSave && showSaveCancelAction) {
+                                    TextButton(onClick = session::cancelSave) {
+                                        Text(stringResource(R.string.common_cancel))
+                                    }
+                                }
                             }
                         }
                     }
@@ -442,6 +462,10 @@ private fun PasswordField(
 }
 
 private const val BUSY_SCRIM_ALPHA: Float = 0.32f
+// Delay revealing the scrim's cancel button so normal CreateDocument launches never flash
+// a height jump before the system picker covers the screen, while dropped or stalled pickers
+// still present an immediate escape hatch once visible.
+private const val SAVE_CANCEL_ACTION_DELAY_MS: Long = 600L
 
 internal data class PlainBackupWarning(
     @param:StringRes val messageRes: Int,

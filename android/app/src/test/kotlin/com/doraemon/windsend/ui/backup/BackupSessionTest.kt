@@ -19,13 +19,17 @@ import com.doraemon.windsend.runtime.PortableSettings
 import com.doraemon.windsend.runtime.SettingsRestoreResult
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.coroutines.CoroutineContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -57,6 +61,7 @@ class BackupSessionTest {
         assertTrue(session.consumeSavePickerLaunch(saveStep))
         assertFalse(session.consumeSavePickerLaunch(saveStep))
         val preparedBytes = saveStep.bytes
+        val prepareOpId = diagnostics.recentEvents().last { it.event == "backup.export.prepare.started" }.opId
         session.save(null)
 
         assertEquals(BackupStep.Start, session.step)
@@ -64,6 +69,9 @@ class BackupSessionTest {
         assertFalse(session.includeSettings)
         assertEquals("strong-pass", session.exportPassword)
         assertEquals("strong-pass", session.exportConfirmation)
+        val cancelEvent = diagnostics.recentEvents().last { it.event == "backup.export.write.cancelled" }
+        assertEquals(prepareOpId, cancelEvent.opId)
+        assertEquals("picker", cancelEvent.fields["reason"])
 
         // Write failure cleans up the empty document, preserves form, and surfaces error with opId.
         docs.failWrite = true
@@ -373,6 +381,8 @@ class BackupSessionTest {
         session.prepare(hasExportableDevices = true)
         session.open("content://backup/other")
         session.save("content://backup/orphan")
+        session.cancelSave()
+        session.setRouteForeground(false)
         session.unlock()
         session.confirm(plan)
         session.pickerFallback("android.intent.action.GET_CONTENT", IOException("unavailable"))
@@ -427,12 +437,181 @@ class BackupSessionTest {
         assertEquals(countAfterCancel, diagnostics.recentEvents().size)
     }
 
+    @Test
+    fun cancelSaveScrubsBufferPreservesDraftClearsOpIdAndSilentlyCleansUpLatePickerResult() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+
+        session.updateIncludeSettings(false)
+        session.updateExportPassword("strong-pass")
+        session.updateExportConfirmation("strong-pass")
+        session.prepare(hasExportableDevices = true)
+
+        val saveStep = session.step as BackupStep.Save
+        val preparedBytes = saveStep.bytes
+        assertTrue(session.isAwaitingSavePicker)
+        assertFalse(session.isWorking)
+        assertTrue(session.consumeSavePickerLaunch(saveStep))
+        val cancelledOpId = diagnostics.recentEvents().last { it.event == "backup.export.prepare.started" }.opId
+        assertNotNull(cancelledOpId)
+
+        session.cancelSave()
+
+        assertEquals(BackupStep.Start, session.step)
+        assertFalse(session.isAwaitingSavePicker)
+        assertTrue(preparedBytes.all { it == 0.toByte() })
+        assertFalse(session.includeSettings)
+        assertEquals("strong-pass", session.exportPassword)
+        assertEquals("strong-pass", session.exportConfirmation)
+        val cancelEvent = diagnostics.recentEvents().last { it.event == "backup.export.write.cancelled" }
+        assertEquals(cancelledOpId, cancelEvent.opId)
+        assertEquals("user", cancelEvent.fields["reason"])
+
+        // Clearing operationId ensures a subsequent picker failure gets a fresh correlation ID.
+        session.pickerFailed(IOException("picker unavailable"))
+        assertNotNull(session.error?.opId)
+        assertNotEquals(cancelledOpId, session.error?.opId)
+        session.dismissError()
+
+        // A late CreateDocument result from the already-cancelled picker must delete the empty file
+        // silently instead of showing a misleading "app restarted" interruption dialog.
+        session.save("content://backup/late-after-cancel")
+        assertNull(session.error)
+        assertEquals(listOf("content://backup/late-after-cancel"), docs.deleted)
+        val lateEvent = diagnostics.recentEvents().last { it.event == "backup.export.write.late_result_discarded" }
+        assertNull(lateEvent.opId)
+
+        // Resetting savePickerLaunchedFor allows a new export attempt to launch normally.
+        session.prepare(hasExportableDevices = true)
+        val retrySave = session.step as BackupStep.Save
+        assertTrue(session.consumeSavePickerLaunch(retrySave))
+    }
+
+    @Test
+    fun coveringRouteCancelsPendingSaveAndDiscardsBackgroundPrepareWithoutAutoLaunch() {
+        val docs = MemoryDocumentStore()
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(docs = docs, diagnostics = diagnostics)
+
+        session.updateIncludeSettings(false)
+        session.updateExportPassword("keep-draft")
+        session.updateExportConfirmation("keep-draft")
+        session.prepare(hasExportableDevices = true)
+        val saveStep = session.step as BackupStep.Save
+        val preparedBytes = saveStep.bytes
+        assertTrue(session.consumeSavePickerLaunch(saveStep))
+
+        session.setRouteForeground(false)
+
+        assertEquals(BackupStep.Start, session.step)
+        assertFalse(session.isAwaitingSavePicker)
+        assertTrue(preparedBytes.all { it == 0.toByte() })
+        assertFalse(session.includeSettings)
+        assertEquals("keep-draft", session.exportPassword)
+        assertEquals("keep-draft", session.exportConfirmation)
+        val coveredCancel = diagnostics.recentEvents().last { it.event == "backup.export.write.cancelled" }
+        assertEquals("route_covered", coveredCancel.fields["reason"])
+
+        session.save("content://backup/late-after-cover")
+        assertNull(session.error)
+        assertEquals(listOf("content://backup/late-after-cover"), docs.deleted)
+
+        session.setRouteForeground(true)
+        assertEquals(BackupStep.Start, session.step)
+
+        // Covering Backup while prepare() is still running (beyond the 200ms exit transition)
+        // must discard the prepared bytes as soon as prepare() finishes so returning never pops up a picker.
+        val bgDiagnostics = DiagnosticRecorder()
+        val gate = CompletableDeferred<Unit>()
+        val bgSession = createSession(docs = docs, diagnostics = bgDiagnostics, awaitDevicesGate = gate)
+        bgSession.updateExportPassword("bg-pass")
+        bgSession.updateExportConfirmation("bg-pass")
+        bgSession.prepare(hasExportableDevices = true)
+        assertEquals(R.string.backup_preparing, bgSession.progress)
+        assertTrue(bgSession.isWorking)
+        assertFalse(bgSession.isAwaitingSavePicker)
+
+        bgSession.setRouteForeground(false)
+        gate.complete(Unit)
+
+        assertEquals(BackupStep.Start, bgSession.step)
+        assertNull(bgSession.progress)
+        assertFalse(bgSession.isAwaitingSavePicker)
+        assertEquals("bg-pass", bgSession.exportPassword)
+        assertEquals("bg-pass", bgSession.exportConfirmation)
+        val bgEvents = bgDiagnostics.recentEvents()
+        val started = bgEvents.single { it.event == "backup.export.prepare.started" }
+        val completed = bgEvents.single { it.event == "backup.export.prepare.completed" }
+        val cancelled = bgEvents.single { it.event == "backup.export.write.cancelled" }
+        assertNotNull(started.opId)
+        assertEquals(started.opId, completed.opId)
+        assertEquals(started.opId, cancelled.opId)
+        assertEquals("route_covered", cancelled.fields["reason"])
+
+        bgSession.pickerFailed(IOException("later failure"))
+        assertNotEquals(started.opId, bgSession.error?.opId)
+
+        bgSession.setRouteForeground(true)
+        assertEquals(BackupStep.Start, bgSession.step)
+
+        // Returning to Backup before prepare() finishes allows the export to proceed normally.
+        val returnGate = CompletableDeferred<Unit>()
+        val returnSession = createSession(docs = docs, awaitDevicesGate = returnGate)
+        returnSession.updateEncrypt(false)
+        returnSession.prepare(hasExportableDevices = true)
+        returnSession.setRouteForeground(false)
+        returnSession.setRouteForeground(true)
+        returnGate.complete(Unit)
+        val readySave = returnSession.step as BackupStep.Save
+        assertTrue(returnSession.isAwaitingSavePicker)
+        assertTrue(returnSession.consumeSavePickerLaunch(readySave))
+    }
+
+    @Test
+    fun inFlightWriteIgnoresCancelSaveRouteCoverAndNullCallback() {
+        val docs = MemoryDocumentStore()
+        val manualIo = ManualDispatcher()
+        val session = createSession(docs = docs, ioDispatcher = manualIo)
+
+        session.updateEncrypt(false)
+        session.prepare(hasExportableDevices = true)
+        manualIo.drain()
+        val saveStep = session.step as BackupStep.Save
+        assertTrue(session.isAwaitingSavePicker)
+        assertTrue(session.consumeSavePickerLaunch(saveStep))
+
+        session.save("content://backup/in-flight")
+        assertEquals(R.string.backup_writing, session.progress)
+        assertTrue(session.isWorking)
+        assertFalse(session.isAwaitingSavePicker)
+        assertFalse(session.consumeSavePickerLaunch(saveStep))
+
+        // Cancel, route-cover, and stray null picker callbacks must never zero bytes mid-write.
+        session.cancelSave()
+        session.setRouteForeground(false)
+        session.save(null)
+        assertTrue(session.step === saveStep)
+        assertEquals(R.string.backup_writing, session.progress)
+        assertTrue(saveStep.bytes.any { it != 0.toByte() })
+
+        manualIo.drain()
+        assertEquals(BackupStep.Start, session.step)
+        assertNull(session.progress)
+        assertEquals(BackupNotice.Exported, session.notice)
+        assertTrue(saveStep.bytes.all { it == 0.toByte() })
+        val written = docs.files["content://backup/in-flight"]
+        assertNotNull(written)
+        assertTrue(BackupArchive.read(ByteArrayInputStream(written!!)) is BackupArchive.Plain)
+    }
+
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
         localeRefreshError: Throwable? = null,
         awaitDevicesGate: CompletableDeferred<Unit>? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     ): BackupSession {
         val service = BackupService(
             documents = docs,
@@ -464,9 +643,23 @@ class BackupSessionTest {
             service = service,
             diagnostics = diagnostics,
             mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = ioDispatcher,
             cryptoDispatcher = Dispatchers.Unconfined,
         )
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun drain() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
     }
 
     private class MemoryDocumentStore : BackupDocumentStore {

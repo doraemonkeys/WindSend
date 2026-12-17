@@ -80,6 +80,8 @@ internal class BackupSession(
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private var operationId: String? = null
     private var savePickerLaunchedFor: BackupStep.Save? = null
+    private var routeForeground: Boolean = true
+    private var discardedLaunchedSavePickers: Int = 0
     var step by mutableStateOf<BackupStep>(BackupStep.Start)
         private set
     var notice by mutableStateOf<BackupNotice?>(null)
@@ -145,13 +147,44 @@ internal class BackupSession(
 
     // Reattaching to an open system picker after rotation must not create a second document.
     fun consumeSavePickerLaunch(saveStep: BackupStep.Save): Boolean {
-        if (!scope.isActive || step !== saveStep || savePickerLaunchedFor === saveStep) return false
+        if (!scope.isActive || !routeForeground || progress != null || step !== saveStep || savePickerLaunchedFor === saveStep) {
+            return false
+        }
         savePickerLaunchedFor = saveStep
         return true
     }
 
+    val isWorking: Boolean
+        get() = progress != null
+
+    val isAwaitingSavePicker: Boolean
+        get() = progress == null && step is BackupStep.Save
+
     private val isBusy: Boolean
-        get() = progress != null || step is BackupStep.Save
+        get() = isWorking || step is BackupStep.Save
+
+    // MainAppContent retains this session across covering History/Diagnostics routes even after
+    // BackupScreen leaves composition, so route visibility must be synced at the host boundary.
+    fun setRouteForeground(foreground: Boolean) {
+        if (!scope.isActive || routeForeground == foreground) return
+        routeForeground = foreground
+        if (!foreground && isAwaitingSavePicker) {
+            discardPendingSave(
+                pending = step as BackupStep.Save,
+                reason = SAVE_CANCEL_REASON_ROUTE_COVERED,
+                pickerReturned = false,
+            )
+        }
+    }
+
+    fun cancelSave() {
+        if (!scope.isActive || !isAwaitingSavePicker) return
+        discardPendingSave(
+            pending = step as BackupStep.Save,
+            reason = SAVE_CANCEL_REASON_USER,
+            pickerReturned = false,
+        )
+    }
 
     fun prepare(hasExportableDevices: Boolean) {
         if (!scope.isActive || isBusy) return
@@ -178,6 +211,14 @@ internal class BackupSession(
         if (!scope.isActive) return
         val pending = step as? BackupStep.Save
         if (pending == null) {
+            if (discardedLaunchedSavePickers > 0) {
+                discardedLaunchedSavePickers--
+                if (uri != null) {
+                    record("export.write.late_result_discarded", opId = null)
+                    scope.launch(ioDispatcher) { service.deleteDocumentBestEffort(uri) }
+                }
+                return
+            }
             // The OS may have killed the process while CreateDocument was open and returned a
             // fresh empty document URI to a new session. Clean it up and tell the user clearly.
             if (uri != null) {
@@ -190,12 +231,14 @@ internal class BackupSession(
             }
             return
         }
+        if (progress != null) return
         if (uri == null) {
             // Cancelling the destination picker discards only the prepared buffer, never the form.
-            pending.bytes.fill(0)
-            savePickerLaunchedFor = null
-            step = BackupStep.Start
-            record("export.write.cancelled")
+            discardPendingSave(
+                pending = pending,
+                reason = SAVE_CANCEL_REASON_PICKER,
+                pickerReturned = true,
+            )
             return
         }
         runStep("export.write", R.string.backup_writing, R.string.backup_write_error, workDispatcher = ioDispatcher) {
@@ -305,6 +348,18 @@ internal class BackupSession(
         scope.launch {
             try {
                 val transition = withContext(workDispatcher) { action() }
+                val pendingSave = transition.step as? BackupStep.Save
+                if (pendingSave != null && !routeForeground) {
+                    record("$event.completed")
+                    // Another route covered Backup while preparation was running; scrub the buffer
+                    // immediately so returning never springs an unexpected system save picker.
+                    discardPendingSave(
+                        pending = pendingSave,
+                        reason = SAVE_CANCEL_REASON_ROUTE_COVERED,
+                        pickerReturned = false,
+                    )
+                    return@launch
+                }
                 if (step is BackupStep.Save && transition.step !== step) {
                     savePickerLaunchedFor = null
                 }
@@ -389,6 +444,7 @@ internal class BackupSession(
         scope.cancel()
         (step as? BackupStep.Save)?.bytes?.fill(0)
         savePickerLaunchedFor = null
+        discardedLaunchedSavePickers = 0
         exportPassword = ""
         exportConfirmation = ""
         unlockPassword = ""
@@ -401,7 +457,27 @@ internal class BackupSession(
         }
     }
 
-    private fun record(event: String, fields: Map<String, String> = emptyMap(), failure: Throwable? = null) {
+    private fun discardPendingSave(
+        pending: BackupStep.Save,
+        reason: String,
+        pickerReturned: Boolean,
+    ) {
+        if (!pickerReturned && savePickerLaunchedFor === pending) {
+            discardedLaunchedSavePickers++
+        }
+        pending.bytes.fill(0)
+        savePickerLaunchedFor = null
+        step = BackupStep.Start
+        record("export.write.cancelled", fields = mapOf("reason" to reason))
+        operationId = null
+    }
+
+    private fun record(
+        event: String,
+        fields: Map<String, String> = emptyMap(),
+        failure: Throwable? = null,
+        opId: String? = operationId,
+    ) {
         // Parser and provider exception messages can contain credentials or private document paths.
         val eventFields = if (failure == null) {
             fields
@@ -416,8 +492,14 @@ internal class BackupSession(
             level = if (failure == null) DiagnosticLevel.INFO else DiagnosticLevel.ERROR,
             stage = DiagnosticStage.STORAGE,
             event = "backup.$event",
-            opId = operationId,
+            opId = opId,
             fields = eventFields,
         )
+    }
+
+    private companion object {
+        const val SAVE_CANCEL_REASON_USER = "user"
+        const val SAVE_CANCEL_REASON_PICKER = "picker"
+        const val SAVE_CANCEL_REASON_ROUTE_COVERED = "route_covered"
     }
 }
