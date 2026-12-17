@@ -1,6 +1,7 @@
 package com.doraemon.windsend.ui.backup
 
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,8 +33,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
+import com.doraemon.windsend.backup.BackupContents
 import com.doraemon.windsend.backup.ConflictPolicy
 import com.doraemon.windsend.backup.RestorePlan
+import com.doraemon.windsend.backup.RestoreSelection
 import com.doraemon.windsend.backup.plan
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.history.HistoryRetentionPolicy
@@ -190,9 +193,9 @@ internal fun RestorePreview(
             if (backup.devices.isNotEmpty()) {
                 Text(stringResource(R.string.backup_counts, plan.added, plan.updated.size, plan.skipped))
             }
-            if (!plan.canApply && selection.ids.isNotEmpty() && plan.skipped > 0) {
+            restoreAllSkippedHintOrNull(backup, selection, plan)?.let { hintRes ->
                 Text(
-                    text = stringResource(R.string.backup_all_skipped_hint),
+                    text = stringResource(hintRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -342,4 +345,15 @@ internal fun resolveCustomPickerPreview(
         displayLabel = packageName,
         showMissingWarning = probeState.packageName == packageName,
     )
+}
+
+@StringRes
+internal fun restoreAllSkippedHintOrNull(
+    backup: BackupContents,
+    selection: RestoreSelection,
+    plan: RestorePlan,
+): Int? = when {
+    plan.canApply || selection.ids.isEmpty() || plan.skipped <= 0 -> null
+    backup.settings != null -> R.string.backup_all_skipped_hint
+    else -> R.string.backup_all_skipped_devices_only_hint
 }

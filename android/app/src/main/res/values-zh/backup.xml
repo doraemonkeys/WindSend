@@ -38,6 +38,7 @@
     <string name="backup_rename">同名，将改为「%1$s」</string>
     <string name="backup_counts">新增 %1$d 台，更新 %2$d 台，跳过 %3$d 台</string>
     <string name="backup_all_skipped_hint">所选设备均已存在。开启「更新已有设备」或勾选应用设置后再恢复。</string>
+    <string name="backup_all_skipped_devices_only_hint">所选设备均已存在。开启「更新已有设备」后再恢复。</string>
     <string name="backup_summary_device_name">本机名称 · %1$s</string>
     <string name="backup_summary_appearance">外观 · %1$s · %2$s</string>
     <string name="backup_summary_language">语言 · %1$s</string>

@@ -38,6 +38,7 @@
     <string name="backup_rename">Name in use. Will save as “%1$s”</string>
     <string name="backup_counts">New %1$d · Updated %2$d · Skipped %3$d</string>
     <string name="backup_all_skipped_hint">All selected devices already exist. Enable “Update existing devices” or select app settings to restore.</string>
+    <string name="backup_all_skipped_devices_only_hint">All selected devices already exist. Enable “Update existing devices” to restore.</string>
     <string name="backup_summary_device_name">Device name · %1$s</string>
     <string name="backup_summary_appearance">Appearance · %1$s · %2$s</string>
     <string name="backup_summary_language">Language · %1$s</string>
