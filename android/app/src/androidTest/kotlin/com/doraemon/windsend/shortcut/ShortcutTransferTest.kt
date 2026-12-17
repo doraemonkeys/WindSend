@@ -5,14 +5,17 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
+import androidx.test.platform.app.InstrumentationRegistry
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
@@ -109,58 +112,49 @@ class ShortcutTransferTest {
     }
 
     @Test
-    fun homeDuringFileTransferDeliversExactlyOneBackgroundResult() = withShortcutDevice {
-        val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
-        check(manager.areNotificationsEnabled()) { "Grant notifications when installing the debug APK" }
-        val existing = manager.activeNotifications.associate { it.key to it.postTime }
-        fun newResults() = manager.activeNotifications.filter {
-            it.notification.category == Notification.CATEGORY_STATUS && existing[it.key] != it.postTime
-        }
-        val fetch = pausedDownload { opId ->
-            copyText("keep local text")
-            check(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            event(opId, "shortcut.handed_off")
-        }
-        val route = event(fetch, "completion.routed")
-        val transferId = checkNotNull(event(fetch, "shortcut.transfer").fields["transferId"])
-        assertEquals("PROTECTED", event(fetch, "shortcut.background").fields["result"])
-        assertEquals("notification", route.fields["destination"])
-        assertEquals(transferId, route.fields["transferId"])
-        val saved = verifySaved(fetch, fileBytes)
-        await("completion notification") { newResults().firstOrNull() }
-        try {
-            assertEquals(1, newResults().size)
-            assertEquals(1, events(fetch, "completion.routed").size)
-            assertTrue(events(fetch, "shortcut.finished").isEmpty())
-            val graph = (context.applicationContext as WindSendApplication).appGraph
-            assertTrue(graph.copyRecovery.items.any { it.target.opId == fetch })
-            assertTrue(graph.transferHistory.deleteEntry(history(fetch).id))
-            assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
-            val bytes = checkNotNull(context.contentResolver.openInputStream(saved)).use { it.readBytes() }
-            assertArrayEquals(fileBytes, bytes)
-        } finally {
-            newResults().forEach { manager.cancel(it.tag, it.id) }
-        }
+    fun homeDuringFileTransferDeliversExactlyOneBackgroundResult() = withBackgroundFile { fetch, saved ->
+        val graph = (context.applicationContext as WindSendApplication).appGraph
+        assertTrue(graph.transferHistory.deleteEntry(history(fetch).id))
+        assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
+        val bytes = checkNotNull(context.contentResolver.openInputStream(saved)).use { it.readBytes() }
+        assertArrayEquals(fileBytes, bytes)
     }
 
     @Test
-    fun backgroundFileRecoversFromHistoryWithoutAnotherTransfer() = withShortcutDevice {
+    fun backgroundFileRecoversFromHomeWithoutAnotherTransfer() = withBackgroundFile { fetch, saved ->
         val app = context.applicationContext as WindSendApplication
-        val graph = app.appGraph
-        val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
-        val newer = "protected during background download"
-        val fetch = pausedDownload { opId ->
-            copyText(newer)
-            check(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            event(opId, "shortcut.handed_off")
+        val original = history(fetch)
+        val recovery = app.appGraph.copyRecovery
+        val ui = SelectionDevice(app, instrumentation.uiAutomation)
+        val home = Intent.makeMainActivity(ComponentName(context, MainActivity::class.java))
+        context.startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        awaitHome()
+        // Without notifications the current bar temporarily owns the action. Let the real
+        // timeout return it to the menu so both paths exercise the same explicit gesture.
+        if (event(fetch, "completion.routed").fields["destination"] == "foreground_queue") {
+            awaitHomeFileActions(copyAvailable = true)
+            await("pending copy after the bar expires") { recovery.items.singleOrNull { it.target.opId == fetch } }
         }
-        val destination = event(fetch, "completion.routed").fields["destination"]
-        assertEquals(if (manager.areNotificationsEnabled()) "notification" else "foreground_queue", destination)
-        val saved = verifySaved(fetch, fileBytes)
-        val requests = peer.downloadRequests.toList()
-        assertTrue(graph.copyRecovery.items.any { it.target.opId == fetch })
-        val originalRow = history(fetch)
-        assertEquals(saved.toString(), originalRow.standaloneDownload?.locationUri)
+        val count = recovery.items.size
+        ui.tap(ui.awaitDescription(context.getString(R.string.home_more_options)))
+        ui.tap(ui.awaitText(context.resources.getQuantityString(R.plurals.feedback_review_copies, count, count)))
+        val title = context.getString(R.string.feedback_earlier_copies)
+        ui.awaitText(checkNotNull(original.standaloneDownload).displayName, title)
+        val copy = ui.awaitText(context.getString(R.string.history_action_copy), title)
+        assertEquals(PROTECTED_TEXT, clipboardItem().text.toString())
+        ui.tap(copy)
+        await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
+        assertEquals("review", event(fetch, "clipboard.recovery.started").fields["entry"])
+        assertEquals("FILE", event(fetch, "clipboard.recovery.publish").fields["outcome"])
+        assertEquals(1, events(fetch, "clipboard.recovery.publish").size)
+        assertTrue(recovery.items.none { it.target.opId == fetch })
+        assertEquals(original.id, history(fetch).id)
+    }
+
+    @Test
+    fun backgroundFileRecoversFromHistoryWithoutAnotherTransfer() = withBackgroundFile { fetch, saved ->
+        val app = context.applicationContext as WindSendApplication
+        val original = history(fetch)
         // Keep the launcher action and category so ActivityScenario tracks this singleTask
         // window after onNewIntent replaces its intent.
         context.startActivity(MainActivity.createHistoryIntent(context, fetch).apply {
@@ -176,16 +170,61 @@ class ShortcutTransferTest {
             await("local download on clipboard") { clipboardItem().uri?.takeIf { it == saved } }
             ui.awaitText(context.getString(R.string.history_copied_file))
         }
-        copyFromDetail(newer)
-        assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
+        copyFromDetail(PROTECTED_TEXT)
+        assertTrue(app.appGraph.copyRecovery.items.none { it.target.opId == fetch })
         assertDialogLabelFits(R.string.history_action_resend)
         // A successful recovery retires the offer, but history must remain reusable.
         val replacement = "another local copy"
         copyText(replacement)
         copyFromDetail(replacement)
-        assertEquals(originalRow.id, history(fetch).id)
-        assertEquals(requests, peer.downloadRequests)
-        assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+        assertEquals(original.id, history(fetch).id)
+        assertEquals(2, events(fetch, "clipboard.recovery.publish").size)
+    }
+
+    private fun withBackgroundFile(verify: suspend ShortcutDevice.(opId: String, saved: Uri) -> Unit) = withShortcutDevice {
+        val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+        val enabled = InstrumentationRegistry.getArguments().getString("notificationsEnabled", "true").toBooleanStrict()
+        assertEquals("Check POST_NOTIFICATIONS before starting instrumentation", enabled, manager.areNotificationsEnabled())
+        val existing = manager.activeNotifications.associate { it.key to it.postTime }
+        fun newResults() = manager.activeNotifications.filter {
+            it.notification.category == Notification.CATEGORY_STATUS && existing[it.key] != it.postTime
+        }
+        val fetch = pausedDownload { opId ->
+            copyText(PROTECTED_TEXT)
+            check(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            event(opId, "shortcut.handed_off")
+        }
+        try {
+            val route = event(fetch, "completion.routed")
+            val transferId = checkNotNull(event(fetch, "shortcut.transfer").fields["transferId"])
+            assertEquals("PROTECTED", event(fetch, "shortcut.background").fields["result"])
+            assertEquals(transferId, route.fields["transferId"])
+            assertEquals(if (enabled) "notification" else "foreground_queue", route.fields["destination"])
+            assertEquals(if (enabled) "posted" else "notifications_disabled", route.fields["reason"])
+            if (enabled) {
+                val result = await("completion notification") { newResults().firstOrNull() }
+                assertEquals(1, newResults().size)
+                val tap = checkNotNull(result.notification.contentIntent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) assertTrue(tap.isActivity)
+                assertTrue(result.notification.actions.isNullOrEmpty())
+            } else {
+                assertTrue(newResults().isEmpty())
+            }
+            assertEquals(1, events(fetch, "completion.routed").size)
+            assertTrue(events(fetch, "shortcut.finished").isEmpty())
+            val graph = (context.applicationContext as WindSendApplication).appGraph
+            assertEquals(!enabled, graph.completions.pendingForegroundEvents.value.any { it.opId == fetch })
+            assertEquals(1, graph.copyRecovery.items.count { it.target.opId == fetch })
+            val saved = verifySaved(fetch, fileBytes)
+            val original = history(fetch)
+            assertEquals(saved.toString(), original.standaloneDownload?.locationUri)
+            val requests = peer.downloadRequests.toList()
+            verify(fetch, saved)
+            assertEquals(requests, peer.downloadRequests)
+            assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+        } finally {
+            newResults().forEach { manager.cancel(it.tag, it.id) }
+        }
     }
 
     @Test
@@ -365,6 +404,7 @@ class ShortcutTransferTest {
     }
 
     private companion object {
+        const val PROTECTED_TEXT = "protected during background download"
         const val FILE_PATH = "/desktop/shortcut.bin"
         // An unaligned binary payload exposes truncation and text conversion.
         val fileBytes = ByteArray(32 * 1024 + 1) { it.toByte() }

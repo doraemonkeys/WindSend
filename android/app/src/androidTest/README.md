@@ -13,9 +13,14 @@ $runner = 'com.doraemon.windsend.test/androidx.test.runner.AndroidJUnitRunner'
 $sync = 'com.doraemon.windsend.sync'
 adb -s $serial shell am instrument -w -e historySelection true -e draftSelection true -e class "$sync.HistorySelectionTest,$sync.SyncDraftSelectionTest,$sync.ClipboardCatchUpTest" $runner
 
-# Home and shortcut actions with history writes paused, round trips and recovery
+# Run home and shortcut tests separately on API 33+ because revocation can kill the test process.
 $shortcut = 'com.doraemon.windsend.shortcut'
-adb -s $serial shell am instrument -w -e shortcutTransfers true -e class "$shortcut.ClipboardFastPathTest,$shortcut.ShortcutTransferTest" $runner
+$classes = "$shortcut.ClipboardFastPathTest,$shortcut.ShortcutTransferTest"
+$permission = 'android.permission.POST_NOTIFICATIONS'
+adb -s $serial shell pm revoke com.doraemon.windsend $permission
+adb -s $serial shell am instrument -w -e shortcutTransfers true -e notificationsEnabled false -e class $classes $runner
+adb -s $serial shell pm grant com.doraemon.windsend $permission
+adb -s $serial shell am instrument -w -e shortcutTransfers true -e notificationsEnabled true -e class $classes $runner
 ```
 
 Open and Share stop at the outgoing Android intent. Launcher pinning and third-party viewers are outside this suite.
