@@ -145,7 +145,7 @@ internal class FeedbackSession(
 
     fun onActionLaunched(entry: FeedbackEntry?) = dismiss(entry)
 
-    fun clearInterruptedCopies() = recoveries.clearPending()
+    fun clearInterruptedCopies(offers: Collection<CopyOffer>) = recoveries.clearPending(offers)
 
     fun copyReceived(target: CopyTarget) {
         val entry = feedback ?: return
@@ -213,7 +213,6 @@ internal class FeedbackSession(
     }
 
     fun close() {
-        recoveries.defer((feedback?.message as? FeedbackMessage.Receipt)?.offer, CopyDeferral.WINDOW_CLOSED)
         pendingUpdate = null
         current = null
         scope.cancel()

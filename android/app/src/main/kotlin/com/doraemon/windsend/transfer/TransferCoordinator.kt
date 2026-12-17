@@ -605,7 +605,10 @@ class TransferCoordinator(
                 stage = DiagnosticStage.TRANSFER,
                 event = "transfer.lifecycle_notification_failed",
                 opId = diagnosticOpId,
-                fields = mapOf("transferId" to transferId.value, "errorType" to error.javaClass.simpleName),
+                fields = buildMap {
+                    put("transferId", transferId.value)
+                    putFailureDetails(error)
+                },
             )
         }
     }

@@ -43,20 +43,40 @@ class ClipboardMessagesTest {
     }
 
     @Test
-    fun unlockedNotificationsIncludePreviewAndFileNameOnlyForWrittenReceipts() {
-        val text = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("hello world"), ClipboardWriteResult.WRITTEN))
-        assertEquals(R.string.device_copy_text_success to "hello world", text.notificationPreview())
-
-        val ref = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.WRITTEN, "snippet…"))
-        assertEquals(R.string.device_copy_text_success to "snippet…", ref.notificationPreview())
-
-        val image = ClipboardOutcome.Reply(
-            ClipboardReceipt.Received(RemoteClip.File("content://saved/3", "image/png", "photo.png", 10), ClipboardWriteResult.WRITTEN),
+    fun unlockedNotificationsIncludePreviewAndFileNameAcrossAllDeliveryResults() {
+        val textTemplates = mapOf(
+            ClipboardWriteResult.WRITTEN to R.string.device_copy_text_success,
+            ClipboardWriteResult.UNVERIFIED_CLIP to R.string.notification_text_not_copied,
+            ClipboardWriteResult.NEWER_CLIP to R.string.notification_text_newer_clip,
+            ClipboardWriteResult.FAILED to R.string.notification_text_copy_failed,
         )
-        assertEquals(R.string.device_copy_image_saved to "photo.png", image.notificationPreview())
+        val imageTemplates = mapOf(
+            ClipboardWriteResult.WRITTEN to R.string.device_copy_image_saved,
+            ClipboardWriteResult.UNVERIFIED_CLIP to R.string.notification_image_not_copied,
+            ClipboardWriteResult.NEWER_CLIP to R.string.notification_image_newer_clip,
+            ClipboardWriteResult.FAILED to R.string.notification_image_copy_failed,
+        )
+        for (write in ClipboardWriteResult.entries) {
+            val text = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("hello world"), write))
+            assertEquals(textTemplates.getValue(write) to "hello world", text.notificationPreview())
 
-        val uncopied = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("hello"), ClipboardWriteResult.NEWER_CLIP))
-        assertNull(uncopied.notificationPreview())
+            val ref = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(write, "snippet…"))
+            assertEquals(textTemplates.getValue(write) to "snippet…", ref.notificationPreview())
+
+            val image = ClipboardOutcome.Reply(
+                ClipboardReceipt.Received(RemoteClip.File("content://saved/3", "image/png", "photo.png", 10), write),
+            )
+            assertEquals(imageTemplates.getValue(write) to "photo.png", image.notificationPreview())
+        }
+
+        val blankText = ClipboardOutcome.Reply(ClipboardReceipt.Received(RemoteClip.Text("   \n  "), ClipboardWriteResult.WRITTEN))
+        assertNull(blankText.notificationPreview())
+        val blankRef = ClipboardOutcome.Reply(ClipboardReceipt.TextReference(ClipboardWriteResult.UNVERIFIED_CLIP, "   "))
+        assertNull(blankRef.notificationPreview())
+        val blankImage = ClipboardOutcome.Reply(
+            ClipboardReceipt.Received(RemoteClip.File("content://saved/3", "image/png", " ", 10), ClipboardWriteResult.UNVERIFIED_CLIP),
+        )
+        assertNull(blankImage.notificationPreview())
         assertNull(ClipboardOutcome.Pushed.notificationPreview())
         assertNull(ClipboardOutcome.EmptyLocal.notificationPreview())
         assertNull(ClipboardOutcome.Reply(ClipboardReceipt.Empty).notificationPreview())

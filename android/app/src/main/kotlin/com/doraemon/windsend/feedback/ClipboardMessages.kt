@@ -12,20 +12,30 @@ import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.protocol.transfer.SavedDownloadItem
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 
-// Returns the unlocked notification template + preview argument when the receipt carries
-// content worth showing; callers pair this with summaryWithoutPreview() as the lock-screen public version.
+// Returns the unlocked notification template + preview argument for any delivered receipt,
+// including background receives where Android 10+ cannot verify clipboard focus (UNVERIFIED_CLIP);
+// callers pair this with summaryWithoutPreview() as the lock-screen public version.
 internal fun ClipboardOutcome.Immediate.notificationPreview(): Pair<Int, String>? {
-    val reply = (this as? ClipboardOutcome.Reply)?.receipt ?: return null
-    return when (reply) {
-        is ClipboardReceipt.Received -> if (!reply.copied) null else when (val clip = reply.clip) {
-            is RemoteClip.Text -> R.string.device_copy_text_success to clip.value.clipboardPreview()
-            is RemoteClip.File -> R.string.device_copy_image_saved to clip.displayName
+    val reply = (this as? ClipboardOutcome.Reply)?.receipt as? ClipboardReceipt.Delivery ?: return null
+    val (image, preview) = when (reply) {
+        is ClipboardReceipt.Received -> when (val clip = reply.clip) {
+            is RemoteClip.Text -> false to clip.value.clipboardPreview()
+            is RemoteClip.File -> true to clip.displayName
         }
-        is ClipboardReceipt.TextReference -> if (reply.copied && reply.preview.isNotBlank()) {
-            R.string.device_copy_text_success to reply.preview
-        } else null
-        ClipboardReceipt.Empty, is ClipboardReceipt.Echo -> null
+        is ClipboardReceipt.TextReference -> false to reply.preview
     }
+    val arg = preview.takeIf { it.isNotBlank() } ?: return null
+    val template = when (reply.write) {
+        ClipboardWriteResult.WRITTEN ->
+            if (image) R.string.device_copy_image_saved else R.string.device_copy_text_success
+        ClipboardWriteResult.UNVERIFIED_CLIP ->
+            if (image) R.string.notification_image_not_copied else R.string.notification_text_not_copied
+        ClipboardWriteResult.NEWER_CLIP ->
+            if (image) R.string.notification_image_newer_clip else R.string.notification_text_newer_clip
+        ClipboardWriteResult.FAILED ->
+            if (image) R.string.notification_image_copy_failed else R.string.notification_text_copy_failed
+    }
+    return template to arg
 }
 
 // Launcher and lock-screen surfaces can be visible outside the app. A receipt may

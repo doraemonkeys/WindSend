@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -302,25 +305,29 @@ internal fun HistoryDetailSheet(
 
                 val downloadCopy = actionPlan.downloadCopy
                 if (downloadCopy != null && actionPlan.showSeparateResendButton) {
-                    Row(
+                    // Let Copy size to its short label so Send to device fits on 360dp screens,
+                    // while still wrapping cleanly under large accessibility font scales.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
                             onClick = { onCopyDownload(downloadCopy) },
-                            modifier = Modifier.weight(1f),
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         ) {
                             Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_copy), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.history_action_copy))
                         }
                         OutlinedButton(
                             onClick = onResend,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).width(IntrinsicSize.Max),
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         ) {
                             Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.history_action_resend), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.history_action_resend))
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -336,6 +343,7 @@ internal fun HistoryDetailSheet(
                             OutlinedButton(
                                 onClick = { onCopyDownload(downloadCopy) },
                                 modifier = Modifier.weight(1f),
+                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                             ) {
                                 Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -345,6 +353,7 @@ internal fun HistoryDetailSheet(
                             OutlinedButton(
                                 onClick = onResend,
                                 modifier = Modifier.weight(1f),
+                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                             ) {
                                 Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -400,13 +409,21 @@ private fun DetailContentActions(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Button(onClick = onPrimary, modifier = Modifier.weight(1f)) {
+        Button(
+            onClick = onPrimary,
+            modifier = Modifier.weight(1f),
+            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+        ) {
             Icon(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (supportsShare) {
-            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+            OutlinedButton(
+                onClick = onShare,
+                modifier = Modifier.weight(1f),
+                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+            ) {
                 Icon(imageVector = Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.history_action_share), maxLines = 1, overflow = TextOverflow.Ellipsis)

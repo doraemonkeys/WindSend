@@ -13,6 +13,7 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.AppLanguage
 import com.doraemon.windsend.platform.AppLocaleManager
@@ -108,7 +109,7 @@ internal class CompletionNotificationPublisher(
                 level = DiagnosticLevel.WARN, stage = DiagnosticStage.UI,
                 event = "completion.notification.failed", opId = opId,
                 fields = buildMap {
-                    put("errorType", error.javaClass.simpleName)
+                    putFailureDetails(error)
                     transferId?.let { put("transferId", it) }
                 },
             )

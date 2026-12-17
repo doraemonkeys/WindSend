@@ -31,7 +31,7 @@ internal sealed interface RecoveryResult {
 }
 
 internal enum class CopyDeferral {
-    BACKGROUND, REPLACED, BATCH, WINDOW_CLOSED, LATE, EXCEPTION, CANCELLED,
+    BACKGROUND, REPLACED, BATCH, LATE, EXCEPTION, CANCELLED,
 }
 
 /** Process-local recovery survives a background delivery without creating a second inbox. */
@@ -95,12 +95,19 @@ internal class CopyRecovery(
         record("clipboard.recovery.removed", opId) { put("reason", "current") }
     }
 
-    fun clearPending() {
+    fun clearPending(offers: Collection<CopyOffer>) {
+        if (offers.isEmpty()) return
         val cleared: List<String>
         synchronized(this) {
             if (pending.isEmpty()) return
-            cleared = pending.map { it.target.opId }
-            pending = emptyList()
+            val remaining = ArrayList<CopyOffer>(pending.size)
+            val removed = mutableListOf<String>()
+            for (item in pending) {
+                if (offers.any { it === item }) removed += item.target.opId else remaining += item
+            }
+            if (removed.isEmpty()) return
+            pending = remaining
+            cleared = removed
         }
         cleared.forEach { opId ->
             record("clipboard.recovery.removed", opId) { put("reason", "user_cleared") }

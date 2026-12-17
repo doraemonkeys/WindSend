@@ -943,16 +943,26 @@ class FeedbackSessionTest {
 
         results.showClipboardCompletion(AppCompletion.Clipboard("c", "Laptop", pending))
         results.postFeedback(ActionFeedback(0L, "replaced"))
-        assertEquals("c", results.interruptedCopies.single().target.opId)
+        val shown = results.interruptedCopies
+        assertEquals(listOf("c"), shown.map { it.target.opId })
 
         results.showClipboardCompletion(AppCompletion.Clipboard("d", "PC", pending))
         results.dismiss(results.feedback)
         assertNull(results.feedback)
-        assertEquals("c", results.interruptedCopies.single().target.opId)
+        assertEquals(listOf("c"), results.interruptedCopies.map { it.target.opId })
 
-        results.clearInterruptedCopies()
+        // Clearing a snapshot only removes the items shown in that dialog, leaving later offers intact.
+        results.showClipboardCompletion(AppCompletion.Clipboard("e", "PC", pending))
+        results.postFeedback(ActionFeedback(0L, "replaced-again"))
+        results.clearInterruptedCopies(shown)
+        assertEquals(listOf("e"), results.interruptedCopies.map { it.target.opId })
+        results.clearInterruptedCopies(results.interruptedCopies)
         assertTrue(results.interruptedCopies.isEmpty())
+
+        // Closing the window while an uncopied bar is visible must not leave a ghost pending copy.
+        results.showClipboardCompletion(AppCompletion.Clipboard("f", "PC", pending))
         results.close()
+        assertTrue(results.interruptedCopies.isEmpty())
     }
 
     @Test

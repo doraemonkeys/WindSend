@@ -76,7 +76,7 @@ internal class MainActionSession(
                 trace.fail(
                     errorKind = classifyErrorKind(err),
                     event = "ui.device_action.failed",
-                    fields = mapOf("errorType" to err::class.java.simpleName),
+                    throwable = err,
                 )
                 onResult(FeedbackMessage.Failed(OperationFailure.from(err), trace.opId))
             } finally {

@@ -8,6 +8,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticOperationContext
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RequestTiming
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.platform.classifyErrorKind
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.transfer.TransferHandle
@@ -348,7 +349,7 @@ internal class ShareSession(
                 is ShareFailure.Transfer -> failure.outcome.errorKind
             },
             fields = when (failure) {
-                is ShareFailure.Error -> mapOf("errorType" to failure.throwable::class.java.simpleName)
+                is ShareFailure.Error -> buildMap { putFailureDetails(failure.throwable) }
                 is ShareFailure.Transfer -> mapOf("failureKind" to failure.outcome.failureKind.name)
             },
         )

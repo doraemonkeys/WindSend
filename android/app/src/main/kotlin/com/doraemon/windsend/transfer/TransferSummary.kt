@@ -54,13 +54,23 @@ internal fun CompletedTransfer.Downloaded.summary(resources: Resources, deviceNa
         result.onlySkippedEmptyDirs -> resources.getString(R.string.transfer_received_empty_dirs_skipped, deviceName)
         result.fileCount == 0 && result.createdDirectoryCount > 0 ->
             resources.getString(R.string.transfer_received_dirs, deviceName)
-        else -> resources.getQuantityString(
-            R.plurals.transfer_received_files_summary,
-            result.fileCount,
-            result.fileCount,
-            deviceName,
-            TransferFormatting.formatBytes(result.totalBytes),
-            TransferFormatting.formatSpeed(result.averageBytesPerSecond),
-        )
+        else -> fileCountSummary(resources, deviceName)
     }
 }
+
+// Standalone downloads embed the file name in summary(); provide a filename-free lock-screen body.
+internal val CompletedTransfer.Downloaded.redactsOnLockScreen: Boolean
+    get() = clipboard != DownloadPublication.NotApplicable
+
+internal fun CompletedTransfer.Downloaded.publicSummary(resources: Resources, deviceName: String): String? =
+    if (redactsOnLockScreen) fileCountSummary(resources, deviceName) else null
+
+private fun CompletedTransfer.Downloaded.fileCountSummary(resources: Resources, deviceName: String): String =
+    resources.getQuantityString(
+        R.plurals.transfer_received_files_summary,
+        result.fileCount,
+        result.fileCount,
+        deviceName,
+        TransferFormatting.formatBytes(result.totalBytes),
+        TransferFormatting.formatSpeed(result.averageBytesPerSecond),
+    )

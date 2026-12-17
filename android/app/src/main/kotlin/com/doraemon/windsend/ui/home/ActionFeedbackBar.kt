@@ -202,7 +202,7 @@ internal fun FeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions) {
 // between them below the message to keep the latest result visible.
 @Composable
 private fun StackedFeedbackTitle(feedback: ActionFeedback, actions: FeedbackActions, color: Color) {
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
         Text(
             feedback.message, modifier = Modifier.padding(horizontal = 12.dp),
             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -212,7 +212,7 @@ private fun StackedFeedbackTitle(feedback: ActionFeedback, actions: FeedbackActi
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val slot = Modifier.weight(1f, fill = false)
+            val slot = Modifier.weight(1f, fill = false).heightIn(max = STACKED_ACTION_HEIGHT)
             FeedbackButtons(feedback, actions, color, showLabels = false, modifier = slot)
             FeedbackControls(actions, color, compact = true, modifier = slot)
         }
@@ -355,6 +355,7 @@ private val CLOSE_SIZE = 32.dp
 private val MIN_ACTION_SIZE = 48.dp
 private val ACTION_GAP = 2.dp
 private val TITLE_HEIGHT = 56.dp
+private val STACKED_ACTION_HEIGHT = 34.dp
 private val COMPACT_TITLE_WIDTH = 320.dp
 private val MIN_INLINE_TEXT_WIDTH = 128.dp
 private val LABELED_ACTION_WIDTH = 112.dp

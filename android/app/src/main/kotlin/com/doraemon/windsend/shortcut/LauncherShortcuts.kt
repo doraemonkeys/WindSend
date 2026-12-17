@@ -12,6 +12,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticErrorKind
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.transfer.TransferDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -71,17 +72,29 @@ internal fun Context.shortcutLabels(
     )
 }
 
+internal fun resolveShortcutLabelUpdate(
+    shortcut: ClipboardShortcut,
+    appearance: ShortcutAppearance,
+    currentShortLabel: String?,
+    currentLongLabel: String?,
+    deviceNames: Map<String, String>,
+    resolveLabels: (ClipboardShortcut, String?, ShortcutAppearance) -> ResolvedShortcutLabels,
+): ResolvedShortcutLabels? {
+    // Custom names do not depend on peer names, so stale prefixed labels from older builds
+    // self-heal on startup even if the peer was renamed or removed.
+    val deviceName = if (appearance.customName != null) null else when (val target = shortcut.target) {
+        ShortcutTarget.Automatic -> null
+        is ShortcutTarget.Device -> deviceNames[target.id] ?: return null
+    }
+    val expected = resolveLabels(shortcut, deviceName, appearance)
+    return expected.takeIf { currentShortLabel != it.shortLabel || currentLongLabel != it.longLabel }
+}
+
 internal fun Context.shortcutLabel(
     shortcut: ClipboardShortcut,
     deviceName: String?,
     appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
 ): String = shortcutLabels(shortcut, deviceName, appearance).shortLabel
-
-private fun Context.shortcutLongLabel(
-    shortcut: ClipboardShortcut,
-    deviceName: String?,
-    appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
-): String = shortcutLabels(shortcut, deviceName, appearance).longLabel
 
 internal class LauncherShortcuts(
     private val context: Context,
@@ -108,7 +121,7 @@ internal class LauncherShortcuts(
                 stage = DiagnosticStage.UI,
                 event = event,
                 opId = diagnostics.nextOperationId(),
-                fields = mapOf("errorType" to error.javaClass.simpleName),
+                fields = buildMap { putFailureDetails(error) },
             )
             null
         }
@@ -162,7 +175,7 @@ internal class LauncherShortcuts(
         } catch (error: RuntimeException) {
             trace.fail(
                 DiagnosticErrorKind.UNKNOWN, "shortcut.publish.failed",
-                fields = mapOf("errorType" to error.javaClass.simpleName),
+                throwable = error,
             )
             PublishResult.REJECTED
         }
@@ -173,8 +186,7 @@ internal class LauncherShortcuts(
         deviceName: String?,
         appearance: ShortcutAppearance,
     ): ShortcutInfo {
-        val label = context.shortcutLabel(shortcut, deviceName, appearance)
-        val longLabel = context.shortcutLongLabel(shortcut, deviceName, appearance)
+        val labels = context.shortcutLabels(shortcut, deviceName, appearance)
         val bitmap = requireNotNull(icons.render(appearance.background, appearance.artwork))
         val intent = Intent(context, ClipboardShortcutActivity::class.java).apply {
             action = shortcut.id
@@ -183,8 +195,8 @@ internal class LauncherShortcuts(
         }
         return ShortcutInfo.Builder(context, shortcut.id)
             .setIntent(intent)
-            .setShortLabel(label)
-            .setLongLabel(longLabel)
+            .setShortLabel(labels.shortLabel)
+            .setLongLabel(labels.longLabel)
             .setIcon(Icon.createWithAdaptiveBitmap(bitmap))
             .setExtras(appearance.extras())
             .build()
@@ -199,18 +211,18 @@ internal class LauncherShortcuts(
                     val shortcut = ClipboardShortcut.parse(info.id) ?: return@mapNotNull null
                     val style = info.appearance(shortcut.direction)
                     used += style.artwork
-                    // Preserve user-assigned names across locale changes and peer renames.
-                    if (style.customName != null) return@mapNotNull null
-                    val name = when (val target = shortcut.target) {
-                        ShortcutTarget.Automatic -> null
-                        is ShortcutTarget.Device -> deviceNames[target.id] ?: return@mapNotNull null
-                    }
-                    val label = context.shortcutLabel(shortcut, name, style)
-                    val longLabel = context.shortcutLongLabel(shortcut, name, style)
-                    if (info.shortLabel?.toString() == label && info.longLabel?.toString() == longLabel) {
-                        return@mapNotNull null
-                    }
-                    ShortcutInfo.Builder(context, info.id).setShortLabel(label).setLongLabel(longLabel).build()
+                    val labels = resolveShortcutLabelUpdate(
+                        shortcut = shortcut,
+                        appearance = style,
+                        currentShortLabel = info.shortLabel?.toString(),
+                        currentLongLabel = info.longLabel?.toString(),
+                        deviceNames = deviceNames,
+                        resolveLabels = context::shortcutLabels,
+                    ) ?: return@mapNotNull null
+                    ShortcutInfo.Builder(context, info.id)
+                        .setShortLabel(labels.shortLabel)
+                        .setLongLabel(labels.longLabel)
+                        .build()
                 }
                 icons.prune(used)
                 if (updates.isEmpty()) return@withLock
@@ -229,7 +241,7 @@ internal class LauncherShortcuts(
                 level = DiagnosticLevel.WARN,
                 stage = DiagnosticStage.UI,
                 event = "shortcut.labels.failed",
-                fields = mapOf("errorType" to error.javaClass.simpleName),
+                fields = buildMap { putFailureDetails(error) },
             )
         }
     }

@@ -10,6 +10,7 @@ import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.transfer.CompletedTransfer
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.transfer.TransferOutcome
+import com.doraemon.windsend.transfer.publicSummary
 import com.doraemon.windsend.transfer.summary
 
 internal sealed interface NotificationTarget {
@@ -73,6 +74,7 @@ internal fun TransferOutcome.notification(
             resources.getString(R.string.transfer_result_download_done_title),
             transfer.summary(resources, deviceName),
             transfer.result.openTarget(directories)?.let(NotificationTarget::Open) ?: NotificationTarget.MainApp,
+            publicBody = transfer.publicSummary(resources, deviceName),
         )
     }
     is TransferOutcome.Failed -> {

@@ -125,11 +125,17 @@
     <string name="device_copy_text_clipboard_failed">Text received · Copy failed</string>
     <string name="received_text_newer_clip">Text received · Kept newer clipboard</string>
     <string name="received_text_unverified_clip">Text received · Clipboard unavailable, not copied</string>
+    <string name="notification_text_not_copied">Received (not copied): %1$s</string>
+    <string name="notification_text_newer_clip">Received (kept newer clipboard): %1$s</string>
+    <string name="notification_text_copy_failed">Received (copy failed): %1$s</string>
     <string name="device_copy_empty">Remote clipboard is empty</string>
     <string name="device_copy_image_saved">Saved image %1$s &amp; copied to clipboard</string>
     <string name="received_image_newer_clip">Kept newer clipboard · Image saved</string>
     <string name="received_image_unverified_clip">Clipboard unavailable · Image saved</string>
     <string name="received_image_clipboard_failed">Copy failed · Image saved</string>
+    <string name="notification_image_not_copied">Image saved (not copied): %1$s</string>
+    <string name="notification_image_newer_clip">Image saved (kept newer clipboard): %1$s</string>
+    <string name="notification_image_copy_failed">Image saved (copy failed): %1$s</string>
     <string name="device_push_success">Pushed to %1$s</string>
     <string name="device_push_empty_clipboard">Local clipboard is empty</string>
     <string name="device_sync_success_with_text">Swapped with %1$s: %2$s</string>

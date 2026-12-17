@@ -123,11 +123,17 @@
     <string name="device_copy_text_clipboard_failed">已收到文本，复制失败</string>
     <string name="received_text_newer_clip">已收到文本，保留了较新的剪贴板内容</string>
     <string name="received_text_unverified_clip">已收到文本，无法核验剪贴板，未复制</string>
+    <string name="notification_text_not_copied">已收到（未复制）：%1$s</string>
+    <string name="notification_text_newer_clip">已收到（保留新剪贴板）：%1$s</string>
+    <string name="notification_text_copy_failed">已收到（复制失败）：%1$s</string>
     <string name="device_copy_empty">对方剪贴板为空，未复制</string>
     <string name="device_copy_image_saved">已保存图片 %1$s 并写入剪贴板</string>
     <string name="received_image_newer_clip">已保留新剪贴板内容 · 图片已保存</string>
     <string name="received_image_unverified_clip">无法核验剪贴板，未复制 · 图片已保存</string>
     <string name="received_image_clipboard_failed">复制失败 · 图片已保存</string>
+    <string name="notification_image_not_copied">图片已保存（未复制）：%1$s</string>
+    <string name="notification_image_newer_clip">图片已保存（保留新剪贴板）：%1$s</string>
+    <string name="notification_image_copy_failed">图片已保存（复制失败）：%1$s</string>
     <string name="device_push_success">已推送到 %1$s</string>
     <string name="device_push_empty_clipboard">本机剪贴板为空，暂无可推送内容</string>
     <string name="device_sync_success_with_text">已与 %1$s 交换：%2$s</string>

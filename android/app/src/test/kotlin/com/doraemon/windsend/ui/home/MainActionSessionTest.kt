@@ -178,8 +178,10 @@ class MainActionSessionTest {
         assertNull(window.actions.runningAction(peer.id))
         val failure = window.results.feedback?.message as FeedbackMessage.Failed
         assertEquals(OperationFailure.from(offline), failure.reason)
-        val opId = diagnostics.recentEvents().single { it.event == "ui.device_action.failed" }.opId
-        assertEquals(opId, failure.opId)
+        val failedEvent = diagnostics.recentEvents().single { it.event == "ui.device_action.failed" }
+        assertEquals(failedEvent.opId, failure.opId)
+        assertEquals("IOException", failedEvent.fields["errorType"])
+        assertEquals("offline", failedEvent.fields["errorMessage"])
         wait.complete(Unit)
         val ping = window.results.feedback
         assertEquals(FeedbackMessage.Ping(other.name), ping?.message)

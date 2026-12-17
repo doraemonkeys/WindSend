@@ -175,7 +175,7 @@ internal fun MainAppContent(
             onOpenDiagnostics = openDiagnostics,
             onCopy = results::copyInterrupted,
             onClearCopies = {
-                results.clearInterruptedCopies()
+                results.clearInterruptedCopies(selection.copies)
                 reviewing = FeedbackReview.of(selection.failures, emptyList())
             },
             onOpenHistory = { opId -> onRouteChange(route.openHistory(opId)) },

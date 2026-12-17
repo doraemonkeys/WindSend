@@ -21,6 +21,7 @@ import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticRedactor
 import com.doraemon.windsend.diagnostics.DiagnosticStage
 import com.doraemon.windsend.diagnostics.RollingJsonlSink
+import com.doraemon.windsend.diagnostics.putFailureDetails
 import com.doraemon.windsend.feedback.AppCompletion
 import com.doraemon.windsend.feedback.CompletionNotificationPublisher
 import com.doraemon.windsend.feedback.CompletionRouter
@@ -202,7 +203,7 @@ class AppGraph internal constructor(
             runCatching(transferForegroundController::onTransferLifecycleChanged).onFailure { error ->
                 diagnostics.record(
                     level = DiagnosticLevel.WARN, stage = DiagnosticStage.TRANSFER, opId = opId,
-                    event = "shortcut.release.failed", fields = mapOf("errorType" to error.javaClass.simpleName),
+                    event = "shortcut.release.failed", fields = buildMap { putFailureDetails(error) },
                 )
             }
         }

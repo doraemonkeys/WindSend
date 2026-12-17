@@ -100,13 +100,22 @@ class CopyRecoveryDiagnosticsTest {
     }
 
     @Test
-    fun clearPendingRemovesQueuedOffersAndRecordsUserDismissal() {
-        recovery.defer(offer(IncomingRecord("operation")), CopyDeferral.BACKGROUND)
-        assertEquals(1, recovery.items.size)
-        recovery.clearPending()
-        recovery.clearPending()
-        assertTrue(recovery.items.isEmpty())
+    fun clearPendingRemovesOnlySelectedOffersAndRecordsUserDismissal() {
+        val first = offer(IncomingRecord("first"))
+        val second = CopyOffer.Reply(
+            ClipboardOrigin.Copy("private-peer"), "second",
+            CopySource.ReceivedClip(RemoteClip.Text("private-body"), IncomingRecord("second")),
+        )
+        recovery.defer(first, CopyDeferral.BACKGROUND)
+        val shown = recovery.items
+        recovery.defer(second, CopyDeferral.BACKGROUND)
+        assertEquals(listOf("second", "operation"), recovery.items.map { it.target.opId })
+
+        recovery.clearPending(shown)
+        recovery.clearPending(shown)
+        assertEquals(listOf("second"), recovery.items.map { it.target.opId })
         val removed = diagnostics.recentEvents().single { it.event == "clipboard.recovery.removed" }
+        assertEquals("operation", removed.opId)
         assertEquals("user_cleared", removed.fields["reason"])
     }
 }

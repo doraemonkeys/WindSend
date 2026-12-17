@@ -92,4 +92,39 @@ class ShortcutAppearanceTest {
             resolveShortcutLabels(deviceShortcut, "电脑", defaultStyle, "推送", "推送剪贴板", formatDevice),
         )
     }
+
+    @Test
+    fun refreshLabelsSelfHealsPrefixedCustomNamesAndPreservesCleanShortcuts() {
+        val autoShortcut = ClipboardShortcut(UPLOAD, ShortcutTarget.Automatic)
+        val deviceShortcut = ClipboardShortcut(UPLOAD, ShortcutTarget.Device("dev-1"))
+        val resolver = { shortcut: ClipboardShortcut, name: String?, style: ShortcutAppearance ->
+            resolveShortcutLabels(shortcut, name, style, "推送", "推送剪贴板") { action, peer -> "$action · $peer" }
+        }
+        val custom = ShortcutAppearance.restore(UPLOAD, "发给主力机", null, null)
+
+        assertEquals(
+            ResolvedShortcutLabels("发给主力机", "发给主力机"),
+            resolveShortcutLabelUpdate(autoShortcut, custom, "自动 · 发给主力机", "自动 · 发给主力机", emptyMap(), resolver),
+        )
+        assertNull(
+            resolveShortcutLabelUpdate(autoShortcut, custom, "发给主力机", "发给主力机", emptyMap(), resolver),
+        )
+        // Even if the peer was removed, stale prefixed custom labels still self-heal.
+        assertEquals(
+            ResolvedShortcutLabels("发给主力机", "发给主力机"),
+            resolveShortcutLabelUpdate(deviceShortcut, custom, "自动 · 发给主力机", "发给主力机", emptyMap(), resolver),
+        )
+
+        val defaultStyle = ShortcutAppearance.default(UPLOAD)
+        assertEquals(
+            ResolvedShortcutLabels("新电脑 ↑", "推送 · 新电脑"),
+            resolveShortcutLabelUpdate(deviceShortcut, defaultStyle, "旧电脑 ↑", "推送 · 旧电脑", mapOf("dev-1" to "新电脑"), resolver),
+        )
+        assertNull(
+            resolveShortcutLabelUpdate(deviceShortcut, defaultStyle, "新电脑 ↑", "推送 · 新电脑", mapOf("dev-1" to "新电脑"), resolver),
+        )
+        assertNull(
+            resolveShortcutLabelUpdate(deviceShortcut, defaultStyle, "旧电脑 ↑", "推送 · 旧电脑", emptyMap(), resolver),
+        )
+    }
 }
