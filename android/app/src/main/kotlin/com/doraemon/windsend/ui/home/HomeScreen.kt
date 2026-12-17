@@ -99,6 +99,7 @@ internal fun HomeScreen(
     onOpenHistory: () -> Unit,
     onReviewCopies: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBackup: () -> Unit,
     onOpenDiagnostics: (String) -> Unit,
     onOpenDeviceSort: () -> Unit,
     onOpenDeviceSettings: (String) -> Unit,
@@ -325,6 +326,7 @@ internal fun HomeScreen(
             ) {
                 Text(stringResource(R.string.err_device_load_failed), textAlign = TextAlign.Center)
                 TextButton(onClick = onRetryDeviceLoad) { Text(stringResource(R.string.common_retry)) }
+                TextButton(onClick = onOpenBackup) { Text(stringResource(R.string.backup_open)) }
                 TextButton(onClick = { onOpenDiagnostics("devices.load.failed") }) {
                     Text(stringResource(R.string.feedback_action_diagnostics))
                 }

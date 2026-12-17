@@ -55,6 +55,7 @@ import com.doraemon.windsend.runtime.StartupMetrics
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.transfer.ActiveTransferState
 import com.doraemon.windsend.ui.backup.BackupScreen
+import com.doraemon.windsend.ui.backup.BackupSession
 import com.doraemon.windsend.ui.device.CertificateDetailScreen
 import com.doraemon.windsend.ui.device.DeviceSettingsScreen
 import com.doraemon.windsend.ui.device.DeviceSortScreen
@@ -132,6 +133,15 @@ internal fun MainAppContent(
         )
     }
     RetainedEffect(actions) { onRetire { actions.close() } }
+    // Keep the active backup session alive while Backup is the working page (including when
+    // Diagnostics or History temporarily covers it), retiring and wiping secrets on leave.
+    val backupSession = if (route.page == AppRoute.Backup) {
+        retain { BackupSession(graph.backups, graph.diagnostics) }.also { session ->
+            RetainedEffect(session) { onRetire { session.close() } }
+        }
+    } else {
+        null
+    }
     val entry = results.feedback
     // A history deletion can withdraw a single action without replacing the entry.
     val activeFeedback by remember(entry, localizedResources) {
@@ -271,6 +281,7 @@ internal fun MainAppContent(
                         onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), results.interruptedCopies) },
                         onOpenHistory = { onRouteChange(current.openHistory()) },
                         onOpenSettings = { onRouteChange(AppRoute.Settings) },
+                        onOpenBackup = { onRouteChange(AppRoute.Backup) },
                         onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
@@ -300,14 +311,21 @@ internal fun MainAppContent(
                         onCancelTransfer = graph.transferRegistry::cancelTransfer,
                     )
 
-                    AppRoute.Backup -> BackupScreen(
-                        service = graph.backups,
-                        diagnostics = graph.diagnostics,
-                        deviceStoreState = deviceStoreState,
-                        settings = settings,
-                        onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
-                        onBack = { onRouteChange(current.parent()) },
-                    )
+                    AppRoute.Backup -> {
+                        // Keep the previous session only for the outgoing transition; re-entering
+                        // mid-animation must bind immediately to the newly retained live session.
+                        var lastSession by remember(current) { mutableStateOf(backupSession) }
+                        val activeSession = backupSession?.also { lastSession = it } ?: lastSession
+                        if (activeSession != null) {
+                            BackupScreen(
+                                session = activeSession,
+                                deviceStoreState = deviceStoreState,
+                                settings = settings,
+                                onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
+                                onBack = { onRouteChange(current.parent()) },
+                            )
+                        }
+                    }
 
                     AppRoute.Settings -> SettingsScreen(
                         shortcuts = shortcuts,

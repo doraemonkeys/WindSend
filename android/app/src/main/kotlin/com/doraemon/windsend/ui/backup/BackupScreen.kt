@@ -40,8 +40,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.retain.RetainedEffect
-import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,9 +51,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
-import com.doraemon.windsend.backup.BackupService
 import com.doraemon.windsend.data.DeviceStoreState
-import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.platform.FilePickerLaunchCoordinator
 import com.doraemon.windsend.platform.GuardedPickerAttemptOutcome
 import com.doraemon.windsend.runtime.AppUiSettings
@@ -71,15 +67,12 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BackupScreen(
-    service: BackupService,
-    diagnostics: DiagnosticRecorder,
+    session: BackupSession,
     deviceStoreState: DeviceStoreState,
     settings: AppUiSettings,
     onOpenDiagnostics: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    val session = retain { BackupSession(service, diagnostics) }
-    RetainedEffect(session) { onRetire { session.close() } }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         session.save(uri?.toString())
     }
@@ -102,9 +95,7 @@ internal fun BackupScreen(
     BackHandler(enabled = busy || step is BackupStep.Unlock || step is BackupStep.Review, onBack = back)
 
     LaunchedEffect(step) {
-        // Reattaching to an open system picker after rotation must not create a second document.
-        if (step is BackupStep.Save && !step.launched) {
-            step.launched = true
+        if (step is BackupStep.Save && session.consumeSavePickerLaunch(step)) {
             val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
             val outcome = FilePickerLaunchCoordinator.launchGuarded(
                 primary = { save.launch("WindSend-$date.json") },
@@ -143,8 +134,8 @@ internal fun BackupScreen(
                     if (step is BackupStep.Unlock) {
                         item { UnlockForm(session) }
                     } else {
-                        if (step == BackupStep.Exported || step is BackupStep.Restored) {
-                            item { SuccessMessage(step) }
+                        session.notice?.let { notice ->
+                            item { BackupNoticeBanner(notice) }
                         }
                         if (deviceStoreState is DeviceStoreState.Failed) {
                             item {
@@ -183,6 +174,7 @@ internal fun BackupScreen(
                             ExportForm(
                                 session = session,
                                 deviceCount = exportableDeviceCount,
+                                devicesUnreadable = deviceStoreState is DeviceStoreState.Failed,
                                 canExportDevices = readyDevices != null && readyDevices.isNotEmpty(),
                                 enabled = !busy,
                             )
@@ -243,19 +235,20 @@ internal fun BackupScreen(
 }
 
 @Composable
-private fun SuccessMessage(step: BackupStep) {
-    val isWarning = step is BackupStep.Restored && (step.refreshFailed || step.partialCommit)
-    val message = if (step is BackupStep.Restored) {
-        val summary = stringResource(R.string.backup_counts, step.added, step.updated, step.skipped)
-        listOfNotNull(
-            stringResource(R.string.backup_restored).takeIf { !step.partialCommit },
-            summary.takeIf { step.added + step.updated + step.skipped > 0 },
-            stringResource(R.string.backup_settings_restored).takeIf { step.settings },
-            stringResource(R.string.backup_partial_commit_error).takeIf { step.partialCommit },
-            stringResource(R.string.backup_refresh_error).takeIf { step.refreshFailed },
-        ).joinToString("\n")
-    } else {
-        stringResource(R.string.backup_saved)
+private fun BackupNoticeBanner(notice: BackupNotice) {
+    val isWarning = notice is BackupNotice.Restored && notice.isWarning
+    val message = when (notice) {
+        BackupNotice.Exported -> stringResource(R.string.backup_saved)
+        is BackupNotice.Restored -> {
+            val summary = stringResource(R.string.backup_counts, notice.added, notice.updated, notice.skipped)
+            listOfNotNull(
+                stringResource(R.string.backup_restored).takeIf { !notice.partialCommit },
+                summary.takeIf { notice.added + notice.updated + notice.skipped > 0 },
+                stringResource(R.string.backup_settings_restored).takeIf { notice.settingsRestored },
+                stringResource(R.string.backup_partial_commit_error).takeIf { notice.partialCommit },
+                stringResource(R.string.backup_refresh_error).takeIf { notice.refreshFailed },
+            ).joinToString("\n")
+        }
     }
     StatusBanner(
         containerColor = if (isWarning) {
@@ -276,6 +269,7 @@ private fun SuccessMessage(step: BackupStep) {
 private fun ExportForm(
     session: BackupSession,
     deviceCount: Int,
+    devicesUnreadable: Boolean,
     canExportDevices: Boolean,
     enabled: Boolean,
 ) {
@@ -291,7 +285,15 @@ private fun ExportForm(
         Text(stringResource(R.string.backup_create), style = MaterialTheme.typography.titleMedium)
         SettingsSectionCard {
             SwitchSettingRow(
-                headlineContent = { Text(stringResource(R.string.backup_devices, deviceCount)) },
+                headlineContent = {
+                    Text(
+                        if (devicesUnreadable) {
+                            stringResource(R.string.backup_devices_unavailable)
+                        } else {
+                            stringResource(R.string.backup_devices, deviceCount)
+                        },
+                    )
+                },
                 supportingContent = { Text(stringResource(R.string.backup_devices_hint)) },
                 checked = devices,
                 enabled = enabled && canExportDevices,

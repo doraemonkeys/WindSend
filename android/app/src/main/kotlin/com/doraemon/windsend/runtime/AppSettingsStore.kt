@@ -51,8 +51,7 @@ class AppSettingsStore(
         onVpnRoutingChanged = onVpnRoutingChanged,
         initial = AppUiSettings(
             diagnosticMinLevel = diagnostics.minLevel,
-            localDeviceName = defaultLocalDeviceName,
-            hasCustomLocalDeviceName = false,
+            defaultLocalDeviceName = defaultLocalDeviceName,
         ),
     )
 
@@ -79,8 +78,7 @@ class AppSettingsStore(
             val dynamic = prefs.getString(KEY_DYNAMIC_COLOR, null)?.toBooleanStrictOrNull()
             val level = prefs.getString(KEY_LOG_LEVEL, null)
                 ?.let { name -> DiagnosticLevel.entries.firstOrNull { it.name == name } }
-            val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)?.trim()?.takeIf { it.isNotEmpty() }
-            val hasCustomLocalName = localName != null && localName != defaultLocalDeviceName
+            val localName = prefs.getString(KEY_LOCAL_DEVICE_NAME, null)
             val fileSaveTree = prefs.getString(KEY_FILE_SAVE_TREE_URI, null)
             val imageSaveTree = prefs.getString(KEY_IMAGE_SAVE_TREE_URI, null)
             val filePickerMode = prefs.getString(KEY_FILE_PICKER_MODE, null)
@@ -109,8 +107,7 @@ class AppSettingsStore(
                 useDynamicColor = dynamic,
                 vpnRouting = VpnRouting.fromPersisted(prefs.getString(KEY_VPN_ROUTING, null)),
                 diagnosticMinLevel = level,
-                localDeviceName = localName,
-                hasCustomLocalDeviceName = hasCustomLocalName,
+                customLocalDeviceName = localName,
                 fileSaveTreeUri = fileSaveTree,
                 imageSaveTreeUri = imageSaveTree,
                 filePickerPreference = filePickerPreference,
@@ -209,18 +206,9 @@ class AppSettingsStore(
     }
 
     fun updateLocalDeviceName(rawName: String) {
-        val trimmed = rawName.trim()
-        val isCustom = trimmed.isNotEmpty() && trimmed != defaultLocalDeviceName
-        val sanitized = if (isCustom) trimmed else defaultLocalDeviceName
-        store.mutate(SettingField.LOCAL_DEVICE_NAME) {
-            it.copy(localDeviceName = sanitized, hasCustomLocalDeviceName = isCustom)
-        }
+        store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName(rawName) }
         editPrefsAsync {
-            val current = settings.value
-            putNullableString(
-                KEY_LOCAL_DEVICE_NAME,
-                current.localDeviceName.takeIf { current.hasCustomLocalDeviceName },
-            )
+            putNullableString(KEY_LOCAL_DEVICE_NAME, settings.value.customLocalDeviceName)
         }
     }
 
@@ -340,18 +328,32 @@ class AppSettingsStore(
                     .commit()
                 if (!committed) throw IOException("Failed to persist restored preferences")
                 val before = settings.value
-                val after = store.mutate { snapshot.applyTo(it, defaultLocalDeviceName) }
-                diagnostics.minLevel = after.diagnosticMinLevel
-                notifyIfHistoryRetentionTightened(before, after)
-                val localeError = if (before.appLanguage != after.appLanguage) {
-                    runCatching {
-                        AppLocaleManager.applyPlatformLocale(applicationContext, after.appLanguage)
-                    }.exceptionOrNull()
+                val localeError = if (before.appLanguage != snapshot.language) {
+                    applyRestoredPlatformLocale(snapshot.language)
                 } else {
                     null
                 }
+                val effectiveSnapshot = if (localeError != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    // On API 33+, LocaleManager is the source of truth; never publish an unpersisted language.
+                    snapshot.copy(language = before.appLanguage)
+                } else {
+                    snapshot
+                }
+                val after = store.mutate(*PORTABLE_SETTING_FIELDS) { effectiveSnapshot.applyTo(it) }
+                diagnostics.minLevel = after.diagnosticMinLevel
+                notifyIfHistoryRetentionTightened(before, after)
                 SettingsRestoreResult(localeRefreshError = localeError)
             }
+        }
+    }
+
+    private fun applyRestoredPlatformLocale(language: AppLanguage): Throwable? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return try {
+            val handled = AppLocaleManager.applyPlatformLocale(applicationContext, language)
+            if (handled) null else IllegalStateException("Platform LocaleManager is unavailable")
+        } catch (err: Exception) {
+            err
         }
     }
 
@@ -362,11 +364,10 @@ class AppSettingsStore(
         putString(KEY_VPN_ROUTING, snapshot.vpnRouting.name)
         putString(KEY_LOG_LEVEL, snapshot.diagnosticLevel.name)
         if (snapshot.localDeviceName != null) {
-            if (snapshot.localDeviceName != defaultLocalDeviceName) {
-                putString(KEY_LOCAL_DEVICE_NAME, snapshot.localDeviceName)
-            } else {
-                remove(KEY_LOCAL_DEVICE_NAME)
-            }
+            putNullableString(
+                KEY_LOCAL_DEVICE_NAME,
+                snapshot.localDeviceName.takeIf { it != defaultLocalDeviceName },
+            )
         }
         val picker = snapshot.picker
         putString(KEY_FILE_PICKER_MODE, picker.wireMode)
@@ -375,12 +376,13 @@ class AppSettingsStore(
         } else {
             remove(KEY_FILE_PICKER_PACKAGE)
         }
-        val target = snapshot.pullTarget
-        putString(KEY_PULL_SYNC_POLICY, target.wirePolicy)
-        if (target is PullSyncTarget.Specific) {
-            putString(KEY_PULL_SYNC_DEVICE_ID, target.deviceId)
-        } else {
-            remove(KEY_PULL_SYNC_DEVICE_ID)
+        snapshot.pullTarget?.let { target ->
+            putString(KEY_PULL_SYNC_POLICY, target.wirePolicy)
+            if (target is PullSyncTarget.Specific) {
+                putString(KEY_PULL_SYNC_DEVICE_ID, target.deviceId)
+            } else {
+                remove(KEY_PULL_SYNC_DEVICE_ID)
+            }
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val tag = snapshot.language.languageTag
@@ -432,6 +434,19 @@ class AppSettingsStore(
     }
 
     companion object {
+        private val PORTABLE_SETTING_FIELDS = arrayOf(
+            SettingField.THEME_PREFERENCE,
+            SettingField.COLOR_SEED,
+            SettingField.USE_DYNAMIC_COLOR,
+            SettingField.VPN_ROUTING,
+            SettingField.DIAGNOSTIC_MIN_LEVEL,
+            SettingField.LOCAL_DEVICE_NAME,
+            SettingField.FILE_PICKER,
+            SettingField.PULL_SYNC_TARGET,
+            SettingField.APP_LANGUAGE,
+            SettingField.HISTORY_MAX_DAYS,
+            SettingField.HISTORY_MAX_COUNT,
+        )
         private const val PREFS_NAME = "windsend_preferences"
         private const val KEY_THEME_PREF = "theme_pref"
         private const val KEY_COLOR_SEED = "color_seed"

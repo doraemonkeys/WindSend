@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PortableSettings
+import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.SettingsRestoreResult
 import com.doraemon.windsend.ui.theme.ThemePreference
 import kotlinx.coroutines.Dispatchers
@@ -42,9 +43,9 @@ class BackupServiceTest {
         val deviceStore = FakeDeviceStore(listOf(peer))
         val settingsStore = FakeSettingsStore(
             AppUiSettings(
-                localDeviceName = "Pixel 8",
-                hasCustomLocalDeviceName = false,
+                defaultLocalDeviceName = "Pixel 8",
                 themePreference = ThemePreference.DARK,
+                pullSyncTarget = PullSyncTarget.FirstDevice,
             ),
         )
         val service = BackupService(
@@ -68,6 +69,14 @@ class BackupServiceTest {
         assertNull(archive.contents.devices.single().relayKdfSecretB64)
         assertNull(archive.contents.settings?.localDeviceName)
         assertEquals(ThemePreference.DARK, archive.contents.settings?.theme)
+        assertEquals(PullSyncTarget.FirstDevice, archive.contents.settings?.pullTarget)
+
+        // Settings-only backups omit pullSyncTarget so restoring them never wipes local sync routing.
+        val settingsOnlyBytes = service.prepare(includeDevices = false, includeSettings = true, password = null)
+        service.write("content://backup/settings-only", settingsOnlyBytes)
+        val settingsOnly = service.read("content://backup/settings-only") as BackupArchive.Plain
+        assertTrue(settingsOnly.contents.devices.isEmpty())
+        assertNull(settingsOnly.contents.settings?.pullTarget)
     }
 
     @Test
@@ -100,14 +109,15 @@ class BackupServiceTest {
     }
 
     @Test
-    fun restoreReportsPartialCommitWhenDevicesSucceedAndSettingsFail() = runBlocking {
+    fun restoreReportsPartialCommitAndStillRefreshesCommittedDevicesWhenSettingsFail() = runBlocking {
         val deviceStore = FakeDeviceStore(emptyList())
         val settingsStore = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("disk full"))
+        var deviceCallbackCalls = 0
         val service = BackupService(
             documents = FakeDocumentStore(),
             devices = deviceStore,
             preferences = settingsStore,
-            onDevicesRestored = {},
+            onDevicesRestored = { deviceCallbackCalls++ },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
@@ -121,9 +131,23 @@ class BackupServiceTest {
         )
         val plan = backup.plan(emptyList(), RestoreSelection(backup))
 
-        val outcome = service.restore(plan)
-        assertTrue(outcome is RestoreResult.PartialCommit)
+        val outcome = service.restore(plan) as RestoreResult.PartialCommit
+        assertNull(outcome.refreshError)
+        assertEquals(1, deviceCallbackCalls)
         assertEquals(listOf(cleanPeer), deviceStore.devices)
+
+        // If the device post-commit hook also throws, PartialCommit retains both failures.
+        val failingRefreshService = BackupService(
+            documents = FakeDocumentStore(),
+            devices = FakeDeviceStore(emptyList()),
+            preferences = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("disk full")),
+            onDevicesRestored = { throw IllegalStateException("shortcut boom") },
+            cryptoDispatcher = Dispatchers.Unconfined,
+            appVersion = "0.9.5",
+        )
+        val bothFailed = failingRefreshService.restore(plan) as RestoreResult.PartialCommit
+        assertTrue(bothFailed.cause is IOException)
+        assertTrue(bothFailed.refreshError is IllegalStateException)
     }
 
     @Test

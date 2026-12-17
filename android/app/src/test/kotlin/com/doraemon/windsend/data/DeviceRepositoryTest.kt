@@ -259,10 +259,19 @@ class DeviceRepositoryTest {
         assertEquals(freshCache, repo.findById("dev-1")?.relayKdfCache)
         assertEquals(added, repo.findById("dev-2"))
 
+        // Even when the reviewed snapshot already held an older KDF cache, carry forward a newer cache.
+        val secondSnapshot = repo.currentDevices()
+        val newerCache = RelayKdfCache("bmV3c2FsdA==", "bmV3a2V5")
+        repo.saveRelayKdfCache(repo.findById("dev-1")!!, newerCache)
+        val third = added.copy(id = "dev-3", name = "Lab", ip = "192.0.2.3")
+        repo.restore(DeviceRestoreBase.Reviewed(secondSnapshot), secondSnapshot + third)
+        assertEquals(newerCache, repo.findById("dev-1")?.relayKdfCache)
+        assertEquals(third, repo.findById("dev-3"))
+
         // Real edits still reject a stale review.
         repo.updateById("dev-2") { it.copy(name = "Edited") }
         val stale = runCatching {
-            repo.restore(DeviceRestoreBase.Reviewed(listOf(peer, added)), listOf(peer))
+            repo.restore(DeviceRestoreBase.Reviewed(secondSnapshot + third), listOf(peer))
         }
         assertTrue(stale.exceptionOrNull() is DevicesChanged)
     }

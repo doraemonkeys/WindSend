@@ -341,6 +341,7 @@
     <string name="settings_vpn_routing_hint">Applies to new connections when your VPN allows bypass. WindSend may fall back to the system network while establishing TCP. LAN includes discovery and direct connections to private IPv4 addresses on your subnet. Relay connections and DNS lookups outside the VPN may use mobile data.</string>
     <string name="settings_local_device_name">Local device name</string>
     <string name="settings_local_device_name_hint">Shown in desktop notifications when pushing content</string>
+    <string name="settings_local_device_name_reset">Use default (%1$s)</string>
     <string name="settings_file_save_dir">File save folder</string>
     <string name="settings_file_save_dir_default">Download/WindSend (Default)</string>
     <string name="settings_image_save_dir">Image save folder</string>

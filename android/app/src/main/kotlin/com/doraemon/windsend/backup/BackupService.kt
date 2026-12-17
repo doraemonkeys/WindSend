@@ -25,7 +25,10 @@ import java.io.OutputStream
 internal sealed interface RestoreResult {
     data object Applied : RestoreResult
     class RefreshFailed(val cause: Throwable) : RestoreResult
-    class PartialCommit(val cause: Throwable) : RestoreResult
+    class PartialCommit(
+        val cause: Throwable,
+        val refreshError: Throwable? = null,
+    ) : RestoreResult
 }
 
 internal interface BackupDocumentStore {
@@ -118,7 +121,11 @@ internal class BackupService(
             source = current.localDeviceName,
             appVersion = appVersion,
             devices = profiles,
-            settings = if (includeSettings) PortableSettings.from(current) else null,
+            settings = if (includeSettings) {
+                PortableSettings.from(current, includePullSyncTarget = includeDevices)
+            } else {
+                null
+            },
         )
         return withContext(cryptoDispatcher) { BackupArchive.encode(contents, password) }
     }
@@ -136,29 +143,21 @@ internal class BackupService(
         return withContext(NonCancellable) {
             var devicesCommitted = false
             var settingsCommitted = false
+            var deviceRefreshError: Throwable? = null
             try {
                 if (plan.hasDeviceChanges) {
                     devices.restore(plan.base, plan.devices)
                     devicesCommitted = true
+                    // Refresh runtime caches, active sync, and share shortcuts immediately after
+                    // committing devices so a subsequent settings failure never leaves them stale.
+                    deviceRefreshError = runPostCommitHook { onDevicesRestored(plan.updated) }
                 }
                 val localeError = plan.settings?.let { snapshot ->
                     val outcome = preferences.restore(snapshot)
                     settingsCommitted = true
                     outcome.localeRefreshError
                 }
-                val refreshError = if (plan.hasDeviceChanges) {
-                    try {
-                        onDevicesRestored(plan.updated)
-                        null
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Throwable) {
-                        error
-                    }
-                } else {
-                    null
-                }
-                val postCommitFailure = localeError ?: refreshError
+                val postCommitFailure = localeError ?: deviceRefreshError
                 if (postCommitFailure != null) RestoreResult.RefreshFailed(postCommitFailure)
                 else RestoreResult.Applied
             } catch (cancelled: CancellationException) {
@@ -166,10 +165,21 @@ internal class BackupService(
             } catch (failure: Exception) {
                 when {
                     !devicesCommitted && !settingsCommitted -> throw failure
-                    devicesCommitted && plan.settings != null && !settingsCommitted -> RestoreResult.PartialCommit(failure)
+                    devicesCommitted && plan.settings != null && !settingsCommitted -> {
+                        RestoreResult.PartialCommit(failure, deviceRefreshError)
+                    }
                     else -> RestoreResult.RefreshFailed(failure)
                 }
             }
         }
+    }
+
+    private inline fun runPostCommitHook(block: () -> Unit): Throwable? = try {
+        block()
+        null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        error
     }
 }

@@ -27,25 +27,38 @@ internal data class BackupContents(
     val settings: PortableSettings?,
 ) {
     fun validate() {
-        require(createdAtMillis > 0 && source.isNotBlank() && appVersion.isNotBlank())
-        require(devices.isNotEmpty() || settings != null)
+        checkField(createdAtMillis > 0 && source.isNotBlank() && appVersion.isNotBlank(), "metadata")
+        checkField(devices.isNotEmpty() || settings != null, "empty_archive")
         if (devices.size > MAX_DEVICES) throw BackupTooLarge()
         val names = HashSet<String>()
         val ids = HashSet<String>()
         val threads = DeviceProfile.MIN_TRANSFER_THREADS..DeviceProfile.MAX_TRANSFER_THREADS
         for (device in devices) {
-            require(UUID.fromString(device.id).toString() == device.id && ids.add(device.id))
-            require(device.name.isNotBlank() && device.name == device.name.trim() && names.add(device.name))
-            require(device.port in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT)
-            require(device.ip.isBlank() || device.hasDirectEndpoint)
-            require(device.relayServerAddress.isBlank() || device.relayEndpointOrNull != null)
-            require(device.hasDirectEndpoint || device.canUseRelay)
-            require(device.uploadThreads in threads && device.downloadThreads in threads)
-            require(device.relayKdfSaltB64 == null && device.relayKdfSecretB64 == null)
-            AesGcmCipher.fromHex(device.secretKeyHex)
-            CertificateInspector.parsePemCertificates(device.trustedCertificatePem)
+            val validId = runCatching { UUID.fromString(device.id).toString() == device.id }.getOrDefault(false)
+            checkField(validId && ids.add(device.id), "device.id")
+            checkField(device.name.isNotBlank() && device.name == device.name.trim() && names.add(device.name), "device.name")
+            checkField(device.port in DeviceEndpoint.MIN_PORT..DeviceEndpoint.MAX_PORT, "device.port")
+            checkField(device.ip.isBlank() || device.hasDirectEndpoint, "device.ip")
+            checkField(device.relayServerAddress.isBlank() || device.relayEndpointOrNull != null, "device.relay_address")
+            checkField(device.hasDirectEndpoint || device.canUseRelay, "device.endpoint")
+            checkField(device.uploadThreads in threads && device.downloadThreads in threads, "device.threads")
+            checkField(device.relayKdfSaltB64 == null && device.relayKdfSecretB64 == null, "device.relay_cache")
+            if (runCatching { AesGcmCipher.fromHex(device.secretKeyHex) }.isFailure) {
+                throw InvalidBackup("device.secret_key")
+            }
+            if (runCatching { CertificateInspector.parsePemCertificates(device.trustedCertificatePem) }.isFailure) {
+                throw InvalidBackup("device.certificate")
+            }
         }
-        settings?.validate()
+        settings?.let { prefs ->
+            checkField(
+                prefs.localDeviceName == null ||
+                    (prefs.localDeviceName.isNotBlank() && prefs.localDeviceName == prefs.localDeviceName.trim()),
+                "settings.local_device_name",
+            )
+            checkField(prefs.historyMaxDays >= 0 && prefs.historyMaxCount >= 0, "settings.history_retention")
+            prefs.validate()
+        }
     }
 
     companion object {
@@ -53,9 +66,14 @@ internal data class BackupContents(
     }
 }
 
+internal class InvalidBackup(val reason: String) : IllegalArgumentException(reason)
 internal class UnsupportedBackup : Exception()
 internal class BackupTooLarge : Exception()
 internal class UnlockFailed : Exception()
+
+private fun checkField(condition: Boolean, reason: String) {
+    if (!condition) throw InvalidBackup(reason)
+}
 
 internal sealed interface BackupArchive {
     class Plain(val contents: BackupContents) : BackupArchive
@@ -132,19 +150,30 @@ internal sealed interface BackupArchive {
             }
             val source = output.toByteArray().decodeToString(throwOnInvalidSequence = true)
             val envelope = json.decodeFromString<Envelope>(source)
-            require(envelope.format == FORMAT)
+            checkField(envelope.format == FORMAT, "envelope.format")
             if (envelope.version != VERSION) throw UnsupportedBackup()
             val plain = envelope.plain
             if (plain != null) {
-                require(envelope.encrypted == null)
+                checkField(envelope.encrypted == null, "envelope.payload")
                 plain.validate()
                 return Plain(plain)
             }
-            val encrypted = requireNotNull(envelope.encrypted)
+            val encrypted = envelope.encrypted ?: throw InvalidBackup("envelope.payload")
             val decoder = Base64.getDecoder()
-            val salt = decoder.decode(encrypted.salt)
-            val packet = decoder.decode(encrypted.packet)
-            require(salt.size == SALT_BYTES && packet.size > AesGcmCipher.NONCE_SIZE_BYTES + AesGcmCipher.TAG_SIZE_BYTES)
+            val salt = try {
+                decoder.decode(encrypted.salt)
+            } catch (_: IllegalArgumentException) {
+                throw InvalidBackup("envelope.encoding")
+            }
+            val packet = try {
+                decoder.decode(encrypted.packet)
+            } catch (_: IllegalArgumentException) {
+                throw InvalidBackup("envelope.encoding")
+            }
+            checkField(
+                salt.size == SALT_BYTES && packet.size > AesGcmCipher.NONCE_SIZE_BYTES + AesGcmCipher.TAG_SIZE_BYTES,
+                "envelope.crypto",
+            )
             return Locked(salt, packet)
         }
 

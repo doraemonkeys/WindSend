@@ -18,10 +18,9 @@ data class AppUiSettings(
     val useDynamicColor: Boolean = false,
     val vpnRouting: VpnRouting = VpnRouting.SYSTEM,
     val diagnosticMinLevel: DiagnosticLevel = DiagnosticLevel.DEBUG,
-    val localDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
-    // Distinguishes user-chosen names from hardware Build.MODEL so cross-device restores
-    // never rename a new phone to the old phone's model.
-    val hasCustomLocalDeviceName: Boolean = false,
+    val defaultLocalDeviceName: String = DEFAULT_LOCAL_DEVICE_NAME,
+    // Null means follow hardware Build.MODEL so cross-device restores never overwrite a new phone's model.
+    val customLocalDeviceName: String? = null,
     // Null indicates permissionless public defaults (Download/WindSend & Pictures/WindSend).
     val fileSaveTreeUri: String? = null,
     val imageSaveTreeUri: String? = null,
@@ -35,7 +34,28 @@ data class AppUiSettings(
     val historyMaxDays: Int = HistoryRetentionPolicy.DEFAULT_MAX_DAYS,
     val historyMaxCount: Int = HistoryRetentionPolicy.DEFAULT_MAX_COUNT,
 ) {
+    init {
+        require(defaultLocalDeviceName.isNotBlank()) { "defaultLocalDeviceName must not be blank" }
+        require(
+            customLocalDeviceName == null ||
+                (
+                    customLocalDeviceName.isNotBlank() &&
+                        customLocalDeviceName == customLocalDeviceName.trim() &&
+                        customLocalDeviceName != defaultLocalDeviceName
+                ),
+        ) { "customLocalDeviceName must be null or a trimmed non-blank name distinct from defaultLocalDeviceName" }
+    }
+
+    val localDeviceName: String
+        get() = customLocalDeviceName ?: defaultLocalDeviceName
+
     val saveDirectories = SaveDirectoryConfig(fileTreeUri = fileSaveTreeUri, imageTreeUri = imageSaveTreeUri)
+
+    fun withLocalDeviceName(rawName: String): AppUiSettings {
+        val trimmed = rawName.trim()
+        val custom = trimmed.takeIf { it.isNotEmpty() && it != defaultLocalDeviceName }
+        return copy(customLocalDeviceName = custom)
+    }
 
     companion object {
         const val DEFAULT_LOCAL_DEVICE_NAME: String = "Android"
@@ -100,8 +120,7 @@ class SettingsHydrationStore(
         colorSeed: AppColorSeed?,
         useDynamicColor: Boolean?,
         diagnosticMinLevel: DiagnosticLevel?,
-        localDeviceName: String?,
-        hasCustomLocalDeviceName: Boolean? = null,
+        customLocalDeviceName: String?,
         vpnRouting: VpnRouting? = null,
         fileSaveTreeUri: String? = null,
         imageSaveTreeUri: String? = null,
@@ -140,15 +159,13 @@ class SettingsHydrationStore(
                 } else {
                     diagnosticMinLevel ?: current.diagnosticMinLevel
                 },
-                localDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
-                    current.localDeviceName
+                defaultLocalDeviceName = current.defaultLocalDeviceName,
+                customLocalDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
+                    current.customLocalDeviceName
                 } else {
-                    localDeviceName?.takeIf { it.isNotBlank() } ?: current.localDeviceName
-                },
-                hasCustomLocalDeviceName = if (SettingField.LOCAL_DEVICE_NAME in dirtyFields) {
-                    current.hasCustomLocalDeviceName
-                } else {
-                    hasCustomLocalDeviceName ?: (localDeviceName?.isNotBlank() == true)
+                    customLocalDeviceName?.trim()
+                        ?.takeIf { it.isNotEmpty() && it != current.defaultLocalDeviceName }
+                        ?: current.customLocalDeviceName
                 },
                 fileSaveTreeUri = if (SettingField.FILE_SAVE_TREE_URI in dirtyFields) {
                     current.fileSaveTreeUri

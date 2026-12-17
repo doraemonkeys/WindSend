@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -655,41 +653,15 @@ internal fun SettingsScreen(
     }
 
     if (showDeviceNameDialog) {
-        var draftName by remember(settings.localDeviceName) { mutableStateOf(settings.localDeviceName) }
-        AlertDialog(
-            onDismissRequest = { showDeviceNameDialog = false },
-            title = { Text(stringResource(R.string.settings_local_device_name)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_local_device_name_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = draftName,
-                        onValueChange = { draftName = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+        LocalDeviceNameDialog(
+            currentName = settings.localDeviceName,
+            defaultName = settings.defaultLocalDeviceName,
+            hasCustomName = settings.customLocalDeviceName != null,
+            onSave = { name ->
+                onLocalDeviceNameChanged(name)
+                showDeviceNameDialog = false
             },
-            dismissButton = {
-                TextButton(onClick = { showDeviceNameDialog = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onLocalDeviceNameChanged(draftName)
-                        showDeviceNameDialog = false
-                    },
-                    enabled = draftName.trim().isNotEmpty(),
-                ) {
-                    Text(stringResource(R.string.common_save))
-                }
-            },
+            onDismiss = { showDeviceNameDialog = false },
         )
     }
 }

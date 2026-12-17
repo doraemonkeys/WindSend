@@ -36,11 +36,10 @@ private fun DeviceProfile.samePairing(other: DeviceProfile) =
     secretKeyHex.equals(other.secretKeyHex, ignoreCase = true) &&
         trustedCertificatePem.trim() == other.trustedCertificatePem.trim()
 
-internal fun BackupContents.plan(state: DeviceStoreState, selection: RestoreSelection): RestorePlan {
+internal fun BackupContents.plan(state: DeviceStoreState.Settled, selection: RestoreSelection): RestorePlan {
     val base = when (state) {
         is DeviceStoreState.Ready -> DeviceRestoreBase.Reviewed(state.devices)
         DeviceStoreState.Failed -> DeviceRestoreBase.ReplaceUnreadable
-        DeviceStoreState.Loading -> DeviceRestoreBase.Reviewed(emptyList())
     }
     return plan(base, selection)
 }
@@ -101,16 +100,23 @@ internal fun BackupContents.plan(base: DeviceRestoreBase, selection: RestoreSele
     }
 
     val restored = settings?.takeIf { selection.includeSettings }?.let { prefs ->
-        // Never redirect clipboard contents to the new first card after a partial import.
-        val source = prefs.pullTarget.resolve(devices)
-        val id = source?.let { matches[it.id]?.id ?: it.id }
-        val recipient = result.find { it.id == id }
-        val target = when {
-            source == null || recipient == null || !source.samePairing(recipient) -> PullSyncTarget.Disabled
-            prefs.pullTarget == PullSyncTarget.FirstDevice && recipient == result.first() -> PullSyncTarget.FirstDevice
-            else -> PullSyncTarget.Specific(recipient.id)
+        val requestedTarget = prefs.pullTarget
+        if (requestedTarget == null || (devices.isEmpty() && requestedTarget != PullSyncTarget.Disabled)) {
+            // Settings-only backups have no device credentials to verify a pull recipient;
+            // keep the destination phone's existing pull-sync target instead of wiping it.
+            prefs.withTarget(null)
+        } else {
+            // Never redirect clipboard contents to the new first card after a partial import.
+            val source = requestedTarget.resolve(devices)
+            val id = source?.let { matches[it.id]?.id ?: it.id }
+            val recipient = result.find { it.id == id }
+            val target = when {
+                source == null || recipient == null || !source.samePairing(recipient) -> PullSyncTarget.Disabled
+                requestedTarget == PullSyncTarget.FirstDevice && recipient == result.first() -> PullSyncTarget.FirstDevice
+                else -> PullSyncTarget.Specific(recipient.id)
+            }
+            prefs.withTarget(target)
         }
-        prefs.withTarget(target)
     }
     return RestorePlan(base, result, restored, matches, renamed, updated, skipped)
 }

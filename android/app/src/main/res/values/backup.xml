@@ -5,6 +5,7 @@
     <string name="backup_open_hint">Preview the backup and choose what to restore</string>
     <string name="backup_create">Create a backup</string>
     <string name="backup_devices">Paired devices (%1$d)</string>
+    <string name="backup_devices_unavailable">Paired devices (unavailable)</string>
     <string name="backup_devices_hint">Includes keys, certificates, relay details, and device preferences (order preserved on a clean restore)</string>
     <string name="backup_unreadable_devices_notice">Local paired devices could not be loaded. You can restore a backup file to recover them.</string>
     <string name="backup_settings">App settings</string>
@@ -41,6 +42,7 @@
     <string name="backup_theme_system">Follow system</string>
     <string name="backup_theme_light">Light</string>
     <string name="backup_theme_dark">Dark</string>
+    <string name="backup_pull_sync_keep_current">Keep current</string>
     <string name="backup_routes">Pull to sync · %1$s\nVPN routing · %2$s</string>
     <string name="backup_picker_package">File picker · %1$s</string>
     <string name="backup_picker_missing">This file picker app is not installed on this device; tapping Files may fail until installed or changed in Settings.</string>
@@ -64,6 +66,6 @@
     <string name="backup_too_large">File too large. Choose a smaller WindSend backup.</string>
     <string name="backup_changed">Local devices changed. Check the preview again before restoring.</string>
     <string name="backup_picker_error">Could not open the system file picker. Check system settings.</string>
-    <string name="backup_refresh_error">Data saved. Some changes could not be applied immediately. Restart the app and check your language and shortcuts.</string>
+    <string name="backup_refresh_error">Backup restored, but some system updates (such as app language or shortcuts) could not be applied. Check your language and shortcuts.</string>
     <string name="backup_partial_commit_error">Devices were saved, but app settings could not be saved. Open the backup again to restore app settings.</string>
 </resources>

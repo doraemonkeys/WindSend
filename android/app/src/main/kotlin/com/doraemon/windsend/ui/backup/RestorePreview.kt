@@ -2,9 +2,11 @@ package com.doraemon.windsend.ui.backup
 
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +63,12 @@ internal fun RestorePreview(
     settings: AppUiSettings,
     onConfirm: (RestorePlan) -> Unit,
 ) {
+    if (deviceStoreState !is DeviceStoreState.Settled) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
     val backup = review.contents
     val selection = review.selection
     val plan = remember(backup, deviceStoreState, selection) { backup.plan(deviceStoreState, selection) }
@@ -204,6 +213,7 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val target = when (val pull = prefs.pullTarget) {
+        null -> stringResource(R.string.backup_pull_sync_keep_current)
         PullSyncTarget.Disabled -> stringResource(R.string.settings_pull_sync_disabled)
         PullSyncTarget.FirstDevice -> stringResource(R.string.settings_pull_sync_first)
         is PullSyncTarget.Specific -> pull.resolve(plan.devices)?.name.orEmpty()

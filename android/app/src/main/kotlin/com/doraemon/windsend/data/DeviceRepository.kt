@@ -278,8 +278,8 @@ class DeviceRepository(
         return candidates.map { candidate ->
             val existing = currentById[candidate.id]
             val cache = existing?.relayKdfCache
-            if (candidate.relayKdfCache == null &&
-                cache != null &&
+            // Always prefer the freshest runtime KDF cache when relay credentials still match.
+            if (cache != null &&
                 existing.relayServerAddress == candidate.relayServerAddress &&
                 existing.relaySecretKey == candidate.relaySecretKey
             ) {

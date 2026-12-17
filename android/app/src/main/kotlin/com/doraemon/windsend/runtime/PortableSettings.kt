@@ -87,52 +87,59 @@ internal data class PortableSettings(
     // Null means the source device used its default hardware model; destination keeps its own name.
     val localDeviceName: String? = null,
     val filePicker: PortableFilePicker,
-    val pullSyncTarget: PortablePullSyncTarget,
+    // Null means pull-sync target was omitted (e.g. settings-only backup); destination keeps its current target.
+    val pullSyncTarget: PortablePullSyncTarget? = null,
     val language: AppLanguage,
     val historyMaxDays: Int,
     val historyMaxCount: Int,
 ) {
     val picker: FilePickerPreference get() = filePicker.toDomain()
-    val pullTarget: PullSyncTarget get() = pullSyncTarget.toDomain()
+    val pullTarget: PullSyncTarget? get() = pullSyncTarget?.toDomain()
 
     fun validate() {
         require(localDeviceName == null || (localDeviceName.isNotBlank() && localDeviceName == localDeviceName.trim()))
         require(historyMaxDays >= 0 && historyMaxCount >= 0)
     }
 
-    fun withTarget(target: PullSyncTarget): PortableSettings =
-        copy(pullSyncTarget = PortablePullSyncTarget.from(target))
+    fun withTarget(target: PullSyncTarget?): PortableSettings =
+        copy(pullSyncTarget = target?.let(PortablePullSyncTarget::from))
 
-    fun applyTo(local: AppUiSettings, defaultLocalDeviceName: String = local.localDeviceName): AppUiSettings =
+    fun applyTo(local: AppUiSettings): AppUiSettings =
         local.copy(
             themePreference = theme,
             colorSeed = colorSeed,
             useDynamicColor = dynamicColor,
             vpnRouting = vpnRouting,
             diagnosticMinLevel = diagnosticLevel,
-            localDeviceName = localDeviceName ?: local.localDeviceName,
-            hasCustomLocalDeviceName = if (localDeviceName != null) {
-                localDeviceName != defaultLocalDeviceName
-            } else {
-                local.hasCustomLocalDeviceName
+            customLocalDeviceName = when {
+                localDeviceName == null -> local.customLocalDeviceName
+                localDeviceName == local.defaultLocalDeviceName -> null
+                else -> localDeviceName
             },
             filePickerPreference = picker,
-            pullSyncTarget = pullTarget,
+            pullSyncTarget = pullTarget ?: local.pullSyncTarget,
             appLanguage = language,
             historyMaxDays = historyMaxDays,
             historyMaxCount = historyMaxCount,
         )
 
     companion object {
-        fun from(settings: AppUiSettings): PortableSettings = PortableSettings(
+        fun from(
+            settings: AppUiSettings,
+            includePullSyncTarget: Boolean = true,
+        ): PortableSettings = PortableSettings(
             theme = settings.themePreference,
             colorSeed = settings.colorSeed,
             dynamicColor = settings.useDynamicColor,
             vpnRouting = settings.vpnRouting,
             diagnosticLevel = settings.diagnosticMinLevel,
-            localDeviceName = settings.localDeviceName.takeIf { settings.hasCustomLocalDeviceName },
+            localDeviceName = settings.customLocalDeviceName,
             filePicker = PortableFilePicker.from(settings.filePickerPreference),
-            pullSyncTarget = PortablePullSyncTarget.from(settings.pullSyncTarget),
+            pullSyncTarget = if (includePullSyncTarget) {
+                PortablePullSyncTarget.from(settings.pullSyncTarget)
+            } else {
+                null
+            },
             language = settings.appLanguage,
             historyMaxDays = settings.historyMaxDays,
             historyMaxCount = settings.historyMaxCount,

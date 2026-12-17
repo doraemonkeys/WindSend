@@ -333,6 +333,7 @@
     <string name="settings_vpn_routing_hint">仅影响新连接。VPN 允许时优先绕过，建立 TCP 连接时可回退到系统网络。局域网包括设备发现和同网段私有 IPv4 直连。中继连接和域名解析绕过 VPN 时可能使用移动数据。</string>
     <string name="settings_local_device_name">本机设备名称</string>
     <string name="settings_local_device_name_hint">推送内容时在桌面端通知中显示</string>
+    <string name="settings_local_device_name_reset">恢复默认（%1$s）</string>
     <string name="settings_file_save_dir">文件保存目录</string>
     <string name="settings_file_save_dir_default">Download/WindSend（默认）</string>
     <string name="settings_image_save_dir">图片保存目录</string>

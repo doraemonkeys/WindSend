@@ -52,6 +52,8 @@ class BackupSessionTest {
         session.prepare(hasExportableDevices = true)
 
         val saveStep = session.step as BackupStep.Save
+        assertTrue(session.consumeSavePickerLaunch(saveStep))
+        assertFalse(session.consumeSavePickerLaunch(saveStep))
         val preparedBytes = saveStep.bytes
         session.save(null)
 
@@ -61,24 +63,41 @@ class BackupSessionTest {
         assertEquals("strong-pass", session.exportPassword)
         assertEquals("strong-pass", session.exportConfirmation)
 
-        // Write failure also preserves form and surfaces error with opId.
+        // Write failure cleans up the empty document, preserves form, and surfaces error with opId.
         docs.failWrite = true
         session.prepare(hasExportableDevices = true)
         assertTrue(session.step is BackupStep.Save)
         session.save("content://backup/fail")
         assertEquals(BackupStep.Start, session.step)
+        assertNull(session.notice)
         assertEquals(R.string.backup_write_error, session.error?.messageRes)
         assertNotNull(session.error?.opId)
+        assertEquals(listOf("content://backup/fail"), docs.deleted)
         assertEquals("strong-pass", session.exportPassword)
 
-        // Retry succeeds and clears password fields.
+        // Retry succeeds, sets Exported notice, and clears password fields.
         docs.failWrite = false
         session.prepare(hasExportableDevices = true)
         session.save("content://backup/ok")
-        assertEquals(BackupStep.Exported, session.step)
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(BackupNotice.Exported, session.notice)
         assertNull(session.error)
         assertEquals("", session.exportPassword)
         assertEquals("", session.exportConfirmation)
+
+        // Opening an invalid archive clears the stale Exported notice and logs the structured reason.
+        docs.files["content://backup/bad"] = """{"format":"OtherApp","version":1}""".encodeToByteArray()
+        session.open("content://backup/bad")
+        assertEquals(BackupStep.Start, session.step)
+        assertNull(session.notice)
+        assertEquals(R.string.backup_invalid, session.error?.messageRes)
+        assertTrue(
+            diagnostics.recentEvents().any {
+                it.event == "backup.restore.read.failed" &&
+                    it.fields["errorType"] == "InvalidBackup" &&
+                    it.fields["reason"] == "envelope.format"
+            },
+        )
     }
 
     @Test
@@ -124,10 +143,11 @@ class BackupSessionTest {
     }
 
     @Test
-    fun partialCommitMapsToRestoredWithPartialFlagAndSettingsFalse() {
+    fun partialCommitMapsToNoticeWithPartialAndRefreshFlagsAndClearsOnFormEdit() {
         val session = createSession(
             docs = MemoryDocumentStore(),
             settingsError = IOException("prefs write failed"),
+            refreshError = IllegalStateException("shortcuts failed"),
         )
         val backup = BackupContents(
             createdAtMillis = 10L,
@@ -140,17 +160,24 @@ class BackupSessionTest {
 
         session.confirm(plan)
 
-        val restored = session.step as BackupStep.Restored
+        assertEquals(BackupStep.Start, session.step)
+        val restored = session.notice as BackupNotice.Restored
         assertEquals(1, restored.added)
         assertTrue(restored.partialCommit)
-        assertFalse(restored.refreshFailed)
-        assertFalse(restored.settings)
+        assertTrue(restored.refreshFailed)
+        assertTrue(restored.isWarning)
+        assertFalse(restored.settingsRestored)
+
+        // Editing the export form clears any previous completion banner.
+        session.updateIncludeSettings(false)
+        assertNull(session.notice)
     }
 
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
+        refreshError: Throwable? = null,
     ): BackupSession {
         val service = BackupService(
             documents = docs,
@@ -162,7 +189,7 @@ class BackupSessionTest {
                 }
             },
             preferences = object : BackupSettingsStore {
-                private var stored = AppUiSettings(localDeviceName = "Phone")
+                private var stored = AppUiSettings(defaultLocalDeviceName = "Phone")
                 override suspend fun awaitCurrentSettings(): AppUiSettings = stored
                 override suspend fun restore(snapshot: PortableSettings): SettingsRestoreResult {
                     settingsError?.let { throw it }
@@ -170,7 +197,7 @@ class BackupSessionTest {
                     return SettingsRestoreResult()
                 }
             },
-            onDevicesRestored = {},
+            onDevicesRestored = { refreshError?.let { throw it } },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )

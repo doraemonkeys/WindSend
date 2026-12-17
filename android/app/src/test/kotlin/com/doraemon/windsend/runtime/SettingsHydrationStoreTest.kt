@@ -27,7 +27,7 @@ class SettingsHydrationStoreTest {
             colorSeed = null,
             useDynamicColor = null,
             diagnosticMinLevel = null,
-            localDeviceName = null,
+            customLocalDeviceName = null,
             vpnRouting = VpnRouting.LAN_AND_RELAY,
         )
         assertEquals(VpnRouting.LAN_AND_RELAY, hydrate().vpnRouting)
@@ -44,13 +44,13 @@ class SettingsHydrationStoreTest {
                 colorSeed = AppColorSeed.BASELINE,
                 useDynamicColor = false,
                 diagnosticMinLevel = DiagnosticLevel.DEBUG,
-                localDeviceName = "Pixel",
+                defaultLocalDeviceName = "Pixel",
             ),
         )
 
         // User toggles dark mode, renames device, resets file save folder, and answers notification prompt before disk hydration finishes.
         store.mutate(SettingField.THEME_PREFERENCE) { it.copy(themePreference = ThemePreference.DARK) }
-        store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.copy(localDeviceName = "MyPhone") }
+        store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("MyPhone") }
         store.mutate(SettingField.FILE_SAVE_TREE_URI) { it.copy(fileSaveTreeUri = null) }
         store.mutate(SettingField.NOTIFICATION_PERMISSION_PROMPTED) { it.copy(notificationPermissionPrompted = true) }
         store.mutate(SettingField.APP_LANGUAGE) { it.copy(appLanguage = AppLanguage.CHINESE) }
@@ -64,7 +64,7 @@ class SettingsHydrationStoreTest {
             colorSeed = AppColorSeed.MINT_GREEN,
             useDynamicColor = true,
             diagnosticMinLevel = DiagnosticLevel.WARN,
-            localDeviceName = "OldPhoneName",
+            customLocalDeviceName = "OldPhoneName",
             fileSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FCustom",
             imageSaveTreeUri = "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
             filePickerPreference = FilePickerPreference.SystemContent,
@@ -76,6 +76,7 @@ class SettingsHydrationStoreTest {
 
         assertEquals(ThemePreference.DARK, merged.themePreference)
         assertEquals("MyPhone", merged.localDeviceName)
+        assertEquals("MyPhone", merged.customLocalDeviceName)
         assertNull("Dirty null reset must not be clobbered by stale disk URI", merged.fileSaveTreeUri)
         assertEquals(
             "content://com.android.externalstorage.documents/tree/primary%3APictures%2FShots",
@@ -184,7 +185,7 @@ class SettingsHydrationStoreTest {
             colorSeed = AppColorSeed.RED,
             useDynamicColor = true,
             diagnosticMinLevel = null,
-            localDeviceName = null,
+            customLocalDeviceName = null,
         )
 
         assertEquals(AppColorSeed.SKY_BLUE, merged.colorSeed)
@@ -199,9 +200,38 @@ class SettingsHydrationStoreTest {
             colorSeed = null,
             useDynamicColor = null,
             diagnosticMinLevel = null,
-            localDeviceName = null,
+            customLocalDeviceName = null,
             filePickerPreference = FilePickerPreference.SystemContent,
         )
         assertEquals(FilePickerPreference.SystemContent, merged.filePickerPreference)
+    }
+
+    @Test
+    fun normalizesCustomLocalDeviceNameAgainstHardwareDefault() {
+        val store = SettingsHydrationStore(initial = AppUiSettings(defaultLocalDeviceName = "Pixel 9"))
+        // Legacy persisted name matching Build.MODEL stays non-custom after hydration.
+        val hydrated = store.applyHydrated(
+            themePreference = null,
+            colorSeed = null,
+            useDynamicColor = null,
+            diagnosticMinLevel = null,
+            customLocalDeviceName = "Pixel 9",
+        )
+        assertEquals("Pixel 9", hydrated.localDeviceName)
+        assertNull(hydrated.customLocalDeviceName)
+
+        val renamed = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("  Work Phone  ") }
+        assertEquals("Work Phone", renamed.localDeviceName)
+        assertEquals("Work Phone", renamed.customLocalDeviceName)
+
+        // Blank input or hardware default resets back to follow Build.MODEL.
+        val resetByBlank = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("   ") }
+        assertEquals("Pixel 9", resetByBlank.localDeviceName)
+        assertNull(resetByBlank.customLocalDeviceName)
+
+        store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("Work Phone") }
+        val resetByDefault = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("Pixel 9") }
+        assertEquals("Pixel 9", resetByDefault.localDeviceName)
+        assertNull(resetByDefault.customLocalDeviceName)
     }
 }

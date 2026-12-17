@@ -5,6 +5,7 @@
     <string name="backup_open_hint">先预览，再选择要恢复的内容</string>
     <string name="backup_create">创建备份</string>
     <string name="backup_devices">已添加的设备（%1$d）</string>
+    <string name="backup_devices_unavailable">已添加的设备（无法读取）</string>
     <string name="backup_devices_hint">包括配对密钥、证书、中继配置与设备偏好（全新恢复时保留排序）</string>
     <string name="backup_unreadable_devices_notice">本机已配对设备读取失败，可通过从备份文件恢复来修复。</string>
     <string name="backup_settings">应用设置</string>
@@ -41,6 +42,7 @@
     <string name="backup_theme_system">跟随系统</string>
     <string name="backup_theme_light">浅色</string>
     <string name="backup_theme_dark">深色</string>
+    <string name="backup_pull_sync_keep_current">保留本机当前设置</string>
     <string name="backup_routes">下拉同步 · %1$s\nVPN 路由 · %2$s</string>
     <string name="backup_picker_package">文件选择器 · %1$s</string>
     <string name="backup_picker_missing">当前设备未安装此文件选择器，点击“文件”时可能失败，可安装该应用或在设置中更改。</string>
@@ -64,6 +66,6 @@
     <string name="backup_too_large">备份文件过大，请选择较小的 WindSend 备份。</string>
     <string name="backup_changed">本机设备已变化，请重新核对预览并确认。</string>
     <string name="backup_picker_error">无法打开系统文件选择器，请检查系统设置。</string>
-    <string name="backup_refresh_error">数据已保存，但部分更改未能立即生效。请重启应用并检查语言和快捷方式。</string>
+    <string name="backup_refresh_error">主要数据已恢复，但部分系统项（如应用语言或快捷方式）未能立即生效，请检查语言和快捷方式设置。</string>
     <string name="backup_partial_commit_error">设备已保存，但应用设置保存失败。可重新打开备份文件以恢复应用设置。</string>
 </resources>

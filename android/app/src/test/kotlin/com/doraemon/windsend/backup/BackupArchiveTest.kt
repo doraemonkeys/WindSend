@@ -32,8 +32,8 @@ class BackupArchiveTest {
     )
     private val settings = AppUiSettings(
         themePreference = ThemePreference.DARK,
-        localDeviceName = "Work Phone",
-        hasCustomLocalDeviceName = true,
+        defaultLocalDeviceName = "Pixel 7",
+        customLocalDeviceName = "Work Phone",
         fileSaveTreeUri = "content://local/grant",
         imageSaveTreeUri = "content://images/grant",
         notificationPermissionPrompted = true,
@@ -69,42 +69,63 @@ class BackupArchiveTest {
             assertEquals(snapshot, restored.contents)
         }
         val destination = AppUiSettings(
-            localDeviceName = "Pixel 9",
-            hasCustomLocalDeviceName = false,
+            defaultLocalDeviceName = "Pixel 9",
             imageSaveTreeUri = "content://other/grant",
         )
-        val restoredCustom = contents.settings!!.applyTo(destination, defaultLocalDeviceName = "Pixel 9")
+        val restoredCustom = contents.settings!!.applyTo(destination)
         assertEquals(settings.filePickerPreference, restoredCustom.filePickerPreference)
         assertEquals(settings.themePreference, restoredCustom.themePreference)
         assertEquals("Work Phone", restoredCustom.localDeviceName)
-        assertTrue(restoredCustom.hasCustomLocalDeviceName)
+        assertEquals("Work Phone", restoredCustom.customLocalDeviceName)
         assertEquals(destination.saveDirectories, restoredCustom.saveDirectories)
         assertFalse(restoredCustom.notificationPermissionPrompted)
 
         val defaultNamedSource = PortableSettings.from(
-            AppUiSettings(localDeviceName = "Pixel 7", hasCustomLocalDeviceName = false),
+            AppUiSettings(defaultLocalDeviceName = "Pixel 7"),
         )
         assertNull(defaultNamedSource.localDeviceName)
-        val restoredDefault = defaultNamedSource.applyTo(destination, defaultLocalDeviceName = "Pixel 9")
+        val restoredDefault = defaultNamedSource.applyTo(destination)
         assertEquals("Pixel 9", restoredDefault.localDeviceName)
-        assertFalse(restoredDefault.hasCustomLocalDeviceName)
+        assertNull(restoredDefault.customLocalDeviceName)
+
+        // Restoring a custom name that matches the destination's hardware model stays non-custom.
+        val sameAsDestinationDefault = PortableSettings.from(
+            AppUiSettings(defaultLocalDeviceName = "Pixel 7", customLocalDeviceName = "Pixel 9"),
+        )
+        val restoredMatchingModel = sameAsDestinationDefault.applyTo(destination)
+        assertEquals("Pixel 9", restoredMatchingModel.localDeviceName)
+        assertNull(restoredMatchingModel.customLocalDeviceName)
     }
 
     @Test
-    fun rejectsMalformedOrIncompatibleFilesBeforePreview() {
+    fun rejectsMalformedOrIncompatibleFilesWithStructuredReasonsBeforePreview() {
         val text = BackupArchive.encode(contents, null).decodeToString()
         assertThrows(UnsupportedBackup::class.java) {
             BackupArchive.read(text.replace("\"version\":1", "\"version\":2").byteInputStream())
         }
-        for (invalid in listOf(
-            text.dropLast(1), "{}", text.replace("WindSend.Android", "OtherApp"),
-            text.replace(device.secretKeyHex, "bad-key"), text.replace("BEGIN CERTIFICATE", "NONE"),
-            text.replace(device.id, relay.id), text.replace(device.name, relay.name),
-            text.replace("\"uploadThreads\":3", "\"uploadThreads\":0"), text.replace("relay.example:6778", "missing"),
-            text.replace("org.example.files", "bad!"), text.replace("\"historyMaxDays\":30", "\"historyMaxDays\":-1"),
-            text.replace("Work Phone", "   "),
+        val expectedReasons = listOf(
+            text.replace("WindSend.Android", "OtherApp") to "envelope.format",
+            text.replace(device.secretKeyHex, "bad-key") to "device.secret_key",
+            text.replace("BEGIN CERTIFICATE", "NONE") to "device.certificate",
+            text.replace(device.id, relay.id) to "device.id",
+            text.replace(device.name, relay.name) to "device.name",
+            text.replace("\"uploadThreads\":3", "\"uploadThreads\":0") to "device.threads",
+            text.replace("relay.example:6778", "missing") to "device.relay_address",
+            text.replace("\"historyMaxDays\":30", "\"historyMaxDays\":-1") to "settings.history_retention",
+            text.replace("Work Phone", "   ") to "settings.local_device_name",
+        )
+        for ((invalid, reason) in expectedReasons) {
+            val error = assertThrows(InvalidBackup::class.java) {
+                BackupArchive.read(invalid.byteInputStream())
+            }
+            assertEquals(reason, error.reason)
+        }
+        for (malformed in listOf(
+            text.dropLast(1),
+            "{}",
+            text.replace("org.example.files", "bad!"),
         )) {
-            assertThrows(Exception::class.java) { BackupArchive.read(invalid.byteInputStream()) }
+            assertThrows(Exception::class.java) { BackupArchive.read(malformed.byteInputStream()) }
         }
         assertThrows(BackupTooLarge::class.java) { BackupArchive.read(ByteArray(5 * 1024 * 1024).inputStream()) }
         val emptyReadStream = object : InputStream() {
@@ -189,6 +210,38 @@ class BackupArchiveTest {
         assertEquals(PullSyncTarget.Specific(relay.id), plan.settings!!.pullTarget)
         val replaced = backup.plan(listOf(relay.copy(secretKeyHex = device.secretKeyHex)), all)
         assertEquals(PullSyncTarget.Disabled, replaced.settings!!.pullTarget)
+    }
+
+    @Test
+    fun settingsOnlyBackupPreservesDestinationPullSyncTarget() {
+        val localSettings = AppUiSettings(
+            defaultLocalDeviceName = "Pixel 9",
+            pullSyncTarget = PullSyncTarget.Specific(device.id),
+        )
+        // Normal settings-only export omits pullSyncTarget entirely.
+        val omittedTargetBackup = BackupContents(
+            createdAtMillis = 1L,
+            source = "Pixel 7",
+            appVersion = "0.9",
+            devices = emptyList(),
+            settings = PortableSettings.from(settings, includePullSyncTarget = false),
+        )
+        assertNull(omittedTargetBackup.settings!!.pullTarget)
+        val omittedPlan = omittedTargetBackup.plan(listOf(device), RestoreSelection(omittedTargetBackup))
+        assertNull(omittedPlan.settings!!.pullTarget)
+        assertEquals(
+            PullSyncTarget.Specific(device.id),
+            omittedPlan.settings.applyTo(localSettings).pullSyncTarget,
+        )
+
+        // Even an older/handcrafted settings-only archive carrying a target preserves destination's choice.
+        val legacySettingsOnly = contents.copy(devices = emptyList())
+        val legacyPlan = legacySettingsOnly.plan(listOf(device), RestoreSelection(legacySettingsOnly))
+        assertNull(legacyPlan.settings!!.pullTarget)
+        assertEquals(
+            PullSyncTarget.Specific(device.id),
+            legacyPlan.settings.applyTo(localSettings).pullSyncTarget,
+        )
     }
 
     companion object {
