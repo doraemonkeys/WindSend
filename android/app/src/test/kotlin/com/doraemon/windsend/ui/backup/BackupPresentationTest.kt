@@ -1,5 +1,9 @@
 package com.doraemon.windsend.ui.backup
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.backup.BackupContents
 import com.doraemon.windsend.backup.ConflictPolicy
@@ -219,5 +223,48 @@ class BackupPresentationTest {
             opId = "   ",
         )
         assertNull(resolveBackupNoticeAction(warningWithoutOpId, hasReturnHomeAction = true))
+    }
+
+    @Test
+    fun backupListContentInsetsReservesBottomNavOnlyWhenUncoveredByImeAndIgnoresSideNav() {
+        val density = Density(density = 2f)
+
+        val portraitClosed = backupListContentInsets(
+            basePadding = 16.dp,
+            navigationBars = WindowInsets(bottom = 24.dp),
+            ime = WindowInsets(0, 0, 0, 0),
+        )
+        assertEquals(32, portraitClosed.getLeft(density, LayoutDirection.Ltr))
+        assertEquals(32, portraitClosed.getTop(density))
+        assertEquals(32, portraitClosed.getRight(density, LayoutDirection.Ltr))
+        assertEquals(80, portraitClosed.getBottom(density))
+
+        // Once the IME covers the navigation bar, tail content padding collapses back to basePadding.
+        val portraitImeOpen = backupListContentInsets(
+            basePadding = 16.dp,
+            navigationBars = WindowInsets(bottom = 48.dp),
+            ime = WindowInsets(bottom = 300.dp),
+        )
+        assertEquals(32, portraitImeOpen.getBottom(density))
+
+        // During IME slide-in/out while partially overlapping the nav bar, only the uncovered remainder applies.
+        val portraitImeAnimating = backupListContentInsets(
+            basePadding = 16.dp,
+            navigationBars = WindowInsets(bottom = 48.dp),
+            ime = WindowInsets(bottom = 20.dp),
+        )
+        assertEquals(88, portraitImeAnimating.getBottom(density))
+
+        // Landscape 3-button nav bars sit on left/right and are already handled by outerPadding.
+        val landscapeSideNav = backupListContentInsets(
+            basePadding = 16.dp,
+            navigationBars = WindowInsets(left = 0.dp, top = 0.dp, right = 48.dp, bottom = 0.dp),
+            ime = WindowInsets(0, 0, 0, 0),
+        )
+        assertEquals(32, landscapeSideNav.getLeft(density, LayoutDirection.Ltr))
+        assertEquals(32, landscapeSideNav.getRight(density, LayoutDirection.Ltr))
+        assertEquals(32, landscapeSideNav.getLeft(density, LayoutDirection.Rtl))
+        assertEquals(32, landscapeSideNav.getRight(density, LayoutDirection.Rtl))
+        assertEquals(32, landscapeSideNav.getBottom(density))
     }
 }

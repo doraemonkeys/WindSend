@@ -10,10 +10,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,12 +55,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
 import com.doraemon.windsend.data.DeviceStoreState
@@ -61,6 +72,7 @@ import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.ui.home.StatusBanner
 import com.doraemon.windsend.ui.home.StatusBannerAction
 import com.doraemon.windsend.ui.layout.centeredMaxContentWidth
+import com.doraemon.windsend.ui.layout.withoutBottom
 import com.doraemon.windsend.ui.settings.SettingsSectionCard
 import com.doraemon.windsend.ui.settings.SwitchSettingRow
 import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
@@ -133,8 +145,8 @@ internal fun BackupScreen(
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     Scaffold(
-        modifier = Modifier.imePadding(),
         topBar = {
             TopAppBar(
                 colors = scaffoldTopBarColors(),
@@ -147,7 +159,18 @@ internal fun BackupScreen(
             )
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        // Keep Scaffold's Surface full-screen behind the IME, consume top/horizontal safe-area
+        // insets before imePadding() so child navigationBarsPadding() never double-pads landscape
+        // 3-button bars, and let the busy scrim + scrollable form glide behind the gesture bar.
+        val outerPadding = padding.withoutBottom(layoutDirection)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(outerPadding)
+                .consumeWindowInsets(outerPadding)
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
             // Keep active forms mounted underneath the progress scrim so picker cancellation,
             // write failures, or incorrect passwords never discard user input or scroll position.
             if (step is BackupStep.Review) {
@@ -166,11 +189,16 @@ internal fun BackupScreen(
                         listState.animateScrollToItem(0)
                     }
                 }
+                val listContentPadding = backupListContentInsets(
+                    basePadding = BACKUP_LIST_CONTENT_PADDING,
+                    navigationBars = WindowInsets.navigationBars,
+                    ime = WindowInsets.ime,
+                ).asPaddingValues()
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.centeredMaxContentWidth(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.centeredMaxContentWidth().fillMaxHeight(),
+                    contentPadding = listContentPadding,
+                    verticalArrangement = Arrangement.spacedBy(BACKUP_LIST_CONTENT_PADDING),
                 ) {
                     if (step is BackupStep.Unlock) {
                         item(key = ITEM_KEY_UNLOCK) { UnlockForm(session) }
@@ -497,6 +525,7 @@ private fun PasswordField(
 }
 
 private const val BUSY_SCRIM_ALPHA: Float = 0.32f
+private val BACKUP_LIST_CONTENT_PADDING: Dp = 16.dp
 private const val ITEM_KEY_UNLOCK: String = "unlock"
 private const val ITEM_KEY_NOTICE: String = "notice"
 private const val ITEM_KEY_UNREADABLE_DEVICES: String = "unreadable_devices"
@@ -554,3 +583,19 @@ internal fun resolveBackupNoticeAction(
         null
     }
 }
+
+// The outer container already applies imePadding(), so the scroll list only reserves the portion
+// of the bottom navigation bar not covered by the IME (avoiding stacked navBar + IME tail space
+// while still gliding edge-to-edge behind the translucent gesture bar when the keyboard is hidden).
+internal fun backupListContentInsets(
+    basePadding: Dp,
+    navigationBars: WindowInsets,
+    ime: WindowInsets,
+): WindowInsets = WindowInsets(
+    left = basePadding,
+    top = basePadding,
+    right = basePadding,
+    bottom = basePadding,
+).add(
+    navigationBars.only(WindowInsetsSides.Bottom).exclude(ime),
+)
