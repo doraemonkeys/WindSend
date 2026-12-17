@@ -273,6 +273,27 @@ class ShortcutTransferTest {
         }
     }
 
+    @Test
+    fun deletingHistoryWithdrawsOnlyCopyFromAnActiveDownloadBar() = withShortcutDevice {
+        val graph = (context.applicationContext as WindSendApplication).appGraph
+        val newer = "keep this clipboard"
+        val fetch = pausedDownload { opId ->
+            copyText(newer)
+            click(ClipboardShortcutActivity::class.java, R.string.share_continue_background)
+            event(opId, "shortcut.handed_off")
+            awaitHome()
+        }
+        val saved = verifySaved(fetch, fileBytes)
+        awaitHomeFileActions(copyAvailable = true)
+        assertTrue(graph.transferHistory.deleteEntry(history(fetch).id))
+        awaitHomeFileActions(copyAvailable = false)
+        val intent = fileAction(MainActivity::class.java, R.string.feedback_action_open)
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals(saved, intent.data)
+        assertEquals(newer, clipboardItem().text.toString())
+        assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
+    }
+
     private fun ShortcutDevice.offerFile() {
         peer.downloadableFiles[FILE_PATH] = fileBytes
         peer.clipboardFiles.set(listOf(RouteTransferInfo(FILE_PATH, fileBytes.size.toLong(), PathType.FILE)))

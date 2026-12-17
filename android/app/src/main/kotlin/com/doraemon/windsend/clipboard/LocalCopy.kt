@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 
 internal sealed interface CopySource {
     val history: IncomingRecord?
+    val isRevoked get() = history?.revokedByUser == true
 
     sealed interface Reply : CopySource
     sealed interface Local : CopySource
@@ -37,7 +38,7 @@ internal sealed interface CopySource {
                 // cannot establish that the original request was for a standalone file.
                 if (!download.clipboard.copySkippedOrFailed || download.result.fileCount != 1) return null
                 val item = download.result.savedItems.singleOrNull() ?: return null
-                return SavedFile(item, download.history)
+                return SavedFile(item, download.history).takeUnless { it.isRevoked }
             }
         }
     }
@@ -45,7 +46,7 @@ internal sealed interface CopySource {
 
 internal val ClipboardReceipt.copySource: CopySource.Reply?
     get() {
-        if (this !is ClipboardReceipt.Delivery || copied) return null
+        if (this !is ClipboardReceipt.Delivery || copied || history?.revokedByUser == true) return null
         return when (this) {
             is ClipboardReceipt.Received -> CopySource.ReceivedClip(clip, history)
             is ClipboardReceipt.TextReference -> CopySource.HistoryText(preview, history)

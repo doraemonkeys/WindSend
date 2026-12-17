@@ -16,7 +16,7 @@ internal sealed interface ClipboardOutcome {
     data class Reply(val receipt: ClipboardReceipt) : Immediate, LocalResult
     data class Files(val outcome: TransferOutcome.Success) : ClipboardOutcome
     data class SavedCopy(val source: CopySource.SavedFile, val outcome: DownloadClipboardResult) : LocalResult {
-        val retrySource get() = source.takeUnless { outcome.copied }
+        val retrySource get() = source.takeUnless { outcome.copied || it.isRevoked }
     }
 
     // A rejected local clipboard write after receipt never authorizes another network operation.

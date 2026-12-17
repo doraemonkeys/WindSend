@@ -320,7 +320,7 @@ class TransferHistoryRepository(
         while (entries.hasNext()) {
             val (receipt, row) = entries.next()
             if (row !in batch.removedIds) continue
-            receipt.deleted = true
+            receipt.revokeByUser()
             entries.remove()
             onIncomingDeleted(receipt)
             diagnostics.record(

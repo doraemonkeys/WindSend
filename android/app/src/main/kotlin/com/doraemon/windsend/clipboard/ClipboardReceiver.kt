@@ -49,6 +49,15 @@ sealed interface ClipboardReceipt : ClipboardActionResult.Copy {
     ) : Delivery
 }
 
+// A text preview and its actions belong to the history record. A saved image has
+// independent Open and Share actions even after its copy offer is revoked.
+internal val ClipboardReceipt.textHistory: IncomingRecord?
+    get() = when (this) {
+        is ClipboardReceipt.Received -> history.takeIf { clip is RemoteClip.Text }
+        is ClipboardReceipt.TextReference -> history
+        ClipboardReceipt.Empty, is ClipboardReceipt.Echo -> null
+    }
+
 // Bound the UTF-16 payload of each deferred receipt to 64 KiB. A large reply
 // has already been submitted to history and must not be copied from a truncated preview.
 private const val MAX_DEFERRED_TEXT_CHARS = 32 * 1024

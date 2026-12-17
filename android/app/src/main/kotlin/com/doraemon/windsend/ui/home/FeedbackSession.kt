@@ -40,19 +40,21 @@ internal class FeedbackSession(
     }
 
     val feedback: FeedbackEntry?
-        get() = current?.takeUnless { it.message.deleted }
+        get() = current?.takeIf { it.message !== FeedbackMessage.ReviewOnly || review != null }
     val interruptedCopies get() = if (scope.isActive) recoveries.items else emptyList()
     val review: FeedbackReview?
         get() {
-            val entry = feedback ?: return null
-            val copies = if (entry.interruptedIds.isNotEmpty()) interruptedCopies else emptyList()
+            val entry = current ?: return null
+            val copies = if (entry.interruptedIds.isEmpty()) emptyList() else {
+                interruptedCopies.takeIf { items -> items.any { it.target.opId in entry.interruptedIds } }.orEmpty()
+            }
             return FeedbackReview.of(entry.earlier?.failures.orEmpty(), copies)
         }
 
     fun postFeedback(value: ActionFeedback) = post(FeedbackMessage.Ready(value))
 
     fun showCompletions(batch: List<AppCompletion>, directories: SaveDirectoryConfig) {
-        val messages = batch.map { it.toMessage(directories) }.filterNot { it.deleted }
+        val messages = batch.map { it.toMessage(directories) }.filterNot { it.isWithdrawn }
         val latest = messages.lastOrNull() ?: return
         replace(latest, messages.dropLast(1))
     }
@@ -73,10 +75,8 @@ internal class FeedbackSession(
         }
     }
 
-    private val FeedbackMessage.deleted get() = (this as? FeedbackMessage.Receipt)?.offer?.isDeleted == true
-
     fun post(message: FeedbackMessage) {
-        if (!message.deleted) replace(message, emptyList())
+        if (!message.isWithdrawn) replace(message, emptyList())
     }
 
     private fun replace(message: FeedbackMessage, prior: List<FeedbackMessage>) {
@@ -175,7 +175,7 @@ internal class FeedbackSession(
             when (update) {
                 // Refreshing the current result must not discard diagnostics from its batch.
                 is Update.Refresh -> if (feedback === update.owner) {
-                    current = update.owner.copy(id = ++lastEntryId, message = next)
+                    current = update.owner.copy(id = ++lastEntryId, result = next)
                 }
                 is Update.Selection -> promote(offer.target.opId, next, update.batch)
             }
@@ -201,7 +201,7 @@ internal class FeedbackSession(
 
     private fun CopyOffer.message(recovery: RecoveryResult): FeedbackMessage = when (recovery) {
         is RecoveryResult.Failed -> FeedbackMessage.Failed(recovery.failure, target.opId)
-        RecoveryResult.PartialText -> FeedbackMessage.PartialText(target.opId)
+        RecoveryResult.PartialText -> FeedbackMessage.PartialText(target.opId, target.source.history)
         RecoveryResult.TextUnavailable -> FeedbackMessage.TextUnavailable
         is RecoveryResult.Download -> FeedbackMessage.SavedCopy(recovery.copy, target.opId, peer)
         is RecoveryResult.Reply -> FeedbackMessage.Clipboard(recovery.receipt, target.opId, recovery.origin)

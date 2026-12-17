@@ -67,6 +67,11 @@ internal object HomeFeedbackMapper {
 
     fun resolve(resources: Resources, entry: FeedbackEntry): ActionFeedback {
         val feedback = when (val message = entry.message) {
+            FeedbackMessage.ReviewOnly -> return ActionFeedback(
+                id = entry.id,
+                message = resources.getString(R.string.feedback_earlier_results),
+                isError = !entry.earlier?.failures.isNullOrEmpty(),
+            )
             is FeedbackMessage.Ready -> message.feedback
             is FeedbackMessage.Transfer -> fromTransfer(message, message.outcome.summary(resources))
             is FeedbackMessage.SavedCopy -> fromSavedCopy(message, message.receipt.copyMessage(resources))

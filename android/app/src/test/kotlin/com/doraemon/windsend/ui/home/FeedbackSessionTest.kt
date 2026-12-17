@@ -41,6 +41,7 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -113,8 +114,9 @@ class FeedbackSessionTest {
         write: DownloadPublication,
         opId: String? = "download",
         result: DownloadResult = download,
+        history: IncomingRecord? = null,
     ) = TransferOutcome.Success(
-        peer.id, peer.name, TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(result, write), opId,
+        peer.id, peer.name, TransferDirection.DOWNLOAD, CompletedTransfer.Downloaded(result, write, history), opId,
     )
 
     private fun FeedbackSession.savedCopyOutcome() = (feedback?.message as FeedbackMessage.SavedCopy).receipt.outcome
@@ -236,7 +238,7 @@ class FeedbackSessionTest {
         results.expire(results.feedback)
         val selected = results.interruptedCopies.single()
         results.copyInterrupted(selected)
-        record.deleted = true
+        record.revokeByUser()
         read.complete(HistoryTextContent.Complete("stale"))
         assertNull(results.feedback)
         results.showCompletions(
@@ -259,7 +261,7 @@ class FeedbackSessionTest {
         results.showClipboardCompletion(message)
         val button = checkNotNull((results.feedback?.message as FeedbackMessage.Clipboard).copyTarget)
         router.route(message)
-        record.deleted = true
+        record.revokeByUser()
         router.discard(record)
         router.route(message)
         assertTrue(router.drain().isEmpty())
@@ -269,6 +271,134 @@ class FeedbackSessionTest {
         val latest = results.feedback
         results.showClipboardCompletion(message)
         assertSame(latest, results.feedback)
+        assertTrue(results.interruptedCopies.isEmpty())
+        results.close()
+    }
+
+    @Test
+    fun revokingADownloadKeepsFileActionsAndBatchDiagnosticsAcrossRetries() {
+        for (retry in listOf(false, true)) {
+            var writes = 0
+            val results = session(downloads = DownloadClipboard { _, _ ->
+                writes++
+                DownloadClipboardResult.WRITE_FAILED
+            })
+            val record = IncomingRecord("download")
+            val transfer = downloaded(DownloadClipboardResult.NEWER_CLIP, history = record)
+            results.showCompletions(
+                listOf(file("earlier", uploadFailure), file("saved", transfer)), SaveDirectoryConfig(),
+            )
+            if (retry) results.copyReceived(checkNotNull(results.fileFeedback().copyTarget))
+            val entry = checkNotNull(results.feedback)
+            val stale = checkNotNull(results.fileFeedback().copyTarget)
+            record.revokeByUser()
+
+            assertSame(entry, results.feedback)
+            assertNull(results.fileFeedback().copyTarget)
+            assertEquals(2, results.fileFeedback().actionCount(false))
+            assertEquals("upload", results.review?.failures?.single()?.diagnosticOpId)
+            results.copyReceived(stale)
+            assertEquals(if (retry) 1 else 0, writes)
+            results.onActionLaunched(entry)
+            assertNull(results.feedback)
+            assertTrue(results.interruptedCopies.isEmpty())
+            results.close()
+        }
+    }
+
+    @Test
+    fun deletionBetweenATapAndDispatchCannotPublishTheSavedFile() {
+        var writes = 0
+        val dispatcher = StandardTestDispatcher()
+        val localCopy = LocalCopy(
+            RemoteClipboard { _, _ -> error("unexpected clip") },
+            DownloadClipboard { _, _ -> writes++; DownloadClipboardResult.FILE },
+            diagnostics,
+        )
+        val recovery = CopyRecovery(diagnostics, localCopy, { error("unexpected lookup") })
+        val results = FeedbackSession(diagnostics, recovery, dispatcher)
+        val record = IncomingRecord("download")
+        val transfer = downloaded(DownloadClipboardResult.NEWER_CLIP, history = record)
+        results.showCompletions(listOf(file("saved", transfer)), SaveDirectoryConfig())
+        results.copyReceived(checkNotNull(results.fileFeedback().copyTarget))
+        record.revokeByUser()
+        recovery.discard(record)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(0, writes)
+        assertNull(results.fileFeedback().copyTarget)
+        results.close()
+    }
+
+    @Test
+    fun revokedFilesAndImagesRemainPassiveResultsWithoutDisplacingLiveCopyOffers() {
+        val record = IncomingRecord("download")
+        val image = IncomingRecord("image")
+        val file = file("saved", downloaded(DownloadClipboardResult.WRITE_FAILED, history = record))
+        val receipt = ClipboardReceipt.Received(
+            RemoteClip.File("content://photo", "image/png", "photo.png", 12L), ClipboardWriteResult.FAILED, image,
+        )
+        val photo = AppCompletion.Clipboard("image", peer.name, ClipboardOutcome.Reply(receipt))
+        val router = CompletionRouter({ true }, { error("unexpected notification") }, diagnostics, maxPendingEvents = 2)
+        router.route(file)
+        router.route(photo)
+        record.revokeByUser()
+        image.revokeByUser()
+        router.discard(record)
+        router.discard(image)
+        val results = session()
+        assertEquals(listOf(file, photo), router.drain())
+        for (completion in listOf(file, photo)) {
+            assertNull(completion.copyOffer())
+            router.route(completion)
+            results.showCompletions(router.drain(), SaveDirectoryConfig())
+            val message = results.feedback?.message as FeedbackMessage.Receipt
+            assertNull(message.copyTarget)
+            results.expire(results.feedback)
+            assertTrue(results.interruptedCopies.isEmpty())
+        }
+        val live = photo.copy(opId = "live", result = ClipboardOutcome.Reply(receipt.copy(history = null)))
+        val latest = AppCompletion.Clipboard("latest", peer.name, ClipboardOutcome.Pushed)
+        router.route(live)
+        router.route(file)
+        router.route(latest)
+        assertEquals(listOf(live, latest), router.drain())
+        results.close()
+    }
+
+    @Test
+    fun revokingTheLatestTextKeepsOnlyTheBatchReviewUntilDismissal() {
+        val results = session()
+        val record = IncomingRecord("latest")
+        val reply = ClipboardReceipt.Received(RemoteClip.Text("private"), ClipboardWriteResult.NEWER_CLIP, record)
+        val batch = listOf(
+            file("earlier", uploadFailure),
+            file("saved", downloaded(DownloadClipboardResult.NEWER_CLIP)),
+            AppCompletion.Clipboard("latest", peer.name, ClipboardOutcome.Reply(reply)),
+        )
+        results.showCompletions(batch, SaveDirectoryConfig())
+        val entry = checkNotNull(results.feedback)
+        record.revokeByUser()
+        assertSame(entry, results.feedback)
+        assertSame(FeedbackMessage.ReviewOnly, entry.message)
+        assertEquals("upload", results.review?.failures?.single()?.diagnosticOpId)
+        assertEquals("download", results.review?.copies?.single()?.target?.opId)
+        results.expire(entry)
+        assertNull(results.feedback)
+        assertNull(results.review)
+        assertEquals("download", results.interruptedCopies.single().target.opId)
+        results.close()
+    }
+
+    @Test
+    fun revokingPartialTextWithdrawsTheHistoryLinkAfterAnExplicitRead() {
+        val results = session(readIncomingText = { HistoryTextContent.Partial("fragment") })
+        val record = IncomingRecord("partial")
+        val receipt = ClipboardReceipt.TextReference(ClipboardWriteResult.FAILED, "preview", record)
+        results.showClipboardCompletion(AppCompletion.Clipboard("partial", peer.name, ClipboardOutcome.Reply(receipt)))
+        results.copyReceived(checkNotNull((results.feedback?.message as FeedbackMessage.Clipboard).copyTarget))
+        assertEquals(FeedbackMessage.PartialText("partial", record), results.feedback?.message)
+        record.revokeByUser()
+        assertNull(results.feedback)
         assertTrue(results.interruptedCopies.isEmpty())
         results.close()
     }
@@ -724,7 +854,7 @@ class FeedbackSessionTest {
         selectInterrupted("slow")
         selectInterrupted("selected")
         val latest = checkNotNull(results.feedback)
-        assertEquals(FeedbackMessage.PartialText("selected"), latest.message)
+        assertEquals(FeedbackMessage.PartialText("selected", null), latest.message)
         pending.complete(HistoryTextContent.Partial("late fragment"))
         assertSame(latest, results.feedback)
         assertEquals(listOf("slow", "selected"), reads)

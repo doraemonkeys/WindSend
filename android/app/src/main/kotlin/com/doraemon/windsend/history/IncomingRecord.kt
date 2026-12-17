@@ -9,6 +9,10 @@ import androidx.compose.runtime.setValue
  * revokes it. A failed insert or automatic retention cannot discard a usable local copy.
  */
 class IncomingRecord internal constructor(internal val opId: String?) {
-    var deleted by mutableStateOf(false)
-        internal set
+    internal var revokedByUser by mutableStateOf(false)
+        private set
+
+    internal fun revokeByUser() {
+        revokedByUser = true
+    }
 }

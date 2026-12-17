@@ -36,7 +36,7 @@ internal fun FeedbackReviewDialog(
     onOpenHistory: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val copies = review.copies.filterNot { it.isDeleted }
+    val copies = review.copies.filterNot { it.isRevoked }
     val mixed = review.failures.isNotEmpty() && copies.isNotEmpty()
     val title = when {
         mixed -> R.string.feedback_earlier_results

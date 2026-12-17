@@ -512,14 +512,14 @@
     </plurals>
     <string name="history_cleanup_nothing">History is already within retention limits</string>
     <string name="history_clear_title">Clear transfer history?</string>
-    <string name="history_clear_message">Deletes unpinned transfer records. Saved files in Downloads/Pictures are not affected.</string>
-    <string name="history_clear_include_pinned">Also delete pinned entries</string>
+    <string name="history_clear_message">Deletes unpinned records and their pending copies. Saved files and the system clipboard stay unchanged.</string>
+    <string name="history_clear_include_pinned">Also delete pinned records and their pending copies</string>
     <plurals name="history_clear_result">
         <item quantity="one">Cleared %1$d record</item>
         <item quantity="other">Cleared %1$d records</item>
     </plurals>
     <string name="history_delete_title">Delete this record?</string>
-    <string name="history_delete_message">Only removes this entry from history. Downloaded files on storage stay untouched.</string>
+    <string name="history_delete_message">Deletes this record and its pending copy, if any. Saved files and the system clipboard stay unchanged.</string>
     <string name="history_resend_select_device">Send to device</string>
     <string name="history_resend_confirm_title">Send to %1$s?</string>
     <string name="history_resend_no_devices">Pair a desktop device first before resending</string>

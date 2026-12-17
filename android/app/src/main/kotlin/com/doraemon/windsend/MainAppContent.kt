@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -130,8 +131,9 @@ internal fun MainAppContent(
     }
     RetainedEffect(actions) { onRetire { actions.close() } }
     val entry = results.feedback
-    val activeFeedback = remember(entry, localizedResources) {
-        entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) }
+    // A history deletion can withdraw a single action without replacing the entry.
+    val activeFeedback by remember(entry, localizedResources) {
+        derivedStateOf { entry?.let { HomeFeedbackMapper.resolve(localizedResources, it) } }
     }
 
     val pending by graph.completions.pendingForegroundEvents.collectAsState()

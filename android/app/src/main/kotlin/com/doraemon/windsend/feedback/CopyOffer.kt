@@ -14,7 +14,7 @@ internal data class CopyTarget(val opId: String, val source: CopySource)
 
 // Identity also protects against stale clicks after a retry of the same operation.
 internal sealed class CopyOffer(val peer: String, val target: CopyTarget) {
-    val isDeleted get() = target.source.history?.deleted == true
+    val isRevoked get() = target.source.isRevoked
 
     class Reply(val origin: ClipboardOrigin, opId: String, val source: CopySource.Reply) :
         CopyOffer(origin.peer, CopyTarget(opId, source))

@@ -62,24 +62,24 @@ class TransferHistoryRepositoryTest {
         val firstId = checkNotNull(repo.incomingResult("swap")).id
         repo.setPinned(checkNotNull(repo.incomingResult("pinned")).id, true)
         assertTrue(runCatching { repo.deleteEntry(firstId) }.exceptionOrNull() is IOException)
-        assertFalse(first.deleted)
+        assertFalse(first.revokedByUser)
         store.fail = false
         val sent = repo.queryPage(HistoryQuery(direction = HistoryDirectionFilter.OUTGOING)).items.single()
         assertTrue(repo.deleteEntry(sent.id))
-        assertFalse(first.deleted)
+        assertFalse(first.revokedByUser)
         assertTrue(repo.deleteEntry(firstId))
-        assertTrue(first.deleted)
-        assertFalse(file.deleted)
+        assertTrue(first.revokedByUser)
+        assertFalse(file.revokedByUser)
         assertEquals(2, repo.clearHistory(includePinned = false))
-        assertTrue(file.deleted)
-        assertTrue(image.deleted)
-        assertFalse(pinned.deleted)
+        assertTrue(file.revokedByUser)
+        assertTrue(image.revokedByUser)
+        assertFalse(pinned.revokedByUser)
         assertEquals(1, repo.clearHistory(includePinned = true))
-        assertTrue(pinned.deleted)
+        assertTrue(pinned.revokedByUser)
         val retained = receive("retention")
         receive("newer")
         assertEquals(1, repo.runCleanup(HistoryRetentionPolicy(0, 1)).deletedByCount)
-        assertFalse(retained.deleted)
+        assertFalse(retained.revokedByUser)
     }
 
     @Test
@@ -222,7 +222,7 @@ class TransferHistoryRepositoryTest {
 
         // Incoming lookups share the write queue, so a missing result here cannot be a pending insert.
         assertEquals(HistoryTextContent.Unavailable, repo.loadIncomingText(failedOpId))
-        assertFalse(link.deleted)
+        assertFalse(link.revokedByUser)
         assertEquals(text, spilledTextAtInsert)
         assertTrue(checkNotNull(spillDir.listFiles()).isEmpty())
         assertEquals(0L, repo.changeVersion.value)

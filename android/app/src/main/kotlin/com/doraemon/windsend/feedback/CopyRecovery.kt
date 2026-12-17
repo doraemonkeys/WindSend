@@ -38,7 +38,7 @@ internal class CopyRecovery(
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     private var pending by mutableStateOf(emptyList<CopyOffer>())
-    val items get() = pending.filterNot { it.isDeleted }
+    val items get() = pending.filterNot { it.isRevoked }
     private class Attempt(val history: IncomingRecord?)
     private val active = mutableMapOf<String, Attempt>()
 
@@ -46,7 +46,7 @@ internal class CopyRecovery(
     // The lock only protects admission and ownership. Never hold it across provider or history I/O.
     @Synchronized
     fun defer(offer: CopyOffer?, reason: String): Boolean {
-        if (offer == null || offer.isDeleted || offer.target.opId in active) return false
+        if (offer == null || offer.isRevoked || offer.target.opId in active) return false
         val retained = offer.forReview()
         val opId = retained.target.opId
         val others = items.filterNot { it.target.opId == opId }
@@ -76,7 +76,7 @@ internal class CopyRecovery(
     @Synchronized
     fun forget(opId: String, reason: String) {
         if (pending.none { it.target.opId == opId }) return
-        pending = pending.filterNot { it.isDeleted || it.target.opId == opId }
+        pending = pending.filterNot { it.isRevoked || it.target.opId == opId }
         diagnostics.record(
             level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.CLIPBOARD,
             event = "clipboard.recovery.removed", opId = opId, fields = mapOf("reason" to reason),
@@ -104,7 +104,7 @@ internal class CopyRecovery(
 
     @Synchronized
     private fun claim(offer: CopyOffer, fromReview: Boolean): Attempt? {
-        if (offer.isDeleted || fromReview && pending.none { it === offer }) return null
+        if (offer.isRevoked || fromReview && pending.none { it === offer }) return null
         val attempt = claim(offer.target.opId, offer.target.source.history) ?: return null
         forget(offer.target.opId, "selected")
         return attempt
@@ -166,7 +166,7 @@ internal class CopyRecovery(
                 )
                 RecoveryResult.Failed(OperationFailure.from(error))
             }
-            if (!release(opId, attempt) || offer.isDeleted || !isActive) return@launch
+            if (!release(opId, attempt) || offer.isRevoked || !isActive) return@launch
             if (result is RecoveryResult.Failed) defer(offer, "exception")
             onResult(result)
         }.invokeOnCompletion {
@@ -176,6 +176,11 @@ internal class CopyRecovery(
 
     private suspend fun publish(offer: CopyOffer, attempt: Attempt, at: Long): RecoveryResult {
         val opId = offer.target.opId
+        // Deletion may win while the tap is queued or while a large reply is loading.
+        fun ensureCurrent() {
+            if (!owns(opId, attempt) || offer.isRevoked) throw CancellationException("Copy withdrawn")
+        }
+        ensureCurrent()
         val reply = when (offer) {
             is CopyOffer.Download -> return RecoveryResult.Download(localCopy.publishFile(offer.source, at))
             is CopyOffer.Reply -> offer
@@ -183,12 +188,14 @@ internal class CopyRecovery(
         val clip = when (val source = reply.source) {
             is CopySource.ReceivedClip -> source
             is CopySource.HistoryText -> when (val content = readIncomingText(opId)) {
-                is HistoryTextContent.Complete -> CopySource.ReceivedClip(RemoteClip.Text(content.text), source.history)
+                is HistoryTextContent.Complete -> {
+                    ensureCurrent()
+                    CopySource.ReceivedClip(RemoteClip.Text(content.text), source.history)
+                }
                 is HistoryTextContent.Partial -> return skipped(opId, "partial_text", RecoveryResult.PartialText)
                 HistoryTextContent.Unavailable -> return skipped(opId, "text_unavailable", RecoveryResult.TextUnavailable)
             }
         }
-        if (!owns(opId, attempt) || offer.isDeleted) throw CancellationException("Copy withdrawn while loading history")
         val written = localCopy.publishClip(clip, at)
         // A local write cannot report a second clipboard swap.
         val origin = reply.origin as? ClipboardOrigin.Shortcut ?: ClipboardOrigin.Copy(offer.peer)

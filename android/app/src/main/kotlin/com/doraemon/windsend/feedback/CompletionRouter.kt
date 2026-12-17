@@ -4,6 +4,7 @@ import com.doraemon.windsend.clipboard.ClipboardOutcome
 import com.doraemon.windsend.clipboard.CopySource
 import com.doraemon.windsend.clipboard.copySource
 import com.doraemon.windsend.clipboard.forRetention
+import com.doraemon.windsend.clipboard.textHistory
 import com.doraemon.windsend.diagnostics.DiagnosticLevel
 import com.doraemon.windsend.diagnostics.DiagnosticRecorder
 import com.doraemon.windsend.diagnostics.DiagnosticStage
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.update
 internal sealed interface AppCompletion {
     val opId: String?
     val copySource: CopySource?
+    val textHistory: IncomingRecord? get() = null
 
     data class Files(val event: TransferCompletionEvent) : AppCompletion {
         override val opId get() = event.outcome.diagnosticOpId
@@ -30,7 +32,9 @@ internal sealed interface AppCompletion {
         val peer: String,
         val result: ClipboardOutcome.Immediate,
     ) : AppCompletion {
-        override val copySource get() = (result as? ClipboardOutcome.Reply)?.receipt?.copySource
+        private val receipt get() = (result as? ClipboardOutcome.Reply)?.receipt
+        override val copySource get() = receipt?.copySource
+        override val textHistory get() = receipt?.textHistory
 
         fun forRetention(): Clipboard {
             if (result !is ClipboardOutcome.Reply) return this
@@ -55,6 +59,9 @@ internal class CompletionRouter(
 
     fun route(completion: AppCompletion) {
         if (isMainActivityResumed()) return enqueue(completion, "main_resumed")
+        if (completion.textHistory?.revokedByUser == true) {
+            return completion.recordRoute("suppressed", "text_revoked")
+        }
         // Cancellation already has immediate feedback from the progress UI.
         if (completion is AppCompletion.Files && completion.event.outcome is TransferOutcome.Cancelled) {
             return completion.recordRoute("suppressed", "background_cancelled")
@@ -72,24 +79,16 @@ internal class CompletionRouter(
     }
 
     fun discard(record: IncomingRecord) {
-        pending.update { batch -> batch.filterNot { it.copySource?.history === record } }
+        pending.update { batch -> batch.filterNot { it.textHistory === record } }
     }
 
     private fun enqueue(completion: AppCompletion, reason: String) {
         val deferred = if (completion is AppCompletion.Clipboard) completion.forRetention() else completion
-        val evicted = addPending(deferred)
-        completion.recordRoute("foreground_queue", reason)
-        evicted?.record("completion.evicted", DiagnosticLevel.WARN) {
-            put("capacity", maxPendingEvents.toString())
-            put("pendingCopy", (evicted.copySource != null).toString())
-        }
-    }
-
-    // A concurrent drain can invalidate an eviction. Only report the committed decision.
-    private fun addPending(deferred: AppCompletion): AppCompletion? {
         while (true) {
             val queued = pending.value
-            if (deferred.copySource?.history?.deleted == true) return null
+            if (deferred.textHistory?.revokedByUser == true) {
+                return completion.recordRoute("suppressed", "text_revoked")
+            }
             val next = ArrayList<AppCompletion>(queued.size + 1)
             next.addAll(queued)
             val evicted = if (next.size == maxPendingEvents) {
@@ -98,7 +97,14 @@ internal class CompletionRouter(
                 next.removeAt(oldestHint.coerceAtLeast(0))
             } else null
             next.add(deferred)
-            if (pending.compareAndSet(queued, next)) return evicted
+            // A concurrent drain can invalidate an eviction. Only report the committed decision.
+            if (!pending.compareAndSet(queued, next)) continue
+            completion.recordRoute("foreground_queue", reason)
+            evicted?.record("completion.evicted", DiagnosticLevel.WARN) {
+                put("capacity", maxPendingEvents.toString())
+                put("pendingCopy", (evicted.copySource != null).toString())
+            }
+            return
         }
     }
 

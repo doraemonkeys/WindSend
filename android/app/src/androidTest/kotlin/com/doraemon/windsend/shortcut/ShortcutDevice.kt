@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.doraemon.windsend.MainActivity
+import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
@@ -142,9 +143,7 @@ internal class ShortcutDevice(
             withContext(Dispatchers.Main) {
                 val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
                     .singleOrNull(host::isInstance) ?: return@withContext null
-                val root = activity.window.decorView as ViewGroup
-                val semantics = root.descendants.filterIsInstance<ViewRootForTest>().firstOrNull()
-                    ?.semanticsOwner?.rootSemanticsNode ?: return@withContext null
+                val semantics = activity.semanticsRoot() ?: return@withContext null
                 // The device card also says "Copy" but starts a new remote request.
                 val actions = if (host == MainActivity::class.java) {
                     semantics.feedbackRegion() ?: return@withContext null
@@ -153,6 +152,23 @@ internal class ShortcutDevice(
                 val click = actions.button(text) ?: return@withContext null
                 check(click()) { "Click failed: $text" }
             }
+        }
+    }
+
+    private fun Activity.semanticsRoot(): SemanticsNode? =
+        (window.decorView as ViewGroup).descendants.filterIsInstance<ViewRootForTest>().firstOrNull()
+            ?.semanticsOwner?.rootSemanticsNode
+
+    suspend fun awaitHomeFileActions(copyAvailable: Boolean) {
+        await("home file actions with copyAvailable=$copyAvailable") {
+            var ready = false
+            home.onActivity { activity ->
+                val region = activity.semanticsRoot()?.feedbackRegion() ?: return@onActivity
+                fun hasButton(label: Int) = region.button(context.getString(label)) != null
+                ready = hasButton(R.string.feedback_action_open) && hasButton(R.string.feedback_action_share) &&
+                    hasButton(R.string.history_action_copy) == copyAvailable
+            }
+            Unit.takeIf { ready }
         }
     }
 

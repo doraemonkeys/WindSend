@@ -493,13 +493,13 @@
     </plurals>
     <string name="history_cleanup_nothing">当前历史均在保留范围内，无需清理</string>
     <string name="history_clear_title">清空传输历史？</string>
-    <string name="history_clear_message">仅清除未置顶的历史记录，不会删除已保存到下载或相册中的文件。</string>
-    <string name="history_clear_include_pinned">同时清除已置顶记录</string>
+    <string name="history_clear_message">将清除未置顶的记录及其对应的待复制项。已保存的文件和系统剪贴板不受影响。</string>
+    <string name="history_clear_include_pinned">同时清除置顶记录及其待复制项</string>
     <plurals name="history_clear_result">
         <item quantity="other">已清空 %1$d 条记录</item>
     </plurals>
     <string name="history_delete_title">删除这条记录？</string>
-    <string name="history_delete_message">仅从传输历史中移除，不会删除手机存储中的实际文件。</string>
+    <string name="history_delete_message">将删除此记录及其对应的待复制项。已保存的文件和系统剪贴板不受影响。</string>
     <string name="history_resend_select_device">选择目标设备</string>
     <string name="history_resend_confirm_title">发送到 %1$s？</string>
     <string name="history_resend_no_devices">请先配对一台桌面设备后再发送</string>
