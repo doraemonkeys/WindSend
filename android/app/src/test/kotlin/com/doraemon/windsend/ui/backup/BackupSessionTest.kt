@@ -110,6 +110,30 @@ class BackupSessionTest {
                     it.fields["reason"] == "envelope.utf8"
             },
         )
+        // Opening a syntactically broken JSON file logs a structured envelope.json reason.
+        docs.files["content://backup/broken-json"] = "{broken".encodeToByteArray()
+        session.open("content://backup/broken-json")
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_invalid, session.error?.messageRes)
+        assertTrue(
+            diagnostics.recentEvents().any {
+                it.event == "backup.restore.read.failed" &&
+                    it.fields["errorType"] == "InvalidBackup" &&
+                    it.fields["reason"] == "envelope.json"
+            },
+        )
+        // Opening a future-version backup with new fields reports unsupported version, not damaged file.
+        docs.files["content://backup/v2"] =
+            """{"format":"WindSend.Android","version":2,"kdf":"argon2id"}""".encodeToByteArray()
+        session.open("content://backup/v2")
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_version_error, session.error?.messageRes)
+        assertTrue(
+            diagnostics.recentEvents().any {
+                it.event == "backup.restore.read.failed" &&
+                    it.fields["errorType"] == "UnsupportedBackup"
+            },
+        )
     }
 
     @Test

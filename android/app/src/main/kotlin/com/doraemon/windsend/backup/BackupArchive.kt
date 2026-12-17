@@ -7,6 +7,7 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.CertificateInspector
 import com.doraemon.windsend.runtime.PortableSettings
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
@@ -68,6 +69,14 @@ private fun checkField(condition: Boolean, reason: String) {
     if (!condition) throw InvalidBackup(reason)
 }
 
+// Discard raw parser messages and causes so malformed or decrypted archive snippets
+// never leak credentials into exception chains or obfuscated release diagnostics.
+private inline fun <reified T> Json.decodeBackup(source: String, reason: String): T = try {
+    decodeFromString<T>(source)
+} catch (_: SerializationException) {
+    throw InvalidBackup(reason)
+}
+
 internal sealed interface BackupArchive {
     class Plain(val contents: BackupContents) : BackupArchive
 
@@ -85,13 +94,19 @@ internal sealed interface BackupArchive {
                 } catch (_: CharacterCodingException) {
                     throw InvalidBackup("payload.utf8")
                 }
-                json.decodeFromString<BackupContents>(decoded)
+                json.decodeBackup<BackupContents>(decoded, "payload.json")
                     .also { it.validate() }
             } finally {
                 bytes.fill(0)
             }
         }
     }
+
+    @Serializable
+    private data class EnvelopeHeader(
+        val format: String,
+        val version: Int,
+    )
 
     @Serializable
     private data class Envelope(
@@ -114,6 +129,7 @@ internal sealed interface BackupArchive {
         private const val ITERATIONS = 600_000
         private val ASSOCIATED_DATA = "$FORMAT/$VERSION".encodeToByteArray()
         private val json = Json { encodeDefaults = true }
+        private val headerJson = Json { ignoreUnknownKeys = true }
 
         fun encode(contents: BackupContents, password: CharArray?): ByteArray {
             contents.validate()
@@ -153,9 +169,12 @@ internal sealed interface BackupArchive {
             } catch (_: CharacterCodingException) {
                 throw InvalidBackup("envelope.utf8")
             }
-            val envelope = json.decodeFromString<Envelope>(source)
-            checkField(envelope.format == FORMAT, "envelope.format")
-            if (envelope.version != VERSION) throw UnsupportedBackup()
+            // Inspect format and version with unknown keys ignored first so future schema
+            // versions report UnsupportedBackup instead of failing strict v1 decoding.
+            val header = headerJson.decodeBackup<EnvelopeHeader>(source, "envelope.json")
+            checkField(header.format == FORMAT, "envelope.format")
+            if (header.version != VERSION) throw UnsupportedBackup()
+            val envelope = json.decodeBackup<Envelope>(source, "envelope.json")
             val plain = envelope.plain
             if (plain != null) {
                 checkField(envelope.encrypted == null, "envelope.payload")

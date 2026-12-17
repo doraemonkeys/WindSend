@@ -4,6 +4,7 @@ import com.doraemon.windsend.data.DeviceRestoreBase
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.platform.FilePickerPreference
 import com.doraemon.windsend.platform.VpnRouting
+import com.doraemon.windsend.protocol.crypto.AesGcmCipher
 import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.runtime.AppUiSettings
@@ -18,7 +19,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.io.InputStream
+import java.util.Base64
 import java.util.UUID
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class BackupArchiveTest {
     private val device = DeviceProfile(
@@ -100,11 +104,18 @@ class BackupArchiveTest {
     @Test
     fun rejectsMalformedOrIncompatibleFilesWithStructuredReasonsBeforePreview() {
         val text = BackupArchive.encode(contents, null).decodeToString()
-        assertThrows(UnsupportedBackup::class.java) {
-            BackupArchive.read(text.replace("\"version\":1", "\"version\":2").byteInputStream())
+        for (futureVersion in listOf(
+            text.replace("\"version\":1", "\"version\":2"),
+            """{"format":"WindSend.Android","version":2,"kdf":{"name":"argon2id"},"encrypted":{"salt":"x","nonce":"y","body":"z"}}""",
+            """{"format":"WindSend.Android","version":2,"plain":{"createdAtMillis":1,"futureFlag":true}}""",
+        )) {
+            assertThrows(UnsupportedBackup::class.java) {
+                BackupArchive.read(futureVersion.byteInputStream())
+            }
         }
         val expectedReasons = listOf(
             text.replace("WindSend.Android", "OtherApp") to "envelope.format",
+            """{"format":"OtherApp","version":2,"extra":true}""" to "envelope.format",
             text.replace(device.secretKeyHex, "bad-key") to "device.secret_key",
             text.replace("BEGIN CERTIFICATE", "NONE") to "device.certificate",
             text.replace(device.id, relay.id) to "device.id",
@@ -129,8 +140,18 @@ class BackupArchiveTest {
         for (malformed in listOf(
             text.dropLast(1),
             "{}",
+            "not json at all",
+            text.replace("\"version\":1", "\"version\":1,\"extra\":true"),
+            """{"format":"WindSend.Android","version":"two"}""",
+            text.replace("\"createdAtMillis\":1", "\"createdAtMillis\":\"bad\""),
+            text.replace("\"theme\":\"DARK\"", "\"theme\":\"FUTURE_THEME\""),
         )) {
-            assertThrows(Exception::class.java) { BackupArchive.read(malformed.byteInputStream()) }
+            val error = assertThrows(InvalidBackup::class.java) {
+                BackupArchive.read(malformed.byteInputStream())
+            }
+            assertEquals("envelope.json", error.reason)
+            assertEquals("envelope.json", error.message)
+            assertNull(error.cause)
         }
         assertThrows(BackupTooLarge::class.java) { BackupArchive.read(ByteArray(5 * 1024 * 1024).inputStream()) }
         val emptyReadStream = object : InputStream() {
@@ -138,6 +159,44 @@ class BackupArchiveTest {
             override fun read(b: ByteArray, off: Int, len: Int): Int = 0
         }
         assertThrows(IOException::class.java) { BackupArchive.read(emptyReadStream) }
+    }
+
+    @Test
+    fun rejectsCorruptEncryptedPayloadWithStructuredReasonsWithoutLeakingPlaintext() {
+        val password = "test-pass".toCharArray()
+        val salt = ByteArray(16) { (it + 1).toByte() }
+        val spec = PBEKeySpec(password, salt, 600_000, 256)
+        val cipher = try {
+            AesGcmCipher(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded)
+        } finally {
+            spec.clearPassword()
+        }
+        val aad = "WindSend.Android/1".encodeToByteArray()
+        val encoder = Base64.getEncoder()
+
+        fun lockRawPayload(raw: ByteArray): BackupArchive.Locked {
+            val packet = cipher.encrypt(raw, aad)
+            val envelopeJson =
+                """{"format":"WindSend.Android","version":1,"encrypted":{"salt":"${encoder.encodeToString(salt)}","packet":"${encoder.encodeToString(packet)}"}}"""
+            return BackupArchive.read(envelopeJson.byteInputStream()) as BackupArchive.Locked
+        }
+
+        val corruptJsonPayloads = listOf(
+            """{"secretKeyHex":"top-secret-canary","broken":""",
+            "{}",
+        )
+        for (payload in corruptJsonPayloads) {
+            val locked = lockRawPayload(payload.encodeToByteArray())
+            val error = assertThrows(InvalidBackup::class.java) { locked.unlock(password) }
+            assertEquals("payload.json", error.reason)
+            assertEquals("payload.json", error.message)
+            assertNull(error.cause)
+        }
+
+        val badUtf8Locked = lockRawPayload(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00))
+        val utf8Error = assertThrows(InvalidBackup::class.java) { badUtf8Locked.unlock(password) }
+        assertEquals("payload.utf8", utf8Error.reason)
+        assertNull(utf8Error.cause)
     }
 
     @Test
