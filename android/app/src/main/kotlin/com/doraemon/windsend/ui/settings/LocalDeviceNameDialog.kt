@@ -25,10 +25,10 @@ internal fun LocalDeviceNameDialog(
     defaultName: String,
     hasCustomName: Boolean,
     onSave: (String) -> Unit,
+    onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var draftName by remember(currentName) { mutableStateOf(currentName) }
-    val showReset = hasCustomName || draftName.trim() != defaultName
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_local_device_name)) },
@@ -45,8 +45,10 @@ internal fun LocalDeviceNameDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (showReset) {
-                    TextButton(onClick = { onSave("") }) {
+                // Only offer reset when a custom name is actually persisted so editing from
+                // the hardware default never shifts dialog height on the first keystroke.
+                if (hasCustomName) {
+                    TextButton(onClick = onReset) {
                         Text(stringResource(R.string.settings_local_device_name_reset, defaultName))
                     }
                 }

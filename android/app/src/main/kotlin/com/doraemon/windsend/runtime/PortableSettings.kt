@@ -21,11 +21,7 @@ internal sealed interface PortableFilePicker {
 
     @Serializable
     @SerialName("custom_app")
-    data class CustomApp(val packageName: String) : PortableFilePicker {
-        init {
-            require(packageName == packageName.trim() && FilePickerPreference.isValidPackageName(packageName))
-        }
-    }
+    data class CustomApp(val packageName: String) : PortableFilePicker
 
     fun toDomain(): FilePickerPreference = when (this) {
         SystemDocument -> FilePickerPreference.SystemDocument
@@ -54,11 +50,7 @@ internal sealed interface PortablePullSyncTarget {
 
     @Serializable
     @SerialName("specific")
-    data class Specific(val deviceId: String) : PortablePullSyncTarget {
-        init {
-            require(deviceId.isNotBlank() && deviceId == deviceId.trim())
-        }
-    }
+    data class Specific(val deviceId: String) : PortablePullSyncTarget
 
     fun toDomain(): PullSyncTarget = when (this) {
         Disabled -> PullSyncTarget.Disabled
@@ -96,9 +88,20 @@ internal data class PortableSettings(
     val picker: FilePickerPreference get() = filePicker.toDomain()
     val pullTarget: PullSyncTarget? get() = pullSyncTarget?.toDomain()
 
-    fun validate() {
-        require(localDeviceName == null || (localDeviceName.isNotBlank() && localDeviceName == localDeviceName.trim()))
-        require(historyMaxDays >= 0 && historyMaxCount >= 0)
+    fun validationFailureReason(): String? = when {
+        localDeviceName != null && (localDeviceName.isBlank() || localDeviceName != localDeviceName.trim()) ->
+            "settings.local_device_name"
+        historyMaxDays < 0 || historyMaxCount < 0 ->
+            "settings.history_retention"
+        filePicker is PortableFilePicker.CustomApp && (
+            filePicker.packageName != filePicker.packageName.trim() ||
+                !FilePickerPreference.isValidPackageName(filePicker.packageName)
+            ) -> "settings.file_picker"
+        pullSyncTarget is PortablePullSyncTarget.Specific && (
+            pullSyncTarget.deviceId.isBlank() ||
+                pullSyncTarget.deviceId != pullSyncTarget.deviceId.trim()
+            ) -> "settings.pull_sync_target"
+        else -> null
     }
 
     fun withTarget(target: PullSyncTarget?): PortableSettings =

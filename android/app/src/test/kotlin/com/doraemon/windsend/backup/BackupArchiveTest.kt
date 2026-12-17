@@ -113,6 +113,8 @@ class BackupArchiveTest {
             text.replace("relay.example:6778", "missing") to "device.relay_address",
             text.replace("\"historyMaxDays\":30", "\"historyMaxDays\":-1") to "settings.history_retention",
             text.replace("Work Phone", "   ") to "settings.local_device_name",
+            text.replace("org.example.files", "bad!") to "settings.file_picker",
+            text.replace("\"deviceId\":\"${relay.id}\"", "\"deviceId\":\"   \"") to "settings.pull_sync_target",
         )
         for ((invalid, reason) in expectedReasons) {
             val error = assertThrows(InvalidBackup::class.java) {
@@ -120,10 +122,13 @@ class BackupArchiveTest {
             }
             assertEquals(reason, error.reason)
         }
+        val binaryError = assertThrows(InvalidBackup::class.java) {
+            BackupArchive.read(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x01).inputStream())
+        }
+        assertEquals("envelope.utf8", binaryError.reason)
         for (malformed in listOf(
             text.dropLast(1),
             "{}",
-            text.replace("org.example.files", "bad!"),
         )) {
             assertThrows(Exception::class.java) { BackupArchive.read(malformed.byteInputStream()) }
         }
@@ -142,6 +147,7 @@ class BackupArchiveTest {
         assertEquals(PullSyncTarget.Disabled, plan.settings!!.pullTarget)
         val onlySettings = contents.plan(emptyList(), RestoreSelection(emptySet(), includeSettings = true))
         assertTrue(onlySettings.devices.isEmpty())
+        assertNull(onlySettings.settings!!.pullTarget)
         assertFalse(onlySettings.hasDeviceChanges)
         assertTrue(onlySettings.canApply)
         val disabled = contents.plan(emptyList(), RestoreSelection(emptySet(), includeSettings = false))
@@ -234,13 +240,15 @@ class BackupArchiveTest {
             omittedPlan.settings.applyTo(localSettings).pullSyncTarget,
         )
 
-        // Even an older/handcrafted settings-only archive carrying a target preserves destination's choice.
-        val legacySettingsOnly = contents.copy(devices = emptyList())
-        val legacyPlan = legacySettingsOnly.plan(listOf(device), RestoreSelection(legacySettingsOnly))
-        assertNull(legacyPlan.settings!!.pullTarget)
+        // Deselecting all devices from a full backup also preserves the destination's pull-sync target.
+        val deselectedAllPlan = contents.plan(
+            local = listOf(device),
+            selection = RestoreSelection(ids = emptySet(), includeSettings = true),
+        )
+        assertNull(deselectedAllPlan.settings!!.pullTarget)
         assertEquals(
             PullSyncTarget.Specific(device.id),
-            legacyPlan.settings.applyTo(localSettings).pullSyncTarget,
+            deselectedAllPlan.settings.applyTo(localSettings).pullSyncTarget,
         )
     }
 

@@ -46,6 +46,7 @@
     <string name="backup_routes">下拉同步 · %1$s\nVPN 路由 · %2$s</string>
     <string name="backup_picker_package">文件选择器 · %1$s</string>
     <string name="backup_picker_missing">当前设备未安装此文件选择器，点击“文件”时可能失败，可安装该应用或在设置中更改。</string>
+    <string name="backup_summary_log_level">日志级别 · %1$s</string>
     <string name="backup_retention">历史保留上限将调整为 %1$s、%2$s，超出范围的未置顶记录可能被清理。</string>
     <string name="backup_confirm">确认恢复</string>
     <string name="backup_saved">备份已保存</string>

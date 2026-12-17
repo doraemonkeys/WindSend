@@ -51,9 +51,9 @@ data class AppUiSettings(
 
     val saveDirectories = SaveDirectoryConfig(fileTreeUri = fileSaveTreeUri, imageTreeUri = imageSaveTreeUri)
 
-    fun withLocalDeviceName(rawName: String): AppUiSettings {
-        val trimmed = rawName.trim()
-        val custom = trimmed.takeIf { it.isNotEmpty() && it != defaultLocalDeviceName }
+    fun withLocalDeviceName(rawName: String?): AppUiSettings {
+        val trimmed = rawName?.trim()
+        val custom = trimmed?.takeIf { it.isNotEmpty() && it != defaultLocalDeviceName }
         return copy(customLocalDeviceName = custom)
     }
 

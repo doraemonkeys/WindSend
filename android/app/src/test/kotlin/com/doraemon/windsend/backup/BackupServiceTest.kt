@@ -52,7 +52,7 @@ class BackupServiceTest {
             documents = docs,
             devices = deviceStore,
             preferences = settingsStore,
-            onDevicesRestored = {},
+            onDevicesRestored = { _, _ -> },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
             nowMillis = { 123456L },
@@ -88,7 +88,7 @@ class BackupServiceTest {
             documents = FakeDocumentStore(),
             devices = deviceStore,
             preferences = settingsStore,
-            onDevicesRestored = { restoredDevicesCallbackCount++ },
+            onDevicesRestored = { _, _ -> restoredDevicesCallbackCount++ },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
@@ -117,7 +117,7 @@ class BackupServiceTest {
             documents = FakeDocumentStore(),
             devices = deviceStore,
             preferences = settingsStore,
-            onDevicesRestored = { deviceCallbackCalls++ },
+            onDevicesRestored = { _, _ -> deviceCallbackCalls++ },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
@@ -132,7 +132,7 @@ class BackupServiceTest {
         val plan = backup.plan(emptyList(), RestoreSelection(backup))
 
         val outcome = service.restore(plan) as RestoreResult.PartialCommit
-        assertNull(outcome.refreshError)
+        assertNull(outcome.deviceRefreshError)
         assertEquals(1, deviceCallbackCalls)
         assertEquals(listOf(cleanPeer), deviceStore.devices)
 
@@ -141,13 +141,13 @@ class BackupServiceTest {
             documents = FakeDocumentStore(),
             devices = FakeDeviceStore(emptyList()),
             preferences = FakeSettingsStore(AppUiSettings(), failRestoreWith = IOException("disk full")),
-            onDevicesRestored = { throw IllegalStateException("shortcut boom") },
+            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
         val bothFailed = failingRefreshService.restore(plan) as RestoreResult.PartialCommit
         assertTrue(bothFailed.cause is IOException)
-        assertTrue(bothFailed.refreshError is IllegalStateException)
+        assertTrue(bothFailed.deviceRefreshError is IllegalStateException)
     }
 
     @Test
@@ -169,23 +169,78 @@ class BackupServiceTest {
                 AppUiSettings(),
                 restoreResult = SettingsRestoreResult(localeRefreshError = SecurityException("locale blocked")),
             ),
-            onDevicesRestored = {},
+            onDevicesRestored = { _, _ -> },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
-        val localeOutcome = localeFailureService.restore(plan)
-        assertTrue(localeOutcome is RestoreResult.RefreshFailed)
+        val localeOutcome = localeFailureService.restore(plan) as RestoreResult.RefreshFailed
+        assertNull(localeOutcome.deviceRefreshError)
+        assertTrue(localeOutcome.localeRefreshError is SecurityException)
 
         val callbackFailureService = BackupService(
             documents = FakeDocumentStore(),
             devices = FakeDeviceStore(emptyList()),
             preferences = FakeSettingsStore(AppUiSettings()),
-            onDevicesRestored = { throw IllegalStateException("shortcut boom") },
+            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
-        val callbackOutcome = callbackFailureService.restore(plan)
-        assertTrue(callbackOutcome is RestoreResult.RefreshFailed)
+        val callbackOutcome = callbackFailureService.restore(plan) as RestoreResult.RefreshFailed
+        assertTrue(callbackOutcome.deviceRefreshError is IllegalStateException)
+        assertNull(callbackOutcome.localeRefreshError)
+
+        // When both hooks fail, neither error is dropped.
+        val bothFailureService = BackupService(
+            documents = FakeDocumentStore(),
+            devices = FakeDeviceStore(emptyList()),
+            preferences = FakeSettingsStore(
+                AppUiSettings(),
+                restoreResult = SettingsRestoreResult(localeRefreshError = SecurityException("locale blocked")),
+            ),
+            onDevicesRestored = { _, _ -> throw IllegalStateException("shortcut boom") },
+            cryptoDispatcher = Dispatchers.Unconfined,
+            appVersion = "0.9.5",
+        )
+        val bothOutcome = bothFailureService.restore(plan) as RestoreResult.RefreshFailed
+        assertTrue(bothOutcome.deviceRefreshError is IllegalStateException)
+        assertTrue(bothOutcome.localeRefreshError is SecurityException)
+    }
+
+    @Test
+    fun restorePassesCommittedProfilesIncludingCarriedForwardCachesToPostCommitHook() = runBlocking {
+        val cleanPeer = peer.copy(relayKdfSaltB64 = null, relayKdfSecretB64 = null)
+        val deviceStore = FakeDeviceStore(
+            devices = listOf(peer),
+            onRestore = { incoming -> incoming.map { it.copy(relayKdfSaltB64 = peer.relayKdfSaltB64, relayKdfSecretB64 = peer.relayKdfSecretB64) } },
+        )
+        var capturedUpdated: List<DeviceProfile> = emptyList()
+        var capturedAll: List<DeviceProfile> = emptyList()
+        val service = BackupService(
+            documents = FakeDocumentStore(),
+            devices = deviceStore,
+            preferences = FakeSettingsStore(AppUiSettings()),
+            onDevicesRestored = { updated, all ->
+                capturedUpdated = updated
+                capturedAll = all
+            },
+            cryptoDispatcher = Dispatchers.Unconfined,
+            appVersion = "0.9.5",
+        )
+        val backup = BackupContents(
+            createdAtMillis = 1L,
+            source = "Phone",
+            appVersion = "0.9.5",
+            devices = listOf(cleanPeer.copy(name = "Desktop Renamed")),
+            settings = null,
+        )
+        val plan = backup.plan(
+            listOf(peer),
+            RestoreSelection(setOf(cleanPeer.id), includeSettings = false, conflicts = ConflictPolicy.UPDATE),
+        )
+
+        assertEquals(RestoreResult.Applied, service.restore(plan))
+        assertEquals(peer.relayKdfCache, capturedUpdated.single().relayKdfCache)
+        assertEquals(capturedUpdated, capturedAll)
     }
 
     @Test
@@ -196,7 +251,7 @@ class BackupServiceTest {
             documents = FakeDocumentStore(),
             devices = deviceStore,
             preferences = settingsStore,
-            onDevicesRestored = {},
+            onDevicesRestored = { _, _ -> },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )
@@ -238,15 +293,17 @@ class BackupServiceTest {
     private class FakeDeviceStore(
         var devices: List<DeviceProfile>,
         private val failRestoreWith: Exception? = null,
+        private val onRestore: (List<DeviceProfile>) -> List<DeviceProfile> = { it },
     ) : BackupDeviceStore {
         var restoreCalls = 0
 
         override suspend fun awaitReadyDevices(): List<DeviceProfile> = devices
 
-        override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>) {
+        override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
             restoreCalls++
             failRestoreWith?.let { throw it }
-            this.devices = devices
+            this.devices = onRestore(devices)
+            return this.devices
         }
     }
 

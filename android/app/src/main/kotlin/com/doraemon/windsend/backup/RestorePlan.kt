@@ -101,9 +101,9 @@ internal fun BackupContents.plan(base: DeviceRestoreBase, selection: RestoreSele
 
     val restored = settings?.takeIf { selection.includeSettings }?.let { prefs ->
         val requestedTarget = prefs.pullTarget
-        if (requestedTarget == null || (devices.isEmpty() && requestedTarget != PullSyncTarget.Disabled)) {
-            // Settings-only backups have no device credentials to verify a pull recipient;
-            // keep the destination phone's existing pull-sync target instead of wiping it.
+        if (requestedTarget == null || selection.ids.isEmpty()) {
+            // Settings-only restores (whether from a settings-only archive or by deselecting
+            // all devices) keep the destination phone's existing pull-sync target intact.
             prefs.withTarget(null)
         } else {
             // Never redirect clipboard contents to the new first card after a partial import.

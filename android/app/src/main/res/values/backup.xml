@@ -46,6 +46,7 @@
     <string name="backup_routes">Pull to sync · %1$s\nVPN routing · %2$s</string>
     <string name="backup_picker_package">File picker · %1$s</string>
     <string name="backup_picker_missing">This file picker app is not installed on this device; tapping Files may fail until installed or changed in Settings.</string>
+    <string name="backup_summary_log_level">Log level · %1$s</string>
     <string name="backup_retention">History limits will change to %1$s and %2$s. Older unpinned entries may be deleted.</string>
     <string name="backup_confirm">Restore selection</string>
     <string name="backup_saved">Backup saved</string>

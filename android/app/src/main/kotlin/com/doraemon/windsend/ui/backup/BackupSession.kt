@@ -49,6 +49,7 @@ internal sealed interface BackupNotice {
         plan: RestorePlan,
         val refreshFailed: Boolean,
         val partialCommit: Boolean,
+        val opId: String? = null,
     ) : BackupNotice {
         val added = plan.added
         val updated = plan.updated.size
@@ -138,8 +139,11 @@ internal class BackupSession(
         return true
     }
 
+    private val isBusy: Boolean
+        get() = progress != null || step is BackupStep.Save
+
     fun prepare(hasExportableDevices: Boolean) {
-        if (progress != null) return
+        if (isBusy) return
         val devices = isIncludeDevicesSelected(hasExportableDevices)
         val settings = includeSettings
         val password = if (encrypt) exportPassword.toCharArray() else null
@@ -196,7 +200,7 @@ internal class BackupSession(
     }
 
     fun open(uri: String?) {
-        if (uri == null || progress != null) return
+        if (uri == null || isBusy) return
         operationId = diagnostics.nextOperationId()
         unlockPassword = ""
         runStep(
@@ -227,6 +231,7 @@ internal class BackupSession(
     }
 
     fun confirm(plan: RestorePlan) {
+        if (operationId == null) operationId = diagnostics.nextOperationId()
         runStep(
             event = "restore.commit",
             progressLabel = R.string.backup_restoring,
@@ -242,17 +247,30 @@ internal class BackupSession(
             val restoredNotice = when (val result = service.restore(plan)) {
                 RestoreResult.Applied -> BackupNotice.Restored(plan, refreshFailed = false, partialCommit = false)
                 is RestoreResult.RefreshFailed -> {
-                    record("restore.refresh.failed", failure = result.cause)
-                    BackupNotice.Restored(plan, refreshFailed = true, partialCommit = false)
+                    result.deviceRefreshError?.let {
+                        record("restore.refresh.failed", fields = mapOf("target" to "devices"), failure = it)
+                    }
+                    result.localeRefreshError?.let {
+                        record("restore.refresh.failed", fields = mapOf("target" to "locale"), failure = it)
+                    }
+                    BackupNotice.Restored(
+                        plan = plan,
+                        refreshFailed = true,
+                        partialCommit = false,
+                        opId = operationId,
+                    )
                 }
 
                 is RestoreResult.PartialCommit -> {
                     record("restore.partial_commit", failure = result.cause)
-                    result.refreshError?.let { record("restore.refresh.failed", failure = it) }
+                    result.deviceRefreshError?.let {
+                        record("restore.refresh.failed", fields = mapOf("target" to "devices"), failure = it)
+                    }
                     BackupNotice.Restored(
                         plan = plan,
-                        refreshFailed = result.refreshError != null,
+                        refreshFailed = result.deviceRefreshError != null,
                         partialCommit = true,
+                        opId = operationId,
                     )
                 }
             }
@@ -354,10 +372,18 @@ internal class BackupSession(
 
     fun close() {
         scope.cancel()
+        (step as? BackupStep.Save)?.bytes?.fill(0)
+        savePickerLaunchedFor = null
         exportPassword = ""
         exportConfirmation = ""
         unlockPassword = ""
-        if (progress == null) reset()
+        // Drop retained archive data on leave without clearing a non-secret completion banner
+        // mid-way through the outgoing route transition.
+        if (progress == null && step !is BackupStep.Start) {
+            step = BackupStep.Start
+            error = null
+            operationId = null
+        }
     }
 
     private fun record(event: String, fields: Map<String, String> = emptyMap(), failure: Throwable? = null) {
@@ -366,6 +392,7 @@ internal class BackupSession(
             fields
         } else {
             buildMap {
+                putAll(fields)
                 put("errorType", failure.javaClass.simpleName)
                 if (failure is InvalidBackup) put("reason", failure.reason)
             }

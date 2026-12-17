@@ -385,12 +385,12 @@ class AppGraph internal constructor(
         createController = { profile, page -> clipboardSyncFactory.create(profile, page) },
     )
     internal val backups by lazy {
-        BackupService(applicationContext.contentResolver, deviceRepository, settingsStore) { updated ->
+        BackupService(applicationContext.contentResolver, deviceRepository, settingsStore) { updated, allDevices ->
             updated.forEach { device ->
                 runtimeRegistry.resetDevice(device.id)
                 clipboardSyncStore.updateDeviceIfActive(device)
             }
-            shareShortcuts.syncDevicesAsync(deviceRepository.currentDevices())
+            shareShortcuts.syncDevicesAsync(allDevices)
         }
     }
 

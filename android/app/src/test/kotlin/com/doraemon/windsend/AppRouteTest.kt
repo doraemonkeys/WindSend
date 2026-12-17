@@ -6,15 +6,24 @@ import org.junit.Test
 
 class AppRouteTest {
     private val pages = listOf(
-        AppRoute.Home, AppRoute.Settings, AppRoute.Backup, AppRoute.DeviceSort, AppRoute.DeviceSettings("dev:1"),
+        AppRoute.Home, AppRoute.Settings, AppRoute.Backup(), AppRoute.Backup(AppRoute.Home),
+        AppRoute.DeviceSort, AppRoute.DeviceSettings("dev:1"),
         AppRoute.TextComposer("dev:1"), AppRoute.CertificateDetail("dev:1"), AppRoute.ClipboardSync("dev:1"),
     )
 
     @Test
-    fun backupReturnsToSettingsWithoutSavingAnyFormOrArchiveData() {
-        assertEquals(listOf("backup"), AppRoute.Backup.save())
-        assertEquals(AppRoute.Settings, roundTrip(AppRoute.Backup).parent())
-        assertEquals(AppRoute.Settings.depth() + 1, AppRoute.Backup.depth())
+    fun backupReturnsToItsEntryPageWithoutSavingAnyFormOrArchiveData() {
+        val fromSettings = AppRoute.Backup(AppRoute.Settings)
+        assertEquals(listOf("backup"), fromSettings.save())
+        assertEquals(AppRoute.Settings, roundTrip(fromSettings).parent())
+        assertEquals(AppRoute.Settings.depth() + 1, fromSettings.depth())
+
+        val fromHome = AppRoute.Backup(AppRoute.Home)
+        assertEquals(listOf("backup:home"), fromHome.save())
+        assertEquals(fromHome, roundTrip(fromHome))
+        assertEquals(AppRoute.Home, roundTrip(fromHome).parent())
+        assertEquals(AppRoute.Home.depth() + 1, fromHome.depth())
+        assertEquals(fromHome, roundTrip(fromHome.openDiagnostics("devices.load.failed")).parent())
     }
 
     @Test

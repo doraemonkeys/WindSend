@@ -135,7 +135,7 @@ internal fun MainAppContent(
     RetainedEffect(actions) { onRetire { actions.close() } }
     // Keep the active backup session alive while Backup is the working page (including when
     // Diagnostics or History temporarily covers it), retiring and wiping secrets on leave.
-    val backupSession = if (route.page == AppRoute.Backup) {
+    val backupSession = if (route.page is AppRoute.Backup) {
         retain { BackupSession(graph.backups, graph.diagnostics) }.also { session ->
             RetainedEffect(session) { onRetire { session.close() } }
         }
@@ -281,7 +281,7 @@ internal fun MainAppContent(
                         onReviewCopies = { reviewing = FeedbackReview.of(emptyList(), results.interruptedCopies) },
                         onOpenHistory = { onRouteChange(current.openHistory()) },
                         onOpenSettings = { onRouteChange(AppRoute.Settings) },
-                        onOpenBackup = { onRouteChange(AppRoute.Backup) },
+                        onOpenBackup = { onRouteChange(AppRoute.Backup(AppRoute.Home)) },
                         onOpenDiagnostics = { onRouteChange(current.openDiagnostics(it)) },
                         onOpenDeviceSort = { onRouteChange(AppRoute.DeviceSort) },
                         onOpenDeviceSettings = { deviceId -> onRouteChange(AppRoute.DeviceSettings(deviceId)) },
@@ -311,11 +311,11 @@ internal fun MainAppContent(
                         onCancelTransfer = graph.transferRegistry::cancelTransfer,
                     )
 
-                    AppRoute.Backup -> {
-                        // Keep the previous session only for the outgoing transition; re-entering
-                        // mid-animation must bind immediately to the newly retained live session.
-                        var lastSession by remember(current) { mutableStateOf(backupSession) }
-                        val activeSession = backupSession?.also { lastSession = it } ?: lastSession
+                    is AppRoute.Backup -> {
+                        // Keep the previous session only for the outgoing transition without writing
+                        // snapshot state during composition; re-entering binds immediately to the live session.
+                        val lastSession = remember(current) { OutgoingSessionRef<BackupSession>() }
+                        val activeSession = backupSession?.also { lastSession.value = it } ?: lastSession.value
                         if (activeSession != null) {
                             BackupScreen(
                                 session = activeSession,
@@ -334,7 +334,7 @@ internal fun MainAppContent(
                         startupMetrics = startupMetrics,
                         recordedEventCount = graph.diagnostics.recordedCount(),
                         onBack = { onRouteChange(AppRoute.Home) },
-                        onOpenBackup = { onRouteChange(AppRoute.Backup) },
+                        onOpenBackup = { onRouteChange(AppRoute.Backup(AppRoute.Settings)) },
                         onLocalDeviceNameChanged = settingsStore::updateLocalDeviceName,
                         onVpnRoutingChanged = settingsStore::updateVpnRouting,
                         onFileSaveTreeChanged = settingsStore::updateFileSaveTreeUri,
@@ -570,6 +570,8 @@ private fun recordPickerDiagnostic(
         fields = event.fields,
     )
 }
+
+private class OutgoingSessionRef<T>(var value: T? = null)
 
 private const val ROUTE_TRANSITION_MS: Int = 200
 private const val ROUTE_FADE_MS: Int = 160

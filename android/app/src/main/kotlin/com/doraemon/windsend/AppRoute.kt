@@ -6,9 +6,10 @@ import com.doraemon.windsend.sync.SyncPlacement
 /** A task has one working page. History and diagnostics can each cover it once. */
 internal sealed interface AppRoute {
     sealed interface Page : AppRoute
-    data object Home : Page
-    data object Settings : Page
-    data object Backup : Page
+    sealed interface BackupParent : Page
+    data object Home : BackupParent
+    data object Settings : BackupParent
+    data class Backup(val returnPage: BackupParent = Settings) : Page
     data object DeviceSort : Page
     data class DeviceSettings(val deviceId: String) : Page
     data class CertificateDetail(val deviceId: String) : Page
@@ -51,7 +52,7 @@ internal sealed interface AppRoute {
     }
 
     fun parent(): AppRoute = when (this) {
-        Backup -> Settings
+        is Backup -> returnPage
         is CertificateDetail -> DeviceSettings(deviceId)
         is Page -> Home
         is TransferHistory -> returnRoute
@@ -60,7 +61,8 @@ internal sealed interface AppRoute {
 
     fun depth(): Int = when (this) {
         Home -> 0
-        Backup, is CertificateDetail -> 2
+        is Backup -> returnPage.depth() + 1
+        is CertificateDetail -> 2
         is Page -> 1
         is TransferHistory -> returnRoute.depth() + 1
         is Diagnostics -> returnRoute.depth() + 1
@@ -69,7 +71,7 @@ internal sealed interface AppRoute {
     fun stateKey(): String = when (this) {
         Home -> "home"
         Settings -> "settings"
-        Backup -> "backup"
+        is Backup -> if (returnPage == Home) "backup:home" else "backup"
         DeviceSort -> "device_sort"
         is TransferHistory -> "transfer_history"
         is DeviceSettings -> "device_settings:$deviceId"
@@ -95,7 +97,7 @@ internal sealed interface AppRoute {
             val id = key.substringAfter(':', "")
             val page = when (key.substringBefore(':')) {
                 "settings" -> Settings
-                "backup" -> Backup
+                "backup" -> if (id == "home") Backup(Home) else Backup(Settings)
                 "device_sort" -> DeviceSort
                 "device_settings" -> DeviceSettings(id)
                 "cert_detail" -> CertificateDetail(id)

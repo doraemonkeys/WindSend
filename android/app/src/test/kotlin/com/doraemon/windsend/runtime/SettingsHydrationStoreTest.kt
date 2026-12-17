@@ -224,7 +224,12 @@ class SettingsHydrationStoreTest {
         assertEquals("Work Phone", renamed.localDeviceName)
         assertEquals("Work Phone", renamed.customLocalDeviceName)
 
-        // Blank input or hardware default resets back to follow Build.MODEL.
+        // Null, blank input, or hardware default resets back to follow Build.MODEL.
+        val resetByNull = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName(null) }
+        assertEquals("Pixel 9", resetByNull.localDeviceName)
+        assertNull(resetByNull.customLocalDeviceName)
+
+        store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("Work Phone") }
         val resetByBlank = store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName("   ") }
         assertEquals("Pixel 9", resetByBlank.localDeviceName)
         assertNull(resetByBlank.customLocalDeviceName)

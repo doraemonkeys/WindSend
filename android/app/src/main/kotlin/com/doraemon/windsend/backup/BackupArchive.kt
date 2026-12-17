@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.charset.CharacterCodingException
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -50,15 +51,7 @@ internal data class BackupContents(
                 throw InvalidBackup("device.certificate")
             }
         }
-        settings?.let { prefs ->
-            checkField(
-                prefs.localDeviceName == null ||
-                    (prefs.localDeviceName.isNotBlank() && prefs.localDeviceName == prefs.localDeviceName.trim()),
-                "settings.local_device_name",
-            )
-            checkField(prefs.historyMaxDays >= 0 && prefs.historyMaxCount >= 0, "settings.history_retention")
-            prefs.validate()
-        }
+        settings?.validationFailureReason()?.let { throw InvalidBackup(it) }
     }
 
     companion object {
@@ -87,7 +80,12 @@ internal sealed interface BackupArchive {
                 throw UnlockFailed()
             }
             return try {
-                json.decodeFromString<BackupContents>(bytes.decodeToString(throwOnInvalidSequence = true))
+                val decoded = try {
+                    bytes.decodeToString(throwOnInvalidSequence = true)
+                } catch (_: CharacterCodingException) {
+                    throw InvalidBackup("payload.utf8")
+                }
+                json.decodeFromString<BackupContents>(decoded)
                     .also { it.validate() }
             } finally {
                 bytes.fill(0)
@@ -148,7 +146,13 @@ internal sealed interface BackupArchive {
                 if (output.size() + count > MAX_BYTES) throw BackupTooLarge()
                 output.write(buffer, 0, count)
             }
-            val source = output.toByteArray().decodeToString(throwOnInvalidSequence = true)
+            // CharacterCodingException extends IOException on JVM; translate it here so picking
+            // a binary file reports an invalid backup rather than a storage read error.
+            val source = try {
+                output.toByteArray().decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) {
+                throw InvalidBackup("envelope.utf8")
+            }
             val envelope = json.decodeFromString<Envelope>(source)
             checkField(envelope.format == FORMAT, "envelope.format")
             if (envelope.version != VERSION) throw UnsupportedBackup()

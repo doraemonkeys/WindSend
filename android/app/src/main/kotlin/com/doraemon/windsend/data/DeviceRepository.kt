@@ -151,8 +151,8 @@ class DeviceRepository(
         }
     }
 
-    internal suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>) {
-        mutationMutex.withLock {
+    internal suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
+        return mutationMutex.withLock {
             if (_state.value == DeviceStoreState.Loading) loadLocked()
             val nextDevices = when (base) {
                 DeviceRestoreBase.ReplaceUnreadable -> {
@@ -176,6 +176,7 @@ class DeviceRepository(
                 try {
                     writeToDiskOrThrow(nextDevices, sync = true)
                     _state.value = DeviceStoreState.Ready(nextDevices)
+                    nextDevices
                 } catch (err: Exception) {
                     recordSaveFailure(err)
                     throw err

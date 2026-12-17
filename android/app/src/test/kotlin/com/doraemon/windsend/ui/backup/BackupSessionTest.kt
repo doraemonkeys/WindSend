@@ -98,6 +98,53 @@ class BackupSessionTest {
                     it.fields["reason"] == "envelope.format"
             },
         )
+        // Opening a non-UTF-8 binary file reports invalid backup rather than a storage read error.
+        docs.files["content://backup/binary"] = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x01)
+        session.open("content://backup/binary")
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(R.string.backup_invalid, session.error?.messageRes)
+        assertTrue(
+            diagnostics.recentEvents().any {
+                it.event == "backup.restore.read.failed" &&
+                    it.fields["errorType"] == "InvalidBackup" &&
+                    it.fields["reason"] == "envelope.utf8"
+            },
+        )
+    }
+
+    @Test
+    fun busySaveStepIgnoresReEntryAndCloseKeepsNoticeWhileWipingSecrets() {
+        val docs = MemoryDocumentStore()
+        val session = createSession(docs = docs)
+
+        session.updateExportPassword("secret-pass")
+        session.updateExportConfirmation("secret-pass")
+        session.prepare(hasExportableDevices = true)
+        val saveStep = session.step as BackupStep.Save
+
+        // Re-entering prepare/open while waiting on CreateDocument must not clobber the pending Save.
+        docs.files["content://backup/other"] = """{"format":"OtherApp","version":1}""".encodeToByteArray()
+        session.prepare(hasExportableDevices = true)
+        session.open("content://backup/other")
+        assertTrue(session.step === saveStep)
+
+        session.save("content://backup/saved")
+        assertEquals(BackupNotice.Exported, session.notice)
+        session.close()
+        assertEquals(BackupStep.Start, session.step)
+        assertEquals(BackupNotice.Exported, session.notice)
+
+        // Closing while holding unsaved bytes and draft passwords scrubs both immediately.
+        val unsavedSession = createSession(docs = docs)
+        unsavedSession.updateExportPassword("draft-pass")
+        unsavedSession.updateExportConfirmation("draft-pass")
+        unsavedSession.prepare(hasExportableDevices = true)
+        val pendingBytes = (unsavedSession.step as BackupStep.Save).bytes
+        unsavedSession.close()
+        assertTrue(pendingBytes.all { it == 0.toByte() })
+        assertEquals("", unsavedSession.exportPassword)
+        assertEquals("", unsavedSession.exportConfirmation)
+        assertEquals(BackupStep.Start, unsavedSession.step)
     }
 
     @Test
@@ -143,9 +190,11 @@ class BackupSessionTest {
     }
 
     @Test
-    fun partialCommitMapsToNoticeWithPartialAndRefreshFlagsAndClearsOnFormEdit() {
+    fun partialCommitMapsToNoticeWithOpIdAndTargetedDiagnosticsAndClearsOnFormEdit() {
+        val diagnostics = DiagnosticRecorder()
         val session = createSession(
             docs = MemoryDocumentStore(),
+            diagnostics = diagnostics,
             settingsError = IOException("prefs write failed"),
             refreshError = IllegalStateException("shortcuts failed"),
         )
@@ -167,16 +216,54 @@ class BackupSessionTest {
         assertTrue(restored.refreshFailed)
         assertTrue(restored.isWarning)
         assertFalse(restored.settingsRestored)
+        assertNotNull(restored.opId)
+        assertTrue(
+            diagnostics.recentEvents().any {
+                it.event == "backup.restore.refresh.failed" &&
+                    it.opId == restored.opId &&
+                    it.fields["target"] == "devices" &&
+                    it.fields["errorType"] == "IllegalStateException"
+            },
+        )
 
         // Editing the export form clears any previous completion banner.
         session.updateIncludeSettings(false)
         assertNull(session.notice)
     }
 
+    @Test
+    fun refreshFailureLogsBothDeviceAndLocaleTargetsWithNoticeOpId() {
+        val diagnostics = DiagnosticRecorder()
+        val session = createSession(
+            docs = MemoryDocumentStore(),
+            diagnostics = diagnostics,
+            localeRefreshError = SecurityException("locale blocked"),
+            refreshError = IllegalStateException("shortcuts failed"),
+        )
+        val backup = BackupContents(
+            createdAtMillis = 10L,
+            source = "Old Phone",
+            appVersion = "0.9.5",
+            devices = listOf(peer),
+            settings = PortableSettings.from(AppUiSettings(themePreference = ThemePreference.DARK)),
+        )
+        val plan = backup.plan(emptyList(), RestoreSelection(backup))
+
+        session.confirm(plan)
+
+        val restored = session.notice as BackupNotice.Restored
+        assertTrue(restored.refreshFailed)
+        assertFalse(restored.partialCommit)
+        assertNotNull(restored.opId)
+        val refreshEvents = diagnostics.recentEvents().filter { it.event == "backup.restore.refresh.failed" }
+        assertEquals(setOf("devices", "locale"), refreshEvents.mapNotNull { it.fields["target"] }.toSet())
+    }
+
     private fun createSession(
         docs: MemoryDocumentStore,
         diagnostics: DiagnosticRecorder = DiagnosticRecorder(),
         settingsError: Exception? = null,
+        localeRefreshError: Throwable? = null,
         refreshError: Throwable? = null,
     ): BackupSession {
         val service = BackupService(
@@ -184,8 +271,9 @@ class BackupSessionTest {
             devices = object : BackupDeviceStore {
                 private var stored = listOf(peer)
                 override suspend fun awaitReadyDevices(): List<DeviceProfile> = stored
-                override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>) {
+                override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> {
                     stored = devices
+                    return stored
                 }
             },
             preferences = object : BackupSettingsStore {
@@ -194,10 +282,10 @@ class BackupSessionTest {
                 override suspend fun restore(snapshot: PortableSettings): SettingsRestoreResult {
                     settingsError?.let { throw it }
                     stored = snapshot.applyTo(stored)
-                    return SettingsRestoreResult()
+                    return SettingsRestoreResult(localeRefreshError = localeRefreshError)
                 }
             },
-            onDevicesRestored = { refreshError?.let { throw it } },
+            onDevicesRestored = { _, _ -> refreshError?.let { throw it } },
             cryptoDispatcher = Dispatchers.Unconfined,
             appVersion = "0.9.5",
         )

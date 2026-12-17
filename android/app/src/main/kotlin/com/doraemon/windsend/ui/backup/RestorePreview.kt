@@ -98,7 +98,7 @@ internal fun RestorePreview(
                     )
                 }
             }
-            if (deviceStoreState is DeviceStoreState.Failed && backup.devices.isNotEmpty()) {
+            if (deviceStoreState is DeviceStoreState.Failed && plan.hasDeviceChanges) {
                 item {
                     StatusBanner(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -264,15 +264,26 @@ private fun SettingsSummary(plan: RestorePlan, local: AppUiSettings) {
             stringResource(R.string.backup_routes, target, stringResource(prefs.vpnRouting.labelRes())),
             style = MaterialTheme.typography.bodyMedium,
         )
-        customPickerPackage?.let { pkg ->
-            Text(stringResource(R.string.backup_picker_package, pkg), style = MaterialTheme.typography.bodyMedium)
-            if (pickerInstalled == false) {
+        if (customPickerPackage != null || prefs.picker != local.filePickerPreference) {
+            val pickerLabel = when (val picker = prefs.picker) {
+                FilePickerPreference.SystemDocument -> stringResource(R.string.settings_file_picker_system_document)
+                FilePickerPreference.SystemContent -> stringResource(R.string.settings_file_picker_system_content)
+                is FilePickerPreference.CustomApp -> picker.packageName
+            }
+            Text(stringResource(R.string.backup_picker_package, pickerLabel), style = MaterialTheme.typography.bodyMedium)
+            if (customPickerPackage != null && pickerInstalled == false) {
                 Text(
                     stringResource(R.string.backup_picker_missing),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+        }
+        if (prefs.diagnosticLevel != local.diagnosticMinLevel) {
+            Text(
+                stringResource(R.string.backup_summary_log_level, prefs.diagnosticLevel.name),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         if (tighter) {
             Text(

@@ -205,7 +205,7 @@ class AppSettingsStore(
         )
     }
 
-    fun updateLocalDeviceName(rawName: String) {
+    fun updateLocalDeviceName(rawName: String?) {
         store.mutate(SettingField.LOCAL_DEVICE_NAME) { it.withLocalDeviceName(rawName) }
         editPrefsAsync {
             putNullableString(KEY_LOCAL_DEVICE_NAME, settings.value.customLocalDeviceName)

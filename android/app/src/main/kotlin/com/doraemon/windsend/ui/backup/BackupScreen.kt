@@ -135,7 +135,7 @@ internal fun BackupScreen(
                         item { UnlockForm(session) }
                     } else {
                         session.notice?.let { notice ->
-                            item { BackupNoticeBanner(notice) }
+                            item { BackupNoticeBanner(notice, onOpenDiagnostics) }
                         }
                         if (deviceStoreState is DeviceStoreState.Failed) {
                             item {
@@ -235,8 +235,13 @@ internal fun BackupScreen(
 }
 
 @Composable
-private fun BackupNoticeBanner(notice: BackupNotice) {
-    val isWarning = notice is BackupNotice.Restored && notice.isWarning
+private fun BackupNoticeBanner(
+    notice: BackupNotice,
+    onOpenDiagnostics: (String) -> Unit,
+) {
+    val restoredWarning = (notice as? BackupNotice.Restored)?.takeIf { it.isWarning }
+    val isWarning = restoredWarning != null
+    val diagnosticOpId = restoredWarning?.opId?.takeIf { it.isNotBlank() }
     val message = when (notice) {
         BackupNotice.Exported -> stringResource(R.string.backup_saved)
         is BackupNotice.Restored -> {
@@ -262,6 +267,8 @@ private fun BackupNoticeBanner(notice: BackupNotice) {
             MaterialTheme.colorScheme.onPrimaryContainer
         },
         text = message,
+        actionLabel = if (diagnosticOpId != null) stringResource(R.string.feedback_action_diagnostics) else null,
+        onAction = diagnosticOpId?.let { opId -> { onOpenDiagnostics(opId) } },
     )
 }
 

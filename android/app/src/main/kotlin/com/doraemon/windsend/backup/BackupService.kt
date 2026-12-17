@@ -24,10 +24,18 @@ import java.io.OutputStream
 
 internal sealed interface RestoreResult {
     data object Applied : RestoreResult
-    class RefreshFailed(val cause: Throwable) : RestoreResult
+    class RefreshFailed(
+        val deviceRefreshError: Throwable? = null,
+        val localeRefreshError: Throwable? = null,
+    ) : RestoreResult {
+        init {
+            require(deviceRefreshError != null || localeRefreshError != null)
+        }
+    }
+
     class PartialCommit(
         val cause: Throwable,
-        val refreshError: Throwable? = null,
+        val deviceRefreshError: Throwable? = null,
     ) : RestoreResult
 }
 
@@ -39,7 +47,7 @@ internal interface BackupDocumentStore {
 
 internal interface BackupDeviceStore {
     suspend fun awaitReadyDevices(): List<DeviceProfile>
-    suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>)
+    suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile>
 }
 
 internal interface BackupSettingsStore {
@@ -73,7 +81,7 @@ internal class BackupService(
     private val documents: BackupDocumentStore,
     private val devices: BackupDeviceStore,
     private val preferences: BackupSettingsStore,
-    private val onDevicesRestored: (List<DeviceProfile>) -> Unit,
+    private val onDevicesRestored: (updated: List<DeviceProfile>, allDevices: List<DeviceProfile>) -> Unit,
     private val cryptoDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val appVersion: String = BuildConfig.VERSION_NAME,
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -82,7 +90,7 @@ internal class BackupService(
         resolver: ContentResolver,
         deviceRepository: DeviceRepository,
         settingsStore: AppSettingsStore,
-        onDevicesRestored: (List<DeviceProfile>) -> Unit,
+        onDevicesRestored: (updated: List<DeviceProfile>, allDevices: List<DeviceProfile>) -> Unit,
     ) : this(
         documents = AndroidBackupDocumentStore(resolver),
         devices = object : BackupDeviceStore {
@@ -92,9 +100,8 @@ internal class BackupService(
                 return settled.devices
             }
 
-            override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>) {
+            override suspend fun restore(base: DeviceRestoreBase, devices: List<DeviceProfile>): List<DeviceProfile> =
                 deviceRepository.restore(base, devices)
-            }
         },
         preferences = object : BackupSettingsStore {
             override suspend fun awaitCurrentSettings(): AppUiSettings {
@@ -146,20 +153,27 @@ internal class BackupService(
             var deviceRefreshError: Throwable? = null
             try {
                 if (plan.hasDeviceChanges) {
-                    devices.restore(plan.base, plan.devices)
+                    val committedDevices = devices.restore(plan.base, plan.devices)
                     devicesCommitted = true
+                    val updatedIds = plan.updated.mapTo(HashSet(plan.updated.size)) { it.id }
+                    val committedUpdated = committedDevices.filter { it.id in updatedIds }
                     // Refresh runtime caches, active sync, and share shortcuts immediately after
                     // committing devices so a subsequent settings failure never leaves them stale.
-                    deviceRefreshError = runPostCommitHook { onDevicesRestored(plan.updated) }
+                    deviceRefreshError = runPostCommitHook { onDevicesRestored(committedUpdated, committedDevices) }
                 }
                 val localeError = plan.settings?.let { snapshot ->
                     val outcome = preferences.restore(snapshot)
                     settingsCommitted = true
                     outcome.localeRefreshError
                 }
-                val postCommitFailure = localeError ?: deviceRefreshError
-                if (postCommitFailure != null) RestoreResult.RefreshFailed(postCommitFailure)
-                else RestoreResult.Applied
+                if (deviceRefreshError != null || localeError != null) {
+                    RestoreResult.RefreshFailed(
+                        deviceRefreshError = deviceRefreshError,
+                        localeRefreshError = localeError,
+                    )
+                } else {
+                    RestoreResult.Applied
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -168,7 +182,7 @@ internal class BackupService(
                     devicesCommitted && plan.settings != null && !settingsCommitted -> {
                         RestoreResult.PartialCommit(failure, deviceRefreshError)
                     }
-                    else -> RestoreResult.RefreshFailed(failure)
+                    else -> RestoreResult.RefreshFailed(deviceRefreshError = deviceRefreshError, localeRefreshError = failure)
                 }
             }
         }
@@ -179,7 +193,7 @@ internal class BackupService(
         null
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (error: Throwable) {
+    } catch (error: Exception) {
         error
     }
 }

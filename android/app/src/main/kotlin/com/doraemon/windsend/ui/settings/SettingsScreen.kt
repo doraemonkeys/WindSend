@@ -90,7 +90,7 @@ internal fun SettingsScreen(
     recordedEventCount: Long,
     onBack: () -> Unit,
     onOpenBackup: () -> Unit,
-    onLocalDeviceNameChanged: (String) -> Unit,
+    onLocalDeviceNameChanged: (String?) -> Unit,
     onVpnRoutingChanged: (VpnRouting) -> Unit,
     onFileSaveTreeChanged: (Uri?) -> Unit,
     onImageSaveTreeChanged: (Uri?) -> Unit,
@@ -659,6 +659,10 @@ internal fun SettingsScreen(
             hasCustomName = settings.customLocalDeviceName != null,
             onSave = { name ->
                 onLocalDeviceNameChanged(name)
+                showDeviceNameDialog = false
+            },
+            onReset = {
+                onLocalDeviceNameChanged(null)
                 showDeviceNameDialog = false
             },
             onDismiss = { showDeviceNameDialog = false },
