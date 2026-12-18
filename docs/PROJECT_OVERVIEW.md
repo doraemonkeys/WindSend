@@ -13,7 +13,8 @@ Cross-platform clipboard sync and file transfer application with encrypted commu
 Native Kotlin + Jetpack Compose Android client rewrite (`applicationId`: `com.doraemon.windsend`, coexisting alongside Flutter's `com.doraemon.wind_send` with zero data migration).
 
 **Architecture:**
-- Hot/cold path separation: non-blocking cold start (zero synchronous disk I/O in `Application.onCreate`), structured diagnostics tucked under Settings, and zero-copy `FileChannel` byte-source boundary for `content://` URIs.
+- `Application.onCreate` builds `runtime/AppGraph` without synchronous disk I/O. Settings exposes structured diagnostics.
+- `content://` uploads prefer `FileChannel`, fall back to sequential reads for known sizes, and use temporary files when the size is unreliable.
 - Toolchain: Gradle 9.5, AGP 9.3, Kotlin 2.4, Jetpack Compose Material 3 (`minSdk = 26`, `compileSdk = 36`).
 - Release packaging: single-source `android/version.properties` (synced by `version.sh`, deterministic SemVer `versionCode` via `android/buildSrc`), fail-fast release signing (`WINDSEND_ANDROID_*` / `android/app/key.properties` / legacy `KEY_*`), universal APK via `./build_android.sh --native` in `android_native_release.yml` (manual or called by `Release.yml`).
 
@@ -22,7 +23,7 @@ Native Kotlin + Jetpack Compose Android client rewrite (`applicationId`: `com.do
 |--------|---------|
 | `:core:diagnostics` | Pure-JVM structured event recorder, automatic secret/payload redaction, bounded ring buffer, async rolling JSONL sink with drop-oldest backpressure, `opId`/`sessionId` correlation & filtering, WindSend error taxonomy |
 | `:core:protocol` | Pure-JVM wire protocol models/framing (`windSend-rs` contract, unknown-enum resilient, streaming upload/download range I/O), AES-GCM / PBKDF2 / auth header crypto, pinned-CA & bootstrap-pairing TLS/SNI transport, persistent `WindSendSession` + `WindSendClient` (`match`/`ping`/`copy`/`pasteText`/`pasteFile`/`download`/`syncClipboard`/`subscribeClipboard`/`endConnection`), `sync/` full-duplex `subscribeClipboard` v1 frame codec/session/replay queue/echo filter, leader-probe `SessionPool`, zero-copy multi-chunk `FileUploader` & streaming `FileDownloader`, bounded-concurrency LAN discovery, `DeviceProfile` / `DeviceConnectionState` split, single-flight rediscovery `DeviceActionExecutor`, zero-copy `PositionedByteSource` / `PositionedByteSink` |
-| `:app` | Native Compose Material 3 UI shell (EN/ZH localized), atomic `DeviceRepository`, app-scoped bidirectional `TransferCoordinator`, Home device cards (inline upload/download progress/speed/cancel, file/folder pickers), actionable Open/Share `ActionFeedbackBar`, 3-mode pairing dialog, translucent `ShareReceiverActivity` (`ACTION_SEND`/`ACTION_SEND_MULTIPLE`), lazy SQLite WAL transfer history (`history/` with >64 KiB text spill store & `ui/history/` M3 browser/detail/preview), strictly lazy zero-permission continuous clipboard sync (`sync/` + `ui/sync/` foreground watch, timestamp-gated catch-up, chat timeline, zoomable image preview), settings (SAF directories, history retention, local device and settings backups via `backup/` and `ui/backup/`), diagnostics viewer/exporter (`FileProvider`), zero-copy `ContentUriByteSource` / `ContentUriByteSink` / `DownloadStorageStore` (permissionless `MediaStore` + SAF) & bidirectional text/HTML/image `AndroidClipboardBridge` |
+| `:app` | Native Compose Material 3 UI shell (EN/ZH localized), atomic `DeviceRepository`, app-scoped bidirectional `TransferCoordinator`, progress notifications via `TransferForegroundService`, launcher shortcuts and Quick Settings tiles (`shortcut/`), Home device cards (inline upload/download progress/speed/cancel, file/folder pickers), actionable Open/Share `ActionFeedbackBar`, 3-mode pairing dialog, translucent `ShareReceiverActivity` (`ACTION_SEND`/`ACTION_SEND_MULTIPLE`), lazy SQLite WAL transfer history (`history/` with >64 KiB text spill store & `ui/history/` M3 browser/detail/preview), strictly lazy zero-permission continuous clipboard sync (`sync/` + `ui/sync/` foreground watch, timestamp-gated catch-up, chat timeline, zoomable image preview), settings (SAF directories, history retention, local device and settings backups via `backup/` and `ui/backup/`), diagnostics viewer/exporter (`FileProvider`), `ContentUriByteSource` / `ContentUriByteSink` / `DownloadStorageStore` (permissionless `MediaStore` + SAF) & bidirectional text/HTML/image `AndroidClipboardBridge` |
 
 ---
 
@@ -69,7 +70,7 @@ There are two transport paths, selected by `Device.connectAuto()` (`device.dart`
 | Mode | Path | When |
 |---|---|---|
 | **Direct** | Flutter → TLS → Rust (LAN) | Default; `device.iP` is reachable |
-| **Relay** | Flutter → TLS → Go relay → TCP → Rust | Direct fails and `enableRelay` is true |
+| **Relay** | Flutter ↔ Rust over TLS through a Go TCP relay | Forced by configuration or used after a direct failure when enabled |
 
 `connectAuto` parameters override this: `onlyDirect` skips relay entirely;
 `onlyRelay` skips direct; `forceDirectFirst` forces a fresh direct attempt
@@ -134,7 +135,7 @@ getStateStatic()                            |
                                     connectAuto() reads state normally
 ```
 
-Key files: `device.dart:1167-1182` (download), `device.dart:1400-1414` (upload).
+In `device.dart`, `startDownload` and `uploadFiles` restore the snapshot with `setStateStatic`.
 
 ### Connection pooling (`ConnectionManager`)
 
@@ -236,7 +237,8 @@ Rust server application (TLS, default port 6779) for receiving and processing tr
 **Key Modules:**
 | Module | Purpose |
 |--------|---------|
-| `route/` | Request routing: `Copy`, `PasteText`, `PasteFile`, `Download`, `Match` |
+| `route/` | Routes `Copy`, `PasteText`, `PasteFile`, `Download`, `Match` and other requests. `sync_session.rs` takes over `SubscribeClipboard` connections for full-duplex sync |
+| `sync/` | Clipboard watcher, event hub, session registry and state, sync frames |
 | `relay/` | Relay connections, heartbeat, TLS tunneling |
 | `utils/clipboard.rs` | Cross-platform clipboard (text, images, file paths) |
 | `config.rs` | YAML config, auto-generated TLS certs |
