@@ -101,6 +101,11 @@ private fun TileEditor(initial: TileAppearances, save: suspend (TileAppearances)
     var failed by remember(draft) { mutableStateOf(false) }
 
     TilePreviews(draft, direction, !busy) { direction = it }
+    Text(
+        stringResource(R.string.shortcut_automatic_hint),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     // Never carry an unfinished IME composition into the other name.
     key(direction) {
         ShortcutNameField(

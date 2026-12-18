@@ -48,7 +48,7 @@
     <string name="shortcut_device_label">%1$s · %2$s</string>
     <string name="shortcut_auto_send">推送剪贴板</string>
     <string name="shortcut_auto_get">获取剪贴板</string>
-    <string name="shortcut_automatic_hint">单设备直接执行，多设备时选择</string>
+    <string name="shortcut_automatic_hint">仅配对一台设备时直接执行，配对多台设备时由你选择。</string>
     <string name="shortcut_direct_hint">固定使用「%1$s」，无需选择设备</string>
     <string name="shortcut_reset">恢复默认</string>
     <string name="shortcut_name">快捷方式名称</string>
