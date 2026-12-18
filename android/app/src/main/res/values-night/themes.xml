@@ -2,9 +2,5 @@
 <resources>
     <style name="Theme.WindSend" parent="android:Theme.Material.NoActionBar" />
 
-    <style name="Theme.WindSend.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#141218</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="postSplashScreenTheme">@style/Theme.WindSend</item>
-    </style>
+    <color name="launch_background">#131317</color>
 </resources>
