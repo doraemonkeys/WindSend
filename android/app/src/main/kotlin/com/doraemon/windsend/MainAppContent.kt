@@ -120,6 +120,12 @@ internal fun MainAppContent(
     val settingsStore = graph.settingsStore
     val localizedContext = LocalContext.current
     val shortcuts = remember(localizedContext, graph) { LauncherShortcuts(localizedContext, graph.diagnostics) }
+    if (startupMetrics.firstFrameMillis != null) {
+        // Active tiles can outlive the process and retain a label from the previous locale.
+        LaunchedEffect(graph, localizedResources.configuration.locales) {
+            graph.clipboardTiles.refreshAll()
+        }
+    }
     if (startupMetrics.firstFrameMillis != null && deviceStoreState is DeviceStoreState.Ready) {
         val shortcutNames = remember(devices) { devices.associate { it.id to it.name } }
         LaunchedEffect(shortcutNames, shortcuts) { shortcuts.refreshLabels(shortcutNames) }
@@ -352,6 +358,7 @@ internal fun MainAppContent(
 
                     AppRoute.Settings -> SettingsScreen(
                         shortcuts = shortcuts,
+                        tiles = graph.clipboardTiles,
                         settings = settings,
                         devices = devices,
                         startupMetrics = startupMetrics,

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
 import android.os.Build
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
@@ -108,10 +107,7 @@ internal class ShortcutDevice(
             it.event == "shortcut.resolve" && it.deviceId == deviceId
         }
         val previous = launches().mapTo(mutableSetOf()) { it.opId }
-        context.startActivity(Intent(context, ClipboardShortcutActivity::class.java).apply {
-            action = shortcut.id
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        })
+        context.startActivity(ShortcutLaunch.Launcher(shortcut).intent(context))
         return await("launch $direction") { launches().firstOrNull { it.opId !in previous }?.opId }
     }
 

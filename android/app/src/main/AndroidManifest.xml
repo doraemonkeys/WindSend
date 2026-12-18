@@ -59,7 +59,7 @@
                 android:resource="@xml/share_targets" />
         </activity>
 
-        <!-- Launcher shortcut intents run as the publisher. Only WindSend may trigger clipboard access. -->
+        <!-- Both launcher shortcuts and Quick Settings invoke this as WindSend. -->
         <activity
             android:name=".shortcut.ClipboardShortcutActivity"
             android:excludeFromRecents="true"
@@ -88,6 +88,35 @@
         <receiver
             android:name=".transfer.TransferCancelReceiver"
             android:exported="false" />
+
+        <!-- Both actions are stateless. Opening the shade alone need not start WindSend. -->
+        <service
+            android:name=".shortcut.UploadTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_clipboard_upload"
+            android:label="@string/shortcut_auto_send"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".shortcut.DownloadTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_clipboard_download"
+            android:label="@string/shortcut_auto_get"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".transfer.TransferForegroundService"

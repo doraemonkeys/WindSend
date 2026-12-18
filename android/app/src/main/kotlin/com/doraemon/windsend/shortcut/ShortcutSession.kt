@@ -135,7 +135,7 @@ private fun ClipboardOutcome.completionFields(background: Boolean): Map<String, 
 /** Main-thread state transitions. The scope belongs to the application, never to an Activity. */
 internal class ShortcutSession(
     private val scope: CoroutineScope,
-    val shortcut: ClipboardShortcut,
+    val launch: ShortcutLaunch,
     private val devices: StateFlow<DeviceStoreState>,
     private val reload: suspend () -> Unit,
     private val execute: suspend (TransferDirection, ClipboardRequest) -> ClipboardActionResult,
@@ -145,6 +145,7 @@ internal class ShortcutSession(
     private val diagnostics: DiagnosticRecorder,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
+    val shortcut get() = launch.shortcut
     private val focused = MutableStateFlow(false)
     val sessionId = diagnostics.nextOperationId()
     private val visible = MutableStateFlow<ShortcutState>(ShortcutState.Opening)
@@ -208,10 +209,10 @@ internal class ShortcutSession(
             event = "shortcut.resolve",
             sessionId = sessionId,
             deviceId = (target as? ShortcutTarget.Device)?.id,
-            fields = mapOf("direction" to shortcut.direction.name, "trigger" to trigger.label),
+            fields = mapOf("source" to launch.requestKind, "direction" to shortcut.direction.name, "trigger" to trigger.label),
         )
         current = SessionStep.Showing(trace.opId, ShortcutState.Opening)
-        job = scope.launch(DiagnosticOperationContext(trace.opId, RequestTiming("launcher_shortcut"))) {
+        job = scope.launch(DiagnosticOperationContext(trace.opId, RequestTiming(launch.requestKind))) {
             var device: DeviceProfile? = null
             try {
                 if (trigger == Trigger.RELOAD) reload()

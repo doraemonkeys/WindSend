@@ -26,6 +26,19 @@
     <string name="feedback_review_both">%1$s\n%2$s</string>
     <string name="history_result_missing">This transfer record is no longer available</string>
 
+    <!-- Quick Settings tiles -->
+    <string name="tile_menu">Quick Settings tiles</string>
+    <string name="tile_settings_hint">Customize names and icons for Send and Get</string>
+    <string name="tile_add_hint">To add a tile, swipe down and tap Edit in Quick Settings.</string>
+    <string name="tile_name">Tile name</string>
+    <string name="tile_preset">Icon · %1$s</string>
+    <string name="tile_clipboard">Clipboard</string>
+    <string name="tile_arrow">Arrow</string>
+    <string name="tile_tray">Tray</string>
+    <string name="tile_saved">Tile settings saved</string>
+    <string name="tile_load_failed">Couldn’t load tile settings</string>
+    <string name="tile_save_failed">Couldn’t save tile settings. Try again.</string>
+
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">Couldn’t keep the transfer active. Check transfer history for the result.</string>
     <string name="shortcut_target">Device · %1$s</string>

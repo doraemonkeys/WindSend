@@ -1,11 +1,14 @@
 package com.doraemon.windsend.shortcut
 
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -105,7 +108,6 @@ internal fun ArtworkChoices(
     onPickPhoto: () -> Unit,
     enabled: Boolean,
 ) {
-    val colors = MaterialTheme.colorScheme
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -120,21 +122,34 @@ internal fun ArtworkChoices(
         ShortcutArtwork.Symbol.entries.chunked(SYMBOLS_PER_ROW).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { symbol ->
-                    val active = selected == symbol
-                    Box(
-                        Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.medium)
-                            .background(if (active) colors.primaryContainer else colors.surfaceContainerHigh)
-                            .selectable(active, enabled, Role.RadioButton) { onSelect(symbol) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painterResource(symbol.glyph),
-                            stringResource(symbol.description),
-                            tint = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                        )
+                    ShortcutIconChoice(symbol.glyph, symbol.description, selected == symbol, enabled) {
+                        onSelect(symbol)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun RowScope.ShortcutIconChoice(
+    @DrawableRes glyph: Int,
+    @StringRes description: Int,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.medium)
+            .background(if (selected) colors.primaryContainer else colors.surfaceContainerHigh)
+            .selectable(selected, enabled, Role.RadioButton, onClick = onSelect),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(glyph),
+            stringResource(description),
+            tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        )
     }
 }

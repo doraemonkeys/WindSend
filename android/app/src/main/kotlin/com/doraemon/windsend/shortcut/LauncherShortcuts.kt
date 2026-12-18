@@ -1,7 +1,6 @@
 package com.doraemon.windsend.shortcut
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
@@ -61,13 +60,12 @@ internal fun Context.shortcutLabels(
     deviceName: String?,
     appearance: ShortcutAppearance = ShortcutAppearance.default(shortcut.direction),
 ): ResolvedShortcutLabels {
-    val upload = shortcut.direction == TransferDirection.UPLOAD
     return resolveShortcutLabels(
         shortcut = shortcut,
         deviceName = deviceName,
         appearance = appearance,
         directionLabel = getString(shortcut.direction.label),
-        autoLongLabel = getString(if (upload) R.string.shortcut_auto_send else R.string.shortcut_auto_get),
+        autoLongLabel = getString(shortcut.direction.clipboardLabel),
         deviceLongLabel = { action, name -> getString(R.string.shortcut_device_label, action, name) },
     )
 }
@@ -188,13 +186,8 @@ internal class LauncherShortcuts(
     ): ShortcutInfo {
         val labels = context.shortcutLabels(shortcut, deviceName, appearance)
         val bitmap = requireNotNull(icons.render(appearance.background, appearance.artwork))
-        val intent = Intent(context, ClipboardShortcutActivity::class.java).apply {
-            action = shortcut.id
-            // Each tap owns a fresh transient task. Never clear the user's main app stack.
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
         return ShortcutInfo.Builder(context, shortcut.id)
-            .setIntent(intent)
+            .setIntent(ShortcutLaunch.Launcher(shortcut).intent(context))
             .setShortLabel(labels.shortLabel)
             .setLongLabel(labels.longLabel)
             .setIcon(Icon.createWithAdaptiveBitmap(bitmap))

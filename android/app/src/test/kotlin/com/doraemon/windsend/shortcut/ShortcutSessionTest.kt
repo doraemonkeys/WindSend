@@ -60,7 +60,7 @@ class ShortcutSessionTest {
         result: suspend () -> ClipboardActionResult = { ClipboardActionResult.Pushed },
     ) = ShortcutSession(
         scope = this,
-        shortcut = shortcut,
+        launch = ShortcutLaunch.Launcher(shortcut),
         devices = devices,
         reload = reload,
         execute = { direction, request ->

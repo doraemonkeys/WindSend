@@ -92,5 +92,8 @@ internal fun TransferDirection.deviceLabel(name: String): String = when (this) {
 internal val TransferDirection.glyph: Int
     get() = if (this == TransferDirection.UPLOAD) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward
 
+internal val TransferDirection.clipboardLabel: Int
+    get() = if (this == TransferDirection.UPLOAD) R.string.shortcut_auto_send else R.string.shortcut_auto_get
+
 internal val TransferDirection.label: Int
     get() = if (this == TransferDirection.UPLOAD) R.string.shortcut_upload else R.string.shortcut_download

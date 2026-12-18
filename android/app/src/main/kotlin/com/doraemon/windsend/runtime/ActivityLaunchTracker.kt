@@ -12,7 +12,7 @@ data class StartupMetrics(
 )
 
 internal enum class EntryPoint {
-    HOME, HISTORY, DIAGNOSTICS, SHARE, SHORTCUT;
+    HOME, HISTORY, DIAGNOSTICS, SHARE, SHORTCUT, QUICK_SETTINGS;
 
     val isMain: Boolean get() = this == HOME || this == HISTORY || this == DIAGNOSTICS
 }

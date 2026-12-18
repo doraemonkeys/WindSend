@@ -1,31 +1,19 @@
 package com.doraemon.windsend.shortcut
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +66,6 @@ private sealed interface PinnedState {
     data class Ready(val entries: Map<ClipboardShortcut, ShortcutAppearance>) : PinnedState
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShortcutSheet(
     shortcuts: LauncherShortcuts,
@@ -103,60 +90,41 @@ private fun ShortcutSheet(
         pinned = shortcuts.load()?.let { PinnedState.Ready(it) } ?: PinnedState.Failed
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.shortcut_menu),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge,
+    ShortcutEditorSheet(R.string.shortcut_menu, 12.dp, onDismiss) {
+        TargetChoice(target, device, devices, fixed == null && devices.isNotEmpty(), !busy) {
+            selected = it
+        }
+        if (missing) return@ShortcutEditorSheet
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            TransferDirection.entries.forEachIndexed { index, item ->
+                SegmentedButton(
+                    selected = direction == item,
+                    onClick = { direction = item },
+                    enabled = !busy,
+                    shape = SegmentedButtonDefaults.itemShape(index, TransferDirection.entries.size),
+                    icon = { Icon(painterResource(item.glyph), null) },
+                    label = { Text(stringResource(item.label)) },
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.common_close))
-                }
             }
-            TargetChoice(target, device, devices, fixed == null && devices.isNotEmpty(), !busy) {
-                selected = it
+        }
+        when (val snapshot = pinned) {
+            PinnedState.Loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
             }
-            if (missing) return@Column
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                TransferDirection.entries.forEachIndexed { index, item ->
-                    SegmentedButton(
-                        selected = direction == item,
-                        onClick = { direction = item },
-                        enabled = !busy,
-                        shape = SegmentedButtonDefaults.itemShape(index, TransferDirection.entries.size),
-                        icon = { Icon(painterResource(item.glyph), null) },
-                        label = { Text(stringResource(item.label)) },
-                    )
-                }
+            PinnedState.Failed -> {
+                Text(stringResource(R.string.shortcut_load_failed))
+                TextButton(onClick = { revision++ }) { Text(stringResource(R.string.common_retry)) }
             }
-            when (val snapshot = pinned) {
-                PinnedState.Loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                PinnedState.Failed -> {
-                    Text(stringResource(R.string.shortcut_load_failed))
-                    TextButton(onClick = { revision++ }) { Text(stringResource(R.string.common_retry)) }
-                }
-                is PinnedState.Ready -> drafts.SaveableStateProvider(shortcut.id) {
-                    ShortcutEditor(
-                        shortcuts = shortcuts,
-                        shortcut = shortcut,
-                        deviceName = device?.name,
-                        pinned = snapshot.entries[shortcut],
-                        busy = busy,
-                        setBusy = { busy = it },
-                        onPublished = { revision++ },
-                    )
-                }
+            is PinnedState.Ready -> drafts.SaveableStateProvider(shortcut.id) {
+                ShortcutEditor(
+                    shortcuts = shortcuts,
+                    shortcut = shortcut,
+                    deviceName = device?.name,
+                    pinned = snapshot.entries[shortcut],
+                    busy = busy,
+                    setBusy = { busy = it },
+                    onPublished = { revision++ },
+                )
             }
         }
     }

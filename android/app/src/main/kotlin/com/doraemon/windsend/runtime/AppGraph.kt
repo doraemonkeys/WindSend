@@ -57,6 +57,7 @@ import com.doraemon.windsend.protocol.transport.TcpRoutes
 import com.doraemon.windsend.share.AndroidShareShortcutPublisher
 import com.doraemon.windsend.share.BackgroundShareTracker
 import com.doraemon.windsend.share.ShareShortcutPublisher
+import com.doraemon.windsend.shortcut.ClipboardTiles
 import com.doraemon.windsend.sync.ClipboardSyncFactory
 import com.doraemon.windsend.sync.ClipboardSyncStore
 import com.doraemon.windsend.transfer.ActiveTransferRegistry
@@ -156,6 +157,7 @@ class AppGraph internal constructor(
     // A shortcut may leave while the peer is still deciding between text and files.
     // Its main-thread continuation must outlive the window after a background handoff.
     internal val shortcutScope = CoroutineScope(backgroundScope.coroutineContext + Dispatchers.Main.immediate)
+    internal val clipboardTiles = ClipboardTiles(applicationContext, diagnostics)
 
     private val _pendingCrashNotice = MutableStateFlow<CrashMarker?>(null)
     val pendingCrashNotice: StateFlow<CrashMarker?> = _pendingCrashNotice.asStateFlow()

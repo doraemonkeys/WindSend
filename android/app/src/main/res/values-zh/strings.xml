@@ -24,6 +24,19 @@
     <string name="feedback_review_both">%1$s\n%2$s</string>
     <string name="history_result_missing">这条传输记录已不可用</string>
 
+    <!-- Quick Settings tiles -->
+    <string name="tile_menu">快捷设置磁贴</string>
+    <string name="tile_settings_hint">自定义推送和获取磁贴的名称与图标</string>
+    <string name="tile_add_hint">下拉系统快捷设置面板，点「编辑」添加磁贴。</string>
+    <string name="tile_name">磁贴名称</string>
+    <string name="tile_preset">图标 · %1$s</string>
+    <string name="tile_clipboard">剪贴板</string>
+    <string name="tile_arrow">箭头</string>
+    <string name="tile_tray">托盘</string>
+    <string name="tile_saved">已保存磁贴设置</string>
+    <string name="tile_load_failed">无法读取磁贴设置</string>
+    <string name="tile_save_failed">磁贴设置保存失败，请重试。</string>
+
     <!-- Launcher shortcuts -->
     <string name="shortcut_background_unavailable">无法保持后台运行，请在传输历史中查看结果。</string>
     <string name="shortcut_target">目标设备 · %1$s</string>

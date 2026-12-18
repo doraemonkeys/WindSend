@@ -24,7 +24,6 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.platform.ProvideAppLocale
 import com.doraemon.windsend.runtime.AppGraph
-import com.doraemon.windsend.runtime.EntryPoint
 import com.doraemon.windsend.transfer.TransferDirection
 import com.doraemon.windsend.ui.feedback.FeedbackLaunchers
 import com.doraemon.windsend.ui.theme.WindSendTheme
@@ -39,15 +38,15 @@ class ClipboardShortcutActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // A configuration change reuses the ViewModel. A restored task after process death
-        // cannot know whether a push committed, so only a fresh launcher tap may send again.
+        // cannot know whether a push committed, so only a fresh tap may send again.
         val factory = viewModelFactory {
             initializer {
-                val shortcut = if (savedInstanceState == null) ClipboardShortcut.parse(intent.action) else null
-                ShortcutViewModel(graph, shortcut)
+                val launch = if (savedInstanceState == null) ShortcutLaunch.parse(intent) else null
+                ShortcutViewModel(graph, launch)
             }
         }
         session = ViewModelProvider.create(this, factory)[ShortcutViewModel::class].session ?: return finish()
-        val launch = graph.launches.begin(EntryPoint.SHORTCUT, started, savedInstanceState != null, session.sessionId)
+        val launch = graph.launches.begin(session.launch.entryPoint, started, savedInstanceState != null, session.sessionId)
         window.decorView.doOnPreDraw { launch.onPreDraw() }
         onBackPressedDispatcher.addCallback(this) { dismiss() }
         setContent {
@@ -168,12 +167,12 @@ class ClipboardShortcutActivity : ComponentActivity() {
 
 private class ShortcutViewModel(
     graph: AppGraph,
-    shortcut: ClipboardShortcut?,
+    launch: ShortcutLaunch?,
 ) : ViewModel() {
-    val session = shortcut?.let { launch ->
+    val session = launch?.let {
         ShortcutSession(
             scope = graph.shortcutScope,
-            shortcut = launch,
+            launch = launch,
             devices = graph.deviceStoreState,
             reload = { graph.retryDeviceLoad().join() },
             execute = { direction, request ->
@@ -183,7 +182,7 @@ private class ShortcutViewModel(
                 }
             },
             registerRequest = { device, job, opId ->
-                graph.registerClipboardRequest(device, launch.direction, job, opId)
+                graph.registerClipboardRequest(device, launch.shortcut.direction, job, opId)
             },
             promote = { graph.transferForegroundController.promoteForBackgroundHandoff(it, "shortcut_handoff") },
             reportBackground = graph::reportClipboardCompletion,

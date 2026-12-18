@@ -13,14 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,24 +87,7 @@ internal fun ShortcutEditor(
     }
 
     ShortcutPreview(bitmap, LocalContext.current.shortcutLabel(shortcut, deviceName, style), direction, missing)
-    OutlinedTextField(
-        value = name,
-        onValueChange = {
-            if (it.codePointCount(0, it.length) <= MAX_LABEL_LENGTH) name = it.replace('\n', ' ')
-        },
-        label = { Text(stringResource(R.string.shortcut_name)) },
-        placeholder = { Text(defaultLabel) },
-        trailingIcon = if (name.isEmpty()) null else {
-            {
-                IconButton(onClick = { name = "" }, enabled = !busy) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.common_clear))
-                }
-            }
-        },
-        enabled = !busy,
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    ShortcutNameField(name, R.string.shortcut_name, defaultLabel, MAX_LABEL_LENGTH, !busy) { name = it }
     ColorChoices(rgb, { rgb = it }, showHex, { showHex = it }, enabled = !busy)
     ArtworkChoices(
         selected = style.artwork,
