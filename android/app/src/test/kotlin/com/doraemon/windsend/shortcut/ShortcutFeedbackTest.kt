@@ -22,6 +22,7 @@ import com.doraemon.windsend.transfer.DownloadClipboard
 import com.doraemon.windsend.transfer.DownloadClipboardResult
 import com.doraemon.windsend.transfer.DownloadPublication
 import com.doraemon.windsend.transfer.TransferDirection
+import com.doraemon.windsend.transfer.TransferFailureKind
 import com.doraemon.windsend.transfer.TransferOutcome
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -107,6 +108,17 @@ class ShortcutFeedbackTest {
         assertNull(failed.localCopySource)
         assertEquals(ShortcutStatus.FAILURE, failed.feedback().status)
         assertEquals(ShortcutPresentation.INTERACTIVE, failed.feedback().presentation)
+    }
+
+    @Test
+    fun anOccupiedFileSlotIsAnInteractiveNoticeForBothDirections() {
+        for (direction in TransferDirection.entries) {
+            val rejected = TransferOutcome.Failed("id", "Home", direction, TransferFailureKind.DEVICE_BUSY_LOCAL)
+            val feedback = ClipboardOutcome.TransferFailed(rejected).feedback()
+            assertEquals(ShortcutStatus.BUSY, feedback.status)
+            assertEquals(ShortcutPresentation.INTERACTIVE, feedback.presentation)
+            assertNull(feedback.fileActions)
+        }
     }
 
     @Test

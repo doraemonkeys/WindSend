@@ -86,6 +86,7 @@
     <string name="clipboard_unchanged">Clipboard unchanged</string>
     <string name="shortcut_upload_failed">Couldn’t send clipboard</string>
     <string name="shortcut_download_failed">Couldn’t get clipboard</string>
+    <string name="shortcut_transfer_not_started">The new transfer didn’t start. Open WindSend to check progress or cancel the current transfer.</string>
     <string name="shortcut_notice">Clipboard and files</string>
     <string name="shortcut_background">Transfer continuing in the background</string>
     <string name="shortcut_no_devices">Open WindSend to pair a device first.</string>

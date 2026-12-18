@@ -10,10 +10,11 @@ import com.doraemon.windsend.io.SaveDirectoryConfig
 import com.doraemon.windsend.platform.RemoteClip
 import com.doraemon.windsend.platform.UserErrorMessageMapper
 import com.doraemon.windsend.transfer.CompletedTransfer
+import com.doraemon.windsend.transfer.TransferFailureKind
 import com.doraemon.windsend.transfer.summary
 
 internal enum class ShortcutPresentation { BRIEF, EMPTY_NOTICE, FILE_ACTIONS, INTERACTIVE }
-internal enum class ShortcutStatus { SUCCESS, FAILURE, NOTICE, EMPTY }
+internal enum class ShortcutStatus { SUCCESS, FAILURE, BUSY, NOTICE, EMPTY }
 
 internal class ShortcutFeedback(
     private val result: ClipboardOutcome,
@@ -22,7 +23,11 @@ internal class ShortcutFeedback(
     val status = when (result) {
         ClipboardOutcome.Pushed -> ShortcutStatus.SUCCESS
         ClipboardOutcome.EmptyLocal -> ShortcutStatus.EMPTY
-        is ClipboardOutcome.Failure -> ShortcutStatus.FAILURE
+        is ClipboardOutcome.Error -> ShortcutStatus.FAILURE
+        is ClipboardOutcome.TransferFailed -> when (result.outcome.failureKind) {
+            TransferFailureKind.DEVICE_BUSY_LOCAL -> ShortcutStatus.BUSY
+            else -> ShortcutStatus.FAILURE
+        }
         is ClipboardOutcome.Reply -> when (val receipt = result.receipt) {
             ClipboardReceipt.Empty -> ShortcutStatus.EMPTY
             is ClipboardReceipt.Echo -> ShortcutStatus.NOTICE
@@ -51,11 +56,10 @@ internal class ShortcutFeedback(
 
     // Always render the overlay card so every OEM/ROM shows a clear completion mark;
     // saved files needing a local copy decision stay open until the user acts.
-    val presentation = when {
-        status == ShortcutStatus.FAILURE || status == ShortcutStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
-        status == ShortcutStatus.EMPTY -> ShortcutPresentation.EMPTY_NOTICE
-        fileActions != null -> ShortcutPresentation.FILE_ACTIONS
-        else -> ShortcutPresentation.BRIEF
+    val presentation = when (status) {
+        ShortcutStatus.BUSY, ShortcutStatus.FAILURE, ShortcutStatus.NOTICE -> ShortcutPresentation.INTERACTIVE
+        ShortcutStatus.EMPTY -> ShortcutPresentation.EMPTY_NOTICE
+        ShortcutStatus.SUCCESS -> if (fileActions != null) ShortcutPresentation.FILE_ACTIONS else ShortcutPresentation.BRIEF
     }
 
     fun message(resources: Resources): String = when (result) {

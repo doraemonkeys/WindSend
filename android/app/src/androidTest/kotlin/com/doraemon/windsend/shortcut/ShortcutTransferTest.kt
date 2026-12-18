@@ -14,22 +14,17 @@ import android.net.Uri
 import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.IntentCompat
-import androidx.core.net.toUri
 import androidx.test.platform.app.InstrumentationRegistry
 import com.doraemon.windsend.MainActivity
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryTextContent
-import com.doraemon.windsend.protocol.PathType
 import com.doraemon.windsend.protocol.RouteAction
-import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.sync.SelectionDevice
 import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
 import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -109,6 +104,18 @@ class ShortcutTransferTest {
         assertEquals(saved, clipboardItem().uri)
         assertEquals(requests, peer.downloadRequests)
         assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+    }
+
+    @Test
+    fun backDuringFileTransferStillCancelsWithoutBackgroundDelivery() = withShortcutDevice {
+        val fetch = pausedDownload { opId ->
+            assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            event(opId, "shortcut.cancelled")
+        }
+        event(fetch, "transfer.cancelled")
+        awaitHome()
+        assertTrue(events(fetch, "shortcut.handed_off").isEmpty())
+        assertTrue(events(fetch, "completion.routed").isEmpty())
     }
 
     @Test
@@ -337,41 +344,6 @@ class ShortcutTransferTest {
         assertTrue(graph.copyRecovery.items.none { it.target.opId == fetch })
     }
 
-    private fun ShortcutDevice.offerFile() {
-        peer.downloadableFiles[FILE_PATH] = fileBytes
-        peer.clipboardFiles.set(listOf(RouteTransferInfo(FILE_PATH, fileBytes.size.toLong(), PathType.FILE)))
-    }
-
-    // Hold the actual TLS response while the user acts. Network timing and emulator speed must
-    // not decide which side of the clipboard write or ownership change the test exercises.
-    private suspend fun ShortcutDevice.pausedDownload(during: suspend (String) -> Unit): String {
-        offerFile()
-        val requested = CompletableDeferred<Unit>()
-        val release = CountDownLatch(1)
-        peer.beforeNextFilePart.set {
-            requested.complete(Unit)
-            check(release.await(ShortcutDevice.TIMEOUT_MS, TimeUnit.MILLISECONDS))
-        }
-        try {
-            val opId = launch(DOWNLOAD)
-            withTimeout(ShortcutDevice.TIMEOUT_MS) { requested.await() }
-            event(opId, "shortcut.transfer")
-            during(opId)
-            return opId
-        } finally {
-            release.countDown()
-        }
-    }
-
-    private suspend fun ShortcutDevice.verifySaved(opId: String, expected: ByteArray): Uri {
-        val entry = history(opId)
-        assertEquals(HistoryDirection.INCOMING, entry.direction)
-        val uri = checkNotNull(entry.filesPayload.items.single().locationUri).toUri()
-        val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
-        assertArrayEquals(expected, bytes)
-        return uri
-    }
-
     // Intercept only at the boundary to the external viewer/chooser. Test the actual button,
     // URI and permission grant without depending on another installed app or sending a share.
     private suspend fun ShortcutDevice.fileAction(host: Class<out Activity>, label: Int): Intent {
@@ -409,8 +381,5 @@ class ShortcutTransferTest {
 
     private companion object {
         const val PROTECTED_TEXT = "protected during background download"
-        const val FILE_PATH = "/desktop/shortcut.bin"
-        // An unaligned binary payload exposes truncation and text conversion.
-        val fileBytes = ByteArray(32 * 1024 + 1) { it.toByte() }
     }
 }

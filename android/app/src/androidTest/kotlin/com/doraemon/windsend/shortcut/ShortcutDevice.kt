@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Build
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
@@ -13,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.net.toUri
 import androidx.core.view.descendants
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,16 +25,24 @@ import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.data.DeviceStoreState
 import com.doraemon.windsend.diagnostics.DiagnosticEvent
+import com.doraemon.windsend.history.HistoryDirection
 import com.doraemon.windsend.history.HistoryQuery
+import com.doraemon.windsend.protocol.PathType
+import com.doraemon.windsend.protocol.RouteTransferInfo
 import com.doraemon.windsend.protocol.client.MockWindSendTlsServer
 import com.doraemon.windsend.protocol.device.DeviceEndpoint
 import com.doraemon.windsend.protocol.tls.TestCertificateAuthority
 import com.doraemon.windsend.transfer.TransferDirection
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 
@@ -101,14 +111,19 @@ internal class ShortcutDevice(
         clipboard.setPrimaryClip(ClipData.newPlainText("test", text))
     }
 
-    suspend fun launch(direction: TransferDirection): String {
-        val shortcut = ClipboardShortcut(direction, ShortcutTarget.Device(deviceId))
+    suspend fun launch(direction: TransferDirection) =
+        launch(ShortcutLaunch.Launcher(ClipboardShortcut(direction, ShortcutTarget.Device(deviceId))))
+
+    suspend fun launchTile(direction: TransferDirection) = launch(ShortcutLaunch.QuickSettings(direction))
+
+    private suspend fun launch(entry: ShortcutLaunch): String {
+        val target = (entry.shortcut.target as? ShortcutTarget.Device)?.id
         fun launches() = graph.diagnostics.recentEvents().filter {
-            it.event == "shortcut.resolve" && it.deviceId == deviceId
+            it.event == "shortcut.resolve" && it.deviceId == target && it.fields["source"] == entry.requestKind
         }
         val previous = launches().mapTo(mutableSetOf()) { it.opId }
-        context.startActivity(ShortcutLaunch.Launcher(shortcut).intent(context))
-        return await("launch $direction") { launches().firstOrNull { it.opId !in previous }?.opId }
+        context.startActivity(entry.intent(context))
+        return await(entry.shortcut.id) { launches().firstOrNull { it.opId !in previous }?.opId }
     }
 
     fun events(opId: String, name: String) =
@@ -122,6 +137,49 @@ internal class ShortcutDevice(
         assertEquals("shortcut", result.fields["destination"])
         assertEquals(outcome, result.fields["outcome"])
         assertEquals(write, result.fields["localWriteResult"])
+    }
+
+    // An unaligned binary payload exposes truncation and text conversion.
+    val fileBytes by lazy { ByteArray(32 * 1024 + 1) { it.toByte() } }
+
+    fun offerFile() {
+        // MediaStore has a limited number of suffixes for repeated downloads of the same name.
+        val path = "/desktop/shortcut-${peer.port}.bin"
+        peer.downloadableFiles[path] = fileBytes
+        peer.clipboardFiles.set(listOf(RouteTransferInfo(path, fileBytes.size.toLong(), PathType.FILE)))
+    }
+
+    suspend fun pausedDownload(during: suspend (String) -> Unit): String =
+        pausedDownload({ launch(TransferDirection.DOWNLOAD) }, during)
+
+    // Hold the actual TLS response while the user acts. Network timing and emulator speed must
+    // not decide which side of the clipboard write or ownership change the test exercises.
+    suspend fun pausedDownload(start: suspend () -> String, during: suspend (String) -> Unit): String {
+        offerFile()
+        val requested = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        peer.beforeNextFilePart.set {
+            requested.complete(Unit)
+            check(release.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        }
+        try {
+            val opId = start()
+            withTimeout(TIMEOUT_MS) { requested.await() }
+            event(opId, "shortcut.transfer")
+            during(opId)
+            return opId
+        } finally {
+            release.countDown()
+        }
+    }
+
+    suspend fun verifySaved(opId: String, expected: ByteArray): Uri {
+        val entry = history(opId)
+        assertEquals(HistoryDirection.INCOMING, entry.direction)
+        val uri = checkNotNull(entry.filesPayload.items.single().locationUri).toUri()
+        val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+        assertArrayEquals(expected, bytes)
+        return uri
     }
 
     suspend fun history(opId: String) = await("history for $opId") {

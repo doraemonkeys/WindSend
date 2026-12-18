@@ -84,6 +84,7 @@
     <string name="clipboard_unchanged">剪贴板内容未改变</string>
     <string name="shortcut_upload_failed">推送失败</string>
     <string name="shortcut_download_failed">获取失败</string>
+    <string name="shortcut_transfer_not_started">本次传输未开始。可打开 WindSend 查看进度或取消当前传输。</string>
     <string name="shortcut_notice">接收结果</string>
     <string name="shortcut_background">传输已转入后台</string>
     <string name="shortcut_no_devices">请先打开 WindSend 配对设备。</string>

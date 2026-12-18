@@ -11,6 +11,8 @@ import androidx.test.runner.lifecycle.Stage
 import com.doraemon.windsend.R
 import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.protocol.RouteAction
+import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
+import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -23,7 +25,7 @@ class ClipboardTileTest {
     private val both = TileAppearances(send, receive)
 
     @Test
-    fun systemTilesTransferTheClipboardOnceInEachDirection() = withSystemTiles(TileAppearances(upload = send)) { tiles ->
+    fun systemTilesExchangeTextAndPreserveAnOverlappingDownload() = withSystemTiles(TileAppearances(upload = send)) { tiles ->
         val diagnostics = (context.applicationContext as WindSendApplication).appGraph.diagnostics
 
         suspend fun tap(label: String): String {
@@ -59,6 +61,11 @@ class ClipboardTileTest {
         assertEquals(remote, clipboardItem().text.toString())
         assertEquals(1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
         assertEquals(1, peer.receivedActions.count { it == RouteAction.COPY })
+
+        val fetch = pausedDownload(start = { tap(receive.name) }) { previous ->
+            sendWhileDownloading(previous) { tap(send.name) }
+        }
+        verifyBackgroundDownload(fetch)
     }
 
     @Test
@@ -93,6 +100,62 @@ class ClipboardTileTest {
             instrumentation.uiAutomation.rootInActiveWindow?.findButton(context.getString(R.string.tile_menu))
         }
         assertEquals(TileAppearances(), tiles.load())
+    }
+
+    // Exercise the production task flags without changing the system tile layout between cases.
+    @Test
+    fun sendingTextFromATilePreservesALauncherDownload() = withShortcutDevice {
+        val fetch = pausedDownload { previous -> sendWhileDownloading(previous) { launchTile(UPLOAD) } }
+        verifyBackgroundDownload(fetch)
+    }
+
+    @Test
+    fun sendingTextFromATilePreservesTheDownloadTileTransfer() = withShortcutDevice {
+        val fetch = pausedDownload(start = { launchTile(DOWNLOAD) }) { previous ->
+            sendWhileDownloading(previous) { launchTile(UPLOAD) }
+        }
+        verifyBackgroundDownload(fetch)
+    }
+
+    @Test
+    fun launchingAShortcutPreservesTheDownloadTileTransfer() = withShortcutDevice {
+        val fetch = pausedDownload(start = { launchTile(DOWNLOAD) }) { previous ->
+            sendWhileDownloading(previous) { launch(UPLOAD) }
+        }
+        verifyBackgroundDownload(fetch)
+    }
+
+    @Test
+    fun repeatingTheDownloadTileExplainsTheConflictWithoutRestartingTheFile() = withShortcutDevice {
+        val fetch = pausedDownload(start = { launchTile(DOWNLOAD) }) { previous ->
+            val second = launchTile(DOWNLOAD)
+            event(previous, "shortcut.handed_off")
+            event(second, "transfer.rejected.device_busy")
+            click(ClipboardShortcutActivity::class.java, R.string.common_close, R.string.common_retry, R.string.share_open_app)
+            awaitHome()
+        }
+        verifyBackgroundDownload(fetch)
+    }
+
+    private suspend fun ShortcutDevice.sendWhileDownloading(previous: String, pushText: suspend () -> String) {
+        val pushes = peer.receivedActions.count { it == RouteAction.PASTE_TEXT }
+        val text = "Send during a download"
+        copyText(text)
+        val push = pushText()
+        event(previous, "shortcut.handed_off")
+        finished(push, "pushed")
+        assertEquals(text, peer.clipboardText.get())
+        assertEquals(pushes + 1, peer.receivedActions.count { it == RouteAction.PASTE_TEXT })
+    }
+
+    private suspend fun ShortcutDevice.verifyBackgroundDownload(fetch: String) {
+        val id = checkNotNull(event(fetch, "shortcut.transfer").fields["transferId"])
+        assertEquals(id, event(fetch, "completion.routed").fields["transferId"])
+        verifySaved(fetch, fileBytes)
+        assertEquals(1, peer.receivedActions.count { it == RouteAction.DOWNLOAD })
+        assertEquals(1, events(fetch, "completion.routed").size)
+        assertTrue(events(fetch, "shortcut.cancelled").isEmpty())
+        assertTrue(events(fetch, "shortcut.finished").isEmpty())
     }
 
     private suspend fun ShortcutDevice.longPress(label: Int) {

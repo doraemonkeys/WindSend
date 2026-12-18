@@ -259,13 +259,83 @@ class ShortcutSessionTest {
         assertTrue(routed.isEmpty())
         accepted = true
         assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.USER_REQUEST))
-        session.close()
+        session.releaseWindow()
         assertEquals(HandoffResult.NOT_RUNNING, session.handoff(HandoffTrigger.USER_REQUEST))
         yield()
         assertTransferHandoff(session, "transfer")
         assertFalse(cancelled)
         assertEquals(listOf(handle.transferId), routed)
         assertEquals(ShortcutState.Background, session.state.value)
+    }
+
+    @Test
+    fun removingAWindowDuringDeviceLoadingCannotTriggerAnAutomaticPushLater() = runTest {
+        devices.value = DeviceStoreState.Loading
+        val session = session()
+        session.focusChanged(true)
+        yield()
+        assertEquals(HandoffResult.NOT_RUNNING, session.releaseWindow())
+        devices.value = DeviceStoreState.Ready(listOf(desktop))
+        session.focusChanged(true)
+        yield()
+        assertEquals(ShortcutState.Closed, session.state.value)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    fun windowRemovalHandsAnActiveFileToTheApplicationExactlyOnce() = runTest {
+        accepted = true
+        val session = session { ClipboardActionResult.Transfer(owner) }
+        session.focusChanged(true)
+        yield()
+        assertEquals(HandoffResult.PROTECTED, session.releaseWindow())
+        assertEquals(HandoffResult.NOT_RUNNING, session.releaseWindow())
+        session.cancel()
+        yield()
+        assertFalse(cancelled)
+        assertEquals(ShortcutState.Background, session.state.value)
+        assertEquals(listOf(handle.transferId), routed)
+        assertTransferHandoff(session, "transfer")
+        val event = diagnostics.recentEvents().single { it.event == "shortcut.background" }
+        assertEquals("WINDOW_CLEARED", event.fields["trigger"])
+    }
+
+    @Test
+    fun forcedRemovalStillRoutesALateFileWhenServiceProtectionFails() = runTest {
+        val reply = CompletableDeferred<ClipboardActionResult>()
+        val session = session(direct) { reply.await() }
+        session.focusChanged(true)
+        yield()
+        assertEquals(HandoffResult.UNPROTECTED, session.releaseWindow())
+        assertTrue(backgroundVisible)
+        reply.complete(ClipboardActionResult.Transfer(owner))
+        yield()
+        assertFalse(backgroundVisible)
+        assertFalse(cancelled)
+        assertEquals(listOf(handle.transferId), routed)
+        assertTrue(backgroundResults.isEmpty())
+    }
+
+    @Test
+    fun replacingAPendingTextPushDoesNotDropOrRepeatEitherTap() = runTest {
+        val firstReply = CompletableDeferred<ClipboardActionResult>()
+        val first = session { firstReply.await() }
+        first.focusChanged(true)
+        yield()
+        accepted = true
+        assertEquals(HandoffResult.PROTECTED, first.releaseWindow())
+        now++
+        val second = session()
+        second.focusChanged(true)
+        yield()
+        assertEquals(ShortcutState.Finished(desktop, ClipboardOutcome.Pushed), second.state.value)
+        second.releaseWindow()
+        firstReply.complete(ClipboardActionResult.Pushed)
+        yield()
+        assertEquals(listOf(10L, 11L), actions.map { it.second.requestedAtMillis })
+        assertEquals(ClipboardOutcome.Pushed, backgroundResults.single().result)
+        assertEquals(ShortcutState.Background, first.state.value)
+        assertEquals(ShortcutState.Closed, second.state.value)
     }
 
     @Test
@@ -290,7 +360,8 @@ class ShortcutSessionTest {
         val session = session { ClipboardActionResult.Transfer(owner) }
         session.focusChanged(true)
         yield()
-        session.close()
+        session.cancel()
+        assertEquals(HandoffResult.NOT_RUNNING, session.releaseWindow())
         assertTrue(cancelled)
         outcome.complete(TransferOutcome.Cancelled(desktop.id, desktop.name, TransferDirection.UPLOAD))
         yield()
@@ -404,7 +475,7 @@ class ShortcutSessionTest {
         assertEquals(HandoffResult.PROTECTED, session.handoff(HandoffTrigger.WINDOW_LEAVING))
         assertTrue(backgroundVisible)
         assertEquals(1, protected)
-        session.close()
+        session.releaseWindow()
         reply.complete(ClipboardActionResult.Transfer(owner))
         yield()
         assertFalse(backgroundVisible)
@@ -419,7 +490,8 @@ class ShortcutSessionTest {
     fun explicitCancellationDoesNotHandOffANonCooperativeLateTransfer() = runTest {
         lateinit var session: ShortcutSession
         session = session(direct) {
-            session.close()
+            session.cancel()
+            session.releaseWindow()
             ClipboardActionResult.Transfer(owner)
         }
         session.focusChanged(true)
@@ -441,7 +513,7 @@ class ShortcutSessionTest {
         assertFalse(backgroundVisible)
         assertEquals(HandoffResult.UNPROTECTED, session.handoff(HandoffTrigger.WINDOW_LEAVING))
         assertTrue(backgroundVisible)
-        session.close()
+        session.releaseWindow()
         reply.complete(ClipboardActionResult.Pushed)
         yield()
         assertEquals(ClipboardOutcome.Pushed, backgroundResults.single().result)

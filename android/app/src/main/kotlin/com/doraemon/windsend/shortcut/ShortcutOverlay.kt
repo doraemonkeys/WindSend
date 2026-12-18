@@ -134,6 +134,12 @@ internal fun ShortcutOverlay(
                                 Title(stringResource(R.string.shortcut_notice))
                                 Detail(message)
                             }
+                            ShortcutStatus.BUSY -> {
+                                Title(message)
+                                Detail(stringResource(R.string.shortcut_transfer_not_started))
+                                TextButton(onClick = onOpenApp) { Text(stringResource(R.string.share_open_app)) }
+                                Actions(R.string.common_retry, onRetry, onDismiss)
+                            }
                             ShortcutStatus.FAILURE -> {
                                 Title(stringResource(if (upload) R.string.shortcut_upload_failed else R.string.shortcut_download_failed))
                                 Detail(state.device.name)
@@ -218,7 +224,8 @@ private fun ResultMark(status: ShortcutStatus) {
     val (background, glyph) = when (status) {
         ShortcutStatus.SUCCESS -> SuccessGreen to Icons.Outlined.Check
         ShortcutStatus.FAILURE -> MaterialTheme.colorScheme.error to Icons.Outlined.Close
-        ShortcutStatus.NOTICE, ShortcutStatus.EMPTY -> MaterialTheme.colorScheme.primary to Icons.Outlined.Info
+        ShortcutStatus.BUSY, ShortcutStatus.NOTICE, ShortcutStatus.EMPTY ->
+            MaterialTheme.colorScheme.primary to Icons.Outlined.Info
     }
     val scale = remember(status) { Animatable(0.6f) }
     LaunchedEffect(scale) { scale.animateTo(1f, tween(RESULT_ANIMATION_MS)) }

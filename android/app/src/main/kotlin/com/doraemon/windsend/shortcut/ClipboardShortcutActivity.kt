@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -42,7 +43,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
         val factory = viewModelFactory {
             initializer {
                 val launch = if (savedInstanceState == null) ShortcutLaunch.parse(intent) else null
-                ShortcutViewModel(graph, launch)
+                ShortcutViewModel(graph, launch, applicationContext::warnBackgroundUnavailable)
             }
         }
         session = ViewModelProvider.create(this, factory)[ShortcutViewModel::class].session ?: return finish()
@@ -103,8 +104,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
                         onDismiss = ::dismiss,
                         onOpenApp = {
                             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            session.close()
-                            finish()
+                            dismiss()
                         },
                     )
                 }
@@ -141,7 +141,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
     }
 
     private fun dismiss() {
-        session.close()
+        session.cancel()
         finish()
     }
 
@@ -151,7 +151,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
         when (session.handoff(trigger)) {
             HandoffResult.KEEP_OPEN -> return toast(R.string.share_background_handoff_failed)
             HandoffResult.NOT_RUNNING -> return
-            HandoffResult.UNPROTECTED -> toast(R.string.shortcut_background_unavailable)
+            HandoffResult.UNPROTECTED -> warnBackgroundUnavailable()
             HandoffResult.PROTECTED -> if (trigger == HandoffTrigger.USER_REQUEST) toast(R.string.shortcut_background)
         }
         finish()
@@ -165,9 +165,13 @@ class ClipboardShortcutActivity : ComponentActivity() {
     }
 }
 
+private fun Context.warnBackgroundUnavailable() =
+    Toast.makeText(this, R.string.shortcut_background_unavailable, Toast.LENGTH_SHORT).show()
+
 private class ShortcutViewModel(
     graph: AppGraph,
     launch: ShortcutLaunch?,
+    private val onUnprotected: () -> Unit,
 ) : ViewModel() {
     val session = launch?.let {
         ShortcutSession(
@@ -191,6 +195,6 @@ private class ShortcutViewModel(
     }
 
     override fun onCleared() {
-        session?.close()
+        if (session?.releaseWindow() == HandoffResult.UNPROTECTED) onUnprotected()
     }
 }

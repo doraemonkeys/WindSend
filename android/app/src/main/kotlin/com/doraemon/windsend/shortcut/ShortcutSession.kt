@@ -70,7 +70,7 @@ internal fun ShortcutTarget.resolve(snapshot: DeviceStoreState.Settled): Shortcu
     }
 }
 
-internal enum class HandoffTrigger { USER_REQUEST, WINDOW_LEAVING }
+internal enum class HandoffTrigger { USER_REQUEST, WINDOW_LEAVING, WINDOW_CLEARED }
 internal enum class HandoffResult { PROTECTED, UNPROTECTED, KEEP_OPEN, NOT_RUNNING }
 
 // Cancelling the shortcut's waiter must not report cancellation of the independent transfer.
@@ -321,12 +321,10 @@ internal class ShortcutSession(
             is ShortcutState.Transferring -> "transfer" to promote(state.owner.handle.transferId)
             else -> return HandoffResult.NOT_RUNNING
         }
-        // A voluntary request can be refused. Home or a locked screen can take the
-        // window away regardless of whether the system accepted the service start.
-        val result = when {
-            accepted -> HandoffResult.PROTECTED
-            trigger == HandoffTrigger.WINDOW_LEAVING -> HandoffResult.UNPROTECTED
-            else -> HandoffResult.KEEP_OPEN
+        // Only a voluntary handoff can keep the window if Android denies service protection.
+        val result = if (accepted) HandoffResult.PROTECTED else when (trigger) {
+            HandoffTrigger.USER_REQUEST -> HandoffResult.KEEP_OPEN
+            HandoffTrigger.WINDOW_LEAVING, HandoffTrigger.WINDOW_CLEARED -> HandoffResult.UNPROTECTED
         }
         diagnostics.record(
             level = if (accepted) DiagnosticLevel.INFO else DiagnosticLevel.WARN,
@@ -348,15 +346,27 @@ internal class ShortcutSession(
         return result
     }
 
-    fun close() {
-        val previous = current.view
-        if (previous == ShortcutState.Closed || previous == ShortcutState.Background) return
+    // CLEAR_TASK can finish the old window without a leave hint or a non-finishing stop.
+    // Only work already authorized and started in the focused window may outlive it.
+    fun releaseWindow(): HandoffResult {
+        val result = handoff(HandoffTrigger.WINDOW_CLEARED)
+        if (result == HandoffResult.NOT_RUNNING) discardWindow()
+        return result
+    }
+
+    fun cancel() {
+        val transfer = current.view as? ShortcutState.Transferring
+        discardWindow()
+        transfer?.owner?.let { owner ->
+            owner.claimCompletion()
+            owner.handle.cancel()
+        }
+    }
+
+    private fun discardWindow() {
+        if (current.view == ShortcutState.Closed || current.view == ShortcutState.Background) return
         current = SessionStep.Showing(current.opId, ShortcutState.Closed)
         recovery?.cancel()
         job?.cancel()
-        if (previous is ShortcutState.Transferring) {
-            previous.owner.claimCompletion()
-            previous.owner.handle.cancel()
-        }
     }
 }
