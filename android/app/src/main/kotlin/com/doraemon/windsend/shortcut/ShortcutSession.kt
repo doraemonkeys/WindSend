@@ -148,7 +148,10 @@ internal class ShortcutSession(
     val shortcut get() = launch.shortcut
     private val focused = MutableStateFlow(false)
     val sessionId = diagnostics.nextOperationId()
-    val launchOpId = (launch as? ShortcutLaunch.ServiceTile)?.clickOpId ?: diagnostics.nextOperationId()
+    val launchOpId = when (launch) {
+        is ShortcutLaunch.Launcher -> diagnostics.nextOperationId()
+        is ShortcutLaunch.TileClick -> launch.clickOpId
+    }
     private val visible = MutableStateFlow<ShortcutState>(ShortcutState.Opening)
     val state = visible.asStateFlow()
     private var current: SessionStep = SessionStep.Showing(launchOpId, ShortcutState.Opening)
@@ -215,7 +218,6 @@ internal class ShortcutSession(
                 put("source", launch.requestKind)
                 put("direction", shortcut.direction.name)
                 put("trigger", trigger.label)
-                if (launch is ShortcutLaunch.QuickSettings) put("dispatch", launch.dispatch)
             },
         )
         current = SessionStep.Showing(trace.opId, ShortcutState.Opening)

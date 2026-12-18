@@ -105,6 +105,14 @@
             android:name=".transfer.TransferCancelReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".shortcut.TilePackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Both actions are stateless. Opening the shade alone need not start WindSend. -->
         <service
             android:name=".shortcut.UploadTileService"

@@ -16,6 +16,7 @@ import com.doraemon.windsend.protocol.RouteAction
 import com.doraemon.windsend.transfer.TransferDirection.DOWNLOAD
 import com.doraemon.windsend.transfer.TransferDirection.UPLOAD
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,11 +39,9 @@ class ClipboardTileTest {
                     it.event == "shortcut.resolve" && it.fields["source"] == "quick_settings_tile" && it.opId !in previous
                 }?.opId
             }
-            // A warm service can hide a regression back to waiting for a rebind on every cold tap.
+            // Even a warm tap must pass through onClick. A cached activity token breaks after force-stop.
             val serviceClicks = diagnostics.recentEvents().filter { it.event == "tiles.service_click" && it.opId !in previous }
-            val direct = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            assertEquals(if (direct) emptyList() else listOf(opId), serviceClicks.map { it.opId })
-            assertEquals(if (direct) "activity" else "service", event(opId, "shortcut.resolve").fields["dispatch"])
+            assertEquals(listOf(opId), serviceClicks.map { it.opId })
             assertEquals("QUICK_SETTINGS", event(opId, "first_frame.pre_draw").fields["entry"])
             return opId
         }
@@ -206,14 +205,20 @@ class ClipboardTileTest {
 
     private suspend fun ShortcutDevice.systemTile(label: String): AccessibilityNodeInfo {
         val ui = instrumentation.uiAutomation
-        // WindSend regains focus before System UI finishes collapsing the previous shade.
+        fun expand() = assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS))
         ui.waitForIdle(SHADE_IDLE_MS, ShortcutDevice.TIMEOUT_MS)
-        assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS))
+        expand()
         return await(label) {
             // Compact tiles can change their content description without replacing the cached accessibility node.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ui.clearCache()
-            // The open editor also contains clickable previews with the exact same labels.
-            ui.rootInActiveWindow?.takeUnless { it.packageName == context.packageName }?.findButton(label)
+            val root = ui.rootInActiveWindow ?: return@await null
+            if (root.packageName != context.packageName) return@await root.findButton(label)
+
+            // A previous long-press collapse can finish after System UI accepts expand(). Only
+            // reopen the shade if WindSend still has focus. Never retry the actual tile click.
+            delay(SHADE_IDLE_MS)
+            if (ui.rootInActiveWindow?.packageName == context.packageName) expand()
+            null
         }
     }
 

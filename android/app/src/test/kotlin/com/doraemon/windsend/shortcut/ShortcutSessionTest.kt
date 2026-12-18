@@ -105,9 +105,9 @@ class ShortcutSessionTest {
     }
 
     @Test
-    fun serviceClickIdentifiesOnlyTheFirstAttemptEvenAfterSelectionAndRetry() = runTest {
+    fun tileClickIdentifiesOnlyTheFirstAttemptEvenAfterSelectionAndRetry() = runTest {
         devices.value = DeviceStoreState.Ready(listOf(desktop, other))
-        val click = ShortcutLaunch.ServiceTile(TransferDirection.UPLOAD, "click-1")
+        val click = ShortcutLaunch.TileClick(TransferDirection.UPLOAD, "click-1")
         val session = session(click) {
             if (actions.size == 1) throw IOException("offline")
             ClipboardActionResult.Pushed
@@ -122,7 +122,7 @@ class ShortcutSessionTest {
         val events = diagnostics.recentEvents().filter { it.sessionId == session.sessionId }
         val attempts = events.filter { it.event == "shortcut.resolve" }
         assertEquals(listOf("tap", "selection", "retry"), attempts.map { it.fields["trigger"] })
-        assertTrue(attempts.all { it.fields["dispatch"] == "service" && it.fields["source"] == "quick_settings_tile" })
+        assertTrue(attempts.all { it.fields["source"] == "quick_settings_tile" })
         assertEquals(click.clickOpId, session.launchOpId)
         assertEquals(click.clickOpId, attempts.first().opId)
         assertEquals(3, attempts.map { checkNotNull(it.opId) }.distinct().size)
@@ -132,14 +132,15 @@ class ShortcutSessionTest {
     }
 
     @Test
-    fun repeatedDirectTapsAndLauncherStartIndependentTraces() = runTest {
-        val tile = ShortcutLaunch.DirectTile(TransferDirection.UPLOAD)
-        val sessions = listOf(tile, tile, automatic).map { launch ->
+    fun repeatedTileTapsAndLauncherStartIndependentTraces() = runTest {
+        val clicks = listOf("first", "second").map { ShortcutLaunch.TileClick(TransferDirection.UPLOAD, it) }
+        val sessions = (clicks + automatic).map { launch ->
             session(launch).also { it.focusChanged(true) }
         }
         yield()
         val attempts = diagnostics.recentEvents().filter { it.event == "shortcut.resolve" }
-        assertEquals(listOf("activity", "activity", null), attempts.map { it.fields["dispatch"] })
+        assertEquals(clicks.map { it.clickOpId }, attempts.take(clicks.size).map { it.opId })
+        assertEquals("launcher_shortcut", attempts.last().fields["source"])
         assertEquals(sessions.map { it.launchOpId }, attempts.map { it.opId })
         assertEquals(sessions.map { it.sessionId }, attempts.map { it.sessionId })
         assertEquals(3, attempts.map { it.opId }.distinct().size)
