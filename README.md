@@ -31,7 +31,7 @@ github：[Releases · WindSend](https://github.com/doraemonkeys/WindSend/release
 
 > PC端: 一般可以选择下载 **x64** 的 **Rust** 版本 (⚠️不要下载flutter版本!!!)
 > 
-> 移动端：一般可以选择下载 **WindSend-flutter**-arm64-v8a-release.apk
+> Android 请下载原生通用包 `WindSend-android-native-release.apk`。原生版与旧 Flutter 版可共存，设置不会自动迁移。
 
 
 
@@ -217,12 +217,13 @@ flutter build linux --release
 flutter build macos --release
 ```
 
-在 flutter/wind_send/android/app 目录下创建 key.properties 文件，添加app签名信息与 store.jks 文件路径。
+### Android 原生版
+
+在 `android/app/key.properties` 中配置签名，然后在仓库根目录运行以下命令。仅供本地测试时可加 `--sign-with-debug`。
 
 ```shell
-flutter build apk --split-per-abi --release
+./build_android.sh --native
 ```
-
 
 ### Rust
 

@@ -15,7 +15,7 @@ Native Kotlin + Jetpack Compose Android client rewrite (`applicationId`: `com.do
 **Architecture:**
 - Hot/cold path separation: non-blocking cold start (zero synchronous disk I/O in `Application.onCreate`), structured diagnostics tucked under Settings, and zero-copy `FileChannel` byte-source boundary for `content://` URIs.
 - Toolchain: Gradle 9.5, AGP 9.3, Kotlin 2.4, Jetpack Compose Material 3 (`minSdk = 26`, `compileSdk = 36`).
-- Release packaging: single-source `android/version.properties` (synced by `version.sh`, deterministic SemVer `versionCode` via `android/buildSrc`), fail-fast release signing (`WINDSEND_ANDROID_*` / `android/app/key.properties` / legacy `KEY_*`), universal APK via `./build_android.sh --native` and parallel `build-android-native` job in `.github/workflows/Release.yml`.
+- Release packaging: single-source `android/version.properties` (synced by `version.sh`, deterministic SemVer `versionCode` via `android/buildSrc`), fail-fast release signing (`WINDSEND_ANDROID_*` / `android/app/key.properties` / legacy `KEY_*`), universal APK via `./build_android.sh --native` in `android_native_release.yml` (manual or called by `Release.yml`).
 
 **Key Modules:**
 | Module | Purpose |

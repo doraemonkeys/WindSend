@@ -11,7 +11,6 @@ env:
 
 jobs:
   build-linux:
-    # runs-on: [ubuntu-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -87,8 +86,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         working-directory: flutter/wind_send
         run: flutter pub get
-      # cache flutter build
       - uses: actions/cache@v5
+        if: matrix.os == 'ubuntu-latest'
         with:
           path: |
             flutter/wind_send/build/
@@ -97,62 +96,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-flutter-
 
-      - name: Create Flutter Keystore
-        if: matrix.os == 'ubuntu-latest'
-        run: echo "$SIGNING_KEY" | base64 -d >flutter/wind_send/android/app/key.jks
+      - name: Build Linux archives
         env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-
-      - name: Run Build Script on Ubuntu 22.04
-        if: matrix.os == 'ubuntu-22.04'
-        env:
-          CI_RUNNING: true # for build script
-          COMPATIBLE_SYSTEM: true
-        working-directory: ./
+          CI_RUNNING: true
+          COMPATIBLE_SYSTEM: ${{ matrix.os == 'ubuntu-22.04' }}
         run: |
           chmod +x ./*.sh
           ./build_linux.sh
 
-      - name: Run Build Script
-        if: matrix.os == 'ubuntu-latest'
-        env:
-          CI_RUNNING: true # for build script
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          ALIAS: ${{ secrets.ALIAS }}
-          KEY_PATH: key.jks
-        working-directory: ./
-        run: |
-          chmod +x ./*.sh
-          ./build_linux.sh
-          ./build_android.sh --flutter
-        # generate test zip file
-        # run: |
-        #   mkdir -p ./bin
-        #   echo "Hello, World!" > ./bin/test.txt
-        #   zip -r ./bin/test.zip ./bin/test.txt
-        #   echo "Hello, World!" > ./bin/test.apk
-
-      - name: Archive artifacts on Ubuntu latest
-        if: matrix.os == 'ubuntu-latest'
-        id: build_archive1
+      - name: Archive Linux packages
         uses: actions/upload-artifact@v7
         with:
-          name: WindSend-Archives-ubuntu-latest
-          path: |
-            ./bin/*.zip
-            ./bin/*.apk
-          if-no-files-found: error
-
-      - name: Archive artifacts on Ubuntu 22.04
-        if: matrix.os == 'ubuntu-22.04'
-        id: build_archive2
-        uses: actions/upload-artifact@v7
-        with:
-          name: WindSend-Archives-ubuntu-22.04
-          path: |
-            ./bin/*.zip
-            ./bin/*.apk
+          name: WindSend-Archives-${{ matrix.os }}
+          path: ./bin/*.zip
           if-no-files-found: error
 
   build-windows:
@@ -242,9 +198,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: WindSend-Archives-windows
-          path: |
-            ./bin/*.zip
-            ./bin/*.apk
+          path: ./bin/*.zip
           if-no-files-found: error
   build-macos:
     runs-on: macos-latest
@@ -321,61 +275,12 @@ jobs:
           if-no-files-found: error
 
   build-android-native:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: "17"
-          distribution: "temurin"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-home-cache-cleanup: true
-
-      - name: Create Android Release Keystore
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        run: |
-          if [ -z "$SIGNING_KEY" ]; then
-            echo "Error: SIGNING_KEY secret is empty." >&2
-            exit 1
-          fi
-          echo "$SIGNING_KEY" | base64 -d > "${{ runner.temp }}/windsend-release.jks"
-
-      - name: Build Native Android Release APK
-        env:
-          CI_RUNNING: true
-          WINDSEND_ANDROID_STORE_FILE: ${{ runner.temp }}/windsend-release.jks
-          WINDSEND_ANDROID_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          WINDSEND_ANDROID_KEY_ALIAS: ${{ secrets.ALIAS }}
-          WINDSEND_ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        working-directory: ./
-        run: |
-          chmod +x ./*.sh
-          ./build_android.sh --native
-
-      - name: Cleanup Keystore
-        if: always()
-        run: rm -f "${{ runner.temp }}/windsend-release.jks"
-
-      - name: Archive Native Android APK
-        id: build_archive_android_native
-        uses: actions/upload-artifact@v7
-        with:
-          name: WindSend-Archives-android-native
-          path: ./bin/WindSend-android-native-release.apk
-          if-no-files-found: error
-
-      - name: Archive Native Android R8 Mapping
-        uses: actions/upload-artifact@v7
-        with:
-          name: WindSend-Android-Native-Mapping
-          path: ./bin/WindSend-android-native-release-mapping.txt
-          if-no-files-found: error
+    uses: ./.github/workflows/android_native_release.yml
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+      ALIAS: ${{ secrets.ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
   release:
     needs: [build-linux, build-windows, build-macos, build-android-native]
@@ -386,7 +291,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v7
         with:
-          # name: WindSend-Archives-linux
+          pattern: WindSend-Archives-*
           path: ./Downloaded-Archives
           merge-multiple: true
 
@@ -414,6 +319,6 @@ jobs:
         with:
           files: |
             ./Downloaded-Archives/*.zip
-            ./Downloaded-Archives/*.apk
+            ./Downloaded-Archives/WindSend-android-native-release.apk
             ./Downloaded-Archives/*.dmg
           draft: true

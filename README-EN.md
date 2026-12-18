@@ -31,7 +31,7 @@ github：[Releases · WindSend](https://github.com/doraemonkeys/WindSend/release
 
 > PC: Generally, you can choose to download the **x64 Rust** version (⚠️ Do not download the Flutter version!!!)
 > 
-> Mobile: Generally, you can choose to download WindSend-flutter-arm64-v8a-release.apk
+> On Android, download the universal APK `WindSend-android-native-release.apk`. The native app installs alongside the old Flutter app. Settings don’t transfer automatically.
 
 
 
@@ -206,10 +206,12 @@ flutter build linux --release
 flutter build macos --release
 ```
 
-Create a key.properties file in the flutter/wind_send/android/app directory, add app signing information and store.jks file path.
+### Native Android
+
+Configure signing in `android/app/key.properties`, then run this command from the repository root. For local testing only, you can add `--sign-with-debug`.
 
 ```shell
-flutter build apk --split-per-abi --release
+./build_android.sh --native
 ```
 
 ### Rust
