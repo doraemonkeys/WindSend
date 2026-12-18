@@ -2,6 +2,7 @@ package com.doraemon.windsend.shortcut
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
 import com.doraemon.windsend.WindSendApplication
@@ -27,11 +28,15 @@ class ClipboardTileTest {
             assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS))
             val tile = await(label) { ui.rootInActiveWindow?.findTile(label) }
             assertTrue(tile.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            return await("Quick Settings launch for $label") {
+            val opId = await("Quick Settings launch for $label") {
                 diagnostics.recentEvents().firstOrNull {
                     it.event == "shortcut.resolve" && it.fields["source"] == "quick_settings_tile" && it.opId !in previous
                 }?.opId
             }
+            // A warm service can hide a regression back to waiting for a rebind on every cold tap.
+            val usedService = diagnostics.recentEvents().any { it.event == "tiles.service_click" && it.opId !in previous }
+            assertEquals("Dispatch for $label", Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE, usedService)
+            return opId
         }
 
         // Only change the disposable emulator's layout for the duration of this test.

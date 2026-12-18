@@ -1,6 +1,7 @@
 package com.doraemon.windsend.shortcut
 
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.service.quicksettings.TileService
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
 import androidx.core.service.quicksettings.TileServiceCompat
@@ -37,10 +38,20 @@ abstract class ClipboardTileService(private val direction: TransferDirection) : 
             tile.label = label
             tile.contentDescription = label
             tile.icon = Icon.createWithResource(this@ClipboardTileService, appearance.preset.icon(direction))
+            // System UI can start the focused window even while a dead TileService is waiting to rebind.
+            val directLaunch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                tile.activityLaunchForClick = shortcutActivity().pendingIntent
+                tile.activityLaunchForClick != null
+            } else {
+                false
+            }
             tile.updateTile()
             graph.diagnostics.record(
                 level = DiagnosticLevel.DEBUG, stage = DiagnosticStage.UI, event = "tiles.published",
-                fields = mapOf("direction" to direction.name, "preset" to appearance.preset.key),
+                fields = mapOf(
+                    "direction" to direction.name, "preset" to appearance.preset.key,
+                    "dispatch" to if (directLaunch) "activity" else "service",
+                ),
             )
         }
     }
@@ -50,16 +61,22 @@ abstract class ClipboardTileService(private val direction: TransferDirection) : 
         publication = null
     }
 
+    // Older releases and tiles restored without their PendingIntent still deliver onClick.
     final override fun onClick() {
-        // Either direction can expose private content, even when there's only one paired device.
-        if (isLocked) unlockAndRun(::openShortcut) else openShortcut()
+        val locked = isLocked
+        graph.diagnostics.record(
+            level = DiagnosticLevel.INFO, stage = DiagnosticStage.UI, event = "tiles.service_click",
+            opId = graph.diagnostics.nextOperationId(),
+            fields = mapOf("direction" to direction.name, "locked" to locked.toString()),
+        )
+        if (locked) unlockAndRun(::openShortcut) else openShortcut()
     }
 
-    private fun openShortcut() {
-        // The focused shortcut window owns clipboard access. System UI only dispatches the tap.
+    private fun openShortcut() = TileServiceCompat.startActivityAndCollapse(this, shortcutActivity())
+
+    private fun shortcutActivity(): PendingIntentActivityWrapper {
+        // The action distinguishes directions. Neither a device nor clipboard data is cached by System UI.
         val intent = ShortcutLaunch.QuickSettings(direction).intent(this)
-        // The action distinguishes directions even with the same PendingIntent request code.
-        val activity = PendingIntentActivityWrapper(this, 0, intent, 0, /* isMutable = */ false)
-        TileServiceCompat.startActivityAndCollapse(this, activity)
+        return PendingIntentActivityWrapper(this, 0, intent, 0, /* isMutable = */ false)
     }
 }
