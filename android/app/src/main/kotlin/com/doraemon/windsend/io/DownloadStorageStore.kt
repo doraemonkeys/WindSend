@@ -101,6 +101,7 @@ class DownloadStorageStore(
                     fileName = fileName,
                     mimeType = mimeType,
                     bytes = pngBytes,
+                    opId = opId,
                 )
             } else {
                 writeBytesToLegacyDirectory(
@@ -293,7 +294,7 @@ class DownloadStorageStore(
             }
 
             var actualBucket = entry.bucket
-            var itemUri: Uri? = null
+            var item: PendingMediaItem? = null
             if (entry.bucket == DownloadTargetBucket.IMAGES && storageMimeType.startsWith("image/", ignoreCase = true)) {
                 val imagesDir = if (entry.relativeParentDir.isEmpty()) {
                     DEFAULT_IMAGES_RELATIVE_DIR
@@ -304,10 +305,9 @@ class DownloadStorageStore(
                     put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, storageMimeType)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, imagesDir)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                itemUri = try {
-                    contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues)
+                item = try {
+                    insertPending(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues, opId)
                 } catch (err: IllegalArgumentException) {
                     // Android MediaProvider rejects uncommon image MIME types (e.g. SVG/ICO/AVIF on
                     // older API levels) inside MediaStore.Images; degrade cleanly to Downloads.
@@ -324,14 +324,14 @@ class DownloadStorageStore(
                     )
                     null
                 }
-                if (itemUri == null) {
+                if (item == null) {
                     actualBucket = DownloadTargetBucket.FILES
                 }
             } else if (entry.bucket == DownloadTargetBucket.IMAGES) {
                 actualBucket = DownloadTargetBucket.FILES
             }
 
-            if (itemUri == null) {
+            if (item == null) {
                 val downloadValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
                     // Omit MIME_TYPE when falling back to generic octet-stream so MediaProvider
@@ -340,22 +340,20 @@ class DownloadStorageStore(
                         put(MediaStore.MediaColumns.MIME_TYPE, storageMimeType)
                     }
                     put(MediaStore.MediaColumns.RELATIVE_PATH, downloadsDir)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                itemUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+                item = insertPending(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues, opId)
                     ?: throw IOException("MediaStore refused to allocate '${entry.fileName}' in '$downloadsDir'")
             }
 
-            val resolvedUri = itemUri
             val sink = try {
                 ContentUriByteSink.open(
                     contentResolver = contentResolver,
-                    uri = resolvedUri,
-                    onCommit = { markMediaStoreReady(resolvedUri) },
-                    onAbort = { runCatching { contentResolver.delete(resolvedUri, null, null) } },
+                    uri = item.uri,
+                    onCommit = item::publish,
+                    onAbort = item::discardIfPending,
                 )
             } catch (err: Throwable) {
-                runCatching { contentResolver.delete(resolvedUri, null, null) }
+                item.discardIfPending()
                 throw err
             }
 
@@ -366,7 +364,7 @@ class DownloadStorageStore(
                     relativePath = entry.relativePath,
                     sizeBytes = entry.sizeBytes,
                     bucket = actualBucket,
-                    locationUri = resolvedUri.toString(),
+                    locationUri = item.uri.toString(),
                     mimeType = viewerMimeType,
                 ),
             )
@@ -488,26 +486,26 @@ class DownloadStorageStore(
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
+        opId: String?,
     ): Uri {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, DEFAULT_IMAGES_RELATIVE_DIR)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        val item = insertPending(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values, opId)
             ?: throw IOException("MediaStore refused to create image '$fileName'")
         try {
-            val out = contentResolver.openOutputStream(uri, "w")
-                ?: throw IOException("ContentResolver returned null OutputStream for $uri")
+            val out = contentResolver.openOutputStream(item.uri, "w")
+                ?: throw IOException("ContentResolver returned null OutputStream for ${item.uri}")
             out.use { stream ->
                 stream.write(bytes)
                 stream.flush()
             }
-            markMediaStoreReady(uri)
-            return uri
+            item.publish()
+            return item.uri
         } catch (err: Throwable) {
-            runCatching { contentResolver.delete(uri, null, null) }
+            item.discardIfPending()
             throw err
         }
     }
@@ -570,11 +568,10 @@ class DownloadStorageStore(
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun markMediaStoreReady(uri: Uri) {
-        val ready = ContentValues().apply {
-            put(MediaStore.MediaColumns.IS_PENDING, 0)
-        }
-        contentResolver.update(uri, ready, null, null)
+    private fun insertPending(collection: Uri, values: ContentValues, opId: String?): PendingMediaItem? {
+        values.put(MediaStore.MediaColumns.IS_PENDING, PendingMediaItem.FLAG_PENDING)
+        val uri = contentResolver.insert(collection, values) ?: return null
+        return PendingMediaItem(contentResolver, uri, diagnostics, opId)
     }
 
     @Suppress("DEPRECATION")
