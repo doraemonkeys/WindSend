@@ -75,6 +75,16 @@ class ClipboardTileTest {
         assertTrue(get.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
         enterName("", receive.name)
         clickButton(receive.preset.description)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Reuse the installed tile to exercise the system callback without relying on vendor dialog labels.
+            val direction = context.getString(R.string.shortcut_download)
+            clickButton(context.getString(R.string.tile_add, direction))
+            val feedback = context.getString(R.string.tile_already_added, direction)
+            await(feedback) {
+                instrumentation.uiAutomation.rootInActiveWindow?.findVisible { it.text?.toString() == feedback }
+            }
+            awaitName(receive.name)
+        }
         assertTrue(systemTile(send.name).performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
         awaitName(send.name)
         assertEquals(TileAppearances(upload = send), tiles.load())
@@ -200,6 +210,8 @@ class ClipboardTileTest {
         ui.waitForIdle(SHADE_IDLE_MS, ShortcutDevice.TIMEOUT_MS)
         assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS))
         return await(label) {
+            // Compact tiles can change their content description without replacing the cached accessibility node.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ui.clearCache()
             // The open editor also contains clickable previews with the exact same labels.
             ui.rootInActiveWindow?.takeUnless { it.packageName == context.packageName }?.findButton(label)
         }

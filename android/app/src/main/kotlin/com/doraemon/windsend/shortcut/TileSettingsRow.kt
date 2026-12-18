@@ -1,6 +1,7 @@
 package com.doraemon.windsend.shortcut
 
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -35,7 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.doraemon.windsend.R
@@ -86,7 +92,7 @@ internal fun TileEditorSheet(
                 Text(stringResource(R.string.tile_load_failed))
                 TextButton(onClick = { load = TileLoad.Loading }) { Text(stringResource(R.string.common_retry)) }
             }
-            is TileLoad.Ready -> TileEditor(state.styles, direction, onSelect) { draft ->
+            is TileLoad.Ready -> TileEditor(state.styles, direction, onSelect, tiles.addRequester) { draft ->
                 val saved = tiles.save(draft)
                 if (saved) onSaved()
                 saved
@@ -105,6 +111,7 @@ private fun TileEditor(
     initial: TileAppearances,
     direction: TransferDirection,
     onSelect: (TransferDirection) -> Unit,
+    addRequester: TileAddRequester?,
     save: suspend (TileAppearances) -> Boolean,
 ) {
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(initial) }
@@ -143,11 +150,18 @@ private fun TileEditor(
             }
         }
     }
-    Text(
-        stringResource(if (failed) R.string.tile_save_failed else R.string.tile_add_hint),
-        style = MaterialTheme.typography.bodyMedium,
-        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (addRequester != null) {
+        TileAddAction(addRequester, direction, initial, current != initial[direction], enabled = !busy)
+    } else if (!failed) {
+        TileAddHint(R.string.tile_add_hint)
+    }
+    if (failed) {
+        Text(
+            stringResource(R.string.tile_save_failed),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -173,6 +187,59 @@ private fun TileEditor(
             Text(stringResource(R.string.shortcut_save))
         }
     }
+}
+
+@Composable
+private fun TileAddAction(
+    requester: TileAddRequester,
+    direction: TransferDirection,
+    saved: TileAppearances,
+    hasChanges: Boolean,
+    enabled: Boolean,
+) {
+    // Android allows one request per package. Feedback belongs only to the selection that initiated it.
+    var pending by remember { mutableStateOf(false) }
+    var result by remember(direction) { mutableStateOf<TileAddResult?>(null) }
+    val label = stringResource(direction.label)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        TextButton(
+            enabled = enabled && !pending,
+            onClick = {
+                if (pending) return@TextButton
+                pending = true
+                result = null
+                requester.request(direction, saved) {
+                    pending = false
+                    result = it
+                }
+            },
+        ) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.tile_add, label), Modifier.padding(start = 6.dp))
+        }
+        if (hasChanges) TileAddHint(R.string.tile_add_saved_style)
+        Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+            when (result) {
+                TileAddResult.ADDED -> TileAddHint(R.string.tile_added, label)
+                TileAddResult.ALREADY_ADDED -> TileAddHint(R.string.tile_already_added, label)
+                TileAddResult.NOT_ADDED -> TileAddHint(R.string.tile_add_hint)
+                TileAddResult.FAILED -> {
+                    Text(stringResource(R.string.tile_add_failed), color = MaterialTheme.colorScheme.error)
+                    TileAddHint(R.string.tile_add_hint)
+                }
+                null -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun TileAddHint(@StringRes message: Int, vararg args: Any) {
+    Text(
+        stringResource(message, *args),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

@@ -29,6 +29,11 @@
     <!-- Quick Settings tiles -->
     <string name="tile_menu">Quick Settings tiles</string>
     <string name="tile_settings_hint">Customize names and icons for Send and Get</string>
+    <string name="tile_add">Add “%1$s” to Quick Settings</string>
+    <string name="tile_add_saved_style">The tile uses the saved name and icon. Save your changes to update it.</string>
+    <string name="tile_added">Added “%1$s” to Quick Settings.</string>
+    <string name="tile_already_added">“%1$s” is already in Quick Settings.</string>
+    <string name="tile_add_failed">Couldn’t add the tile.</string>
     <string name="tile_add_hint">To add a tile, swipe down and tap Edit in Quick Settings.</string>
     <string name="tile_name">Tile name</string>
     <string name="tile_preset">Icon · %1$s</string>

@@ -27,6 +27,11 @@
     <!-- Quick Settings tiles -->
     <string name="tile_menu">快捷设置磁贴</string>
     <string name="tile_settings_hint">自定义推送和获取磁贴的名称与图标</string>
+    <string name="tile_add">添加「%1$s」到快捷设置</string>
+    <string name="tile_add_saved_style">磁贴使用已保存的名称和图标。保存修改后，磁贴会自动更新。</string>
+    <string name="tile_added">已将「%1$s」添加到快捷设置。</string>
+    <string name="tile_already_added">快捷设置中已有「%1$s」磁贴。</string>
+    <string name="tile_add_failed">无法添加磁贴。</string>
     <string name="tile_add_hint">下拉系统快捷设置面板，点「编辑」添加磁贴。</string>
     <string name="tile_name">磁贴名称</string>
     <string name="tile_preset">图标 · %1$s</string>

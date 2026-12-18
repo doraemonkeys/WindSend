@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tile_settings_hint">添加或自定义推送和获取磁贴</string>
+</resources>
