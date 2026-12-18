@@ -114,7 +114,7 @@ internal class ShortcutDevice(
     suspend fun launch(direction: TransferDirection) =
         launch(ShortcutLaunch.Launcher(ClipboardShortcut(direction, ShortcutTarget.Device(deviceId))))
 
-    suspend fun launchTile(direction: TransferDirection) = launch(ShortcutLaunch.QuickSettings(direction))
+    suspend fun launchTile(direction: TransferDirection) = launch(ShortcutLaunch.DirectTile(direction))
 
     private suspend fun launch(entry: ShortcutLaunch): String {
         val target = (entry.shortcut.target as? ShortcutTarget.Device)?.id
