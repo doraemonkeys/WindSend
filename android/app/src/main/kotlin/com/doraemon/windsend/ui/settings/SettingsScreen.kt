@@ -4,10 +4,12 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,6 +51,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -225,8 +229,7 @@ internal fun SettingsScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SectionTitle(stringResource(R.string.settings_section_general))
-                SettingsSectionCard {
+                SettingsSection(R.string.settings_section_device_backup) {
                     ListItem(
                         modifier = Modifier.clickable { showDeviceNameDialog = true },
                         colors = listItemColorsForEnabled(true),
@@ -240,8 +243,34 @@ internal fun SettingsScreen(
                         },
                     )
                     HorizontalDivider()
+                    BackupSettingsRow(onOpenBackup)
+                }
+
+                SettingsSection(R.string.settings_section_quick_actions) {
                     ShortcutSettingsRow(shortcuts, devices)
                     HorizontalDivider()
+                    val pullSyncLabel = when {
+                        followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
+                        syncDevice != null -> syncDevice.name
+                        else -> stringResource(R.string.settings_pull_sync_disabled)
+                    }
+                    ListItem(
+                        modifier = Modifier.clickable { showPullSyncDialog = true },
+                        colors = listItemColorsForEnabled(true),
+                        headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
+                        supportingContent = {
+                            Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = {
+                            Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+                        },
+                    )
+                }
+
+                SettingsSection(R.string.settings_section_files_storage) {
                     ListItem(
                         modifier = Modifier.clickable {
                             launchDirectoryPicker(purpose = PURPOSE_SAVE_FILE_DIR) {
@@ -330,27 +359,9 @@ internal fun SettingsScreen(
                             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
                         },
                     )
-                    HorizontalDivider()
-                    val pullSyncLabel = when {
-                        followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)
-                        syncDevice != null -> syncDevice.name
-                        else -> stringResource(R.string.settings_pull_sync_disabled)
-                    }
-                    ListItem(
-                        modifier = Modifier.clickable { showPullSyncDialog = true },
-                        colors = listItemColorsForEnabled(true),
-                        headlineContent = { Text(stringResource(R.string.settings_pull_sync_device)) },
-                        supportingContent = {
-                            Text(text = pullSyncLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingContent = {
-                            Icon(painterResource(R.drawable.ic_sync), contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                        },
-                    )
-                    HorizontalDivider()
+                }
+
+                SettingsSection(R.string.settings_section_network_transfers) {
                     ListItem(
                         modifier = Modifier.clickable { showVpnDialog = true },
                         colors = listItemColorsForEnabled(true),
@@ -374,12 +385,9 @@ internal fun SettingsScreen(
                             },
                         )
                     }
-                    HorizontalDivider()
-                    BackupSettingsRow(onOpenBackup)
                 }
 
-                SectionTitle(stringResource(R.string.settings_section_appearance))
-                SettingsSectionCard {
+                SettingsSection(R.string.settings_section_appearance) {
                     val languageLabel = stringResource(settings.appLanguage.labelRes())
                     ListItem(
                         modifier = Modifier.clickable { showLanguageDialog = true },
@@ -416,8 +424,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SectionTitle(stringResource(R.string.settings_section_history))
-                SettingsSectionCard {
+                SettingsSection(R.string.settings_section_history) {
                     ListItem(
                         modifier = Modifier.clickable(onClick = onOpenHistory),
                         colors = listItemColorsForEnabled(true),
@@ -458,8 +465,7 @@ internal fun SettingsScreen(
                     )
                 }
 
-                SectionTitle(stringResource(R.string.settings_section_diagnostics))
-                SettingsSectionCard {
+                SettingsSection(R.string.settings_section_diagnostics) {
                     Box {
                         ListItem(
                             modifier = Modifier.clickable { showLevelMenu = true },
@@ -707,13 +713,19 @@ private fun SettingsRadioRow(
 }
 
 @Composable
-private fun SectionTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 4.dp),
-    )
+private fun SettingsSection(
+    @StringRes titleRes: Int,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(titleRes),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
+        )
+        SettingsSectionCard(content = content)
+    }
 }
 
 private const val PURPOSE_SAVE_FILE_DIR = "save_file_dir"

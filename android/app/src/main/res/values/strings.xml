@@ -333,7 +333,10 @@
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="settings_section_general">General</string>
+    <string name="settings_section_device_backup">Device &amp; Backup</string>
+    <string name="settings_section_quick_actions">Quick Actions</string>
+    <string name="settings_section_files_storage">Files &amp; Storage</string>
+    <string name="settings_section_network_transfers">Network &amp; Transfers</string>
     <string name="settings_vpn_routing">VPN routing</string>
     <string name="settings_vpn_system">Follow system</string>
     <string name="settings_vpn_lan">Prefer bypassing VPN for LAN only</string>

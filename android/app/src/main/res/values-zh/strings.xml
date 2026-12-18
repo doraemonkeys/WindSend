@@ -325,7 +325,10 @@
 
     <!-- Settings -->
     <string name="settings_title">设置</string>
-    <string name="settings_section_general">常规</string>
+    <string name="settings_section_device_backup">设备与备份</string>
+    <string name="settings_section_quick_actions">快捷操作</string>
+    <string name="settings_section_files_storage">文件与存储</string>
+    <string name="settings_section_network_transfers">网络与传输</string>
     <string name="settings_vpn_routing">VPN 路由</string>
     <string name="settings_vpn_system">跟随系统</string>
     <string name="settings_vpn_lan">仅局域网优先绕过 VPN</string>
