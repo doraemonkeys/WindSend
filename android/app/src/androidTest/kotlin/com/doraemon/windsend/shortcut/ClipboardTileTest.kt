@@ -35,8 +35,11 @@ class ClipboardTileTest {
                 }?.opId
             }
             // A warm service can hide a regression back to waiting for a rebind on every cold tap.
-            val usedService = diagnostics.recentEvents().any { it.event == "tiles.service_click" && it.opId !in previous }
-            assertEquals("Dispatch for $label", Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE, usedService)
+            val serviceClicks = diagnostics.recentEvents().filter { it.event == "tiles.service_click" && it.opId !in previous }
+            val direct = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            assertEquals(if (direct) emptyList() else listOf(opId), serviceClicks.map { it.opId })
+            assertEquals(if (direct) "activity" else "service", event(opId, "shortcut.resolve").fields["dispatch"])
+            assertEquals("QUICK_SETTINGS", event(opId, "first_frame.pre_draw").fields["entry"])
             return opId
         }
 

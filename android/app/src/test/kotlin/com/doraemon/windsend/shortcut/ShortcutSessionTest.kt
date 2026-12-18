@@ -40,8 +40,8 @@ class ShortcutSessionTest {
     private val other = desktop.copy(id = "other", name = "Home")
     private val diagnostics = DiagnosticRecorder()
     private val devices = MutableStateFlow<DeviceStoreState>(DeviceStoreState.Ready(listOf(desktop)))
-    private val automatic = ClipboardShortcut(TransferDirection.UPLOAD, ShortcutTarget.Automatic)
-    private val direct = ClipboardShortcut(TransferDirection.DOWNLOAD, ShortcutTarget.Device(desktop.id))
+    private val automatic = ShortcutLaunch.Launcher(ClipboardShortcut(TransferDirection.UPLOAD, ShortcutTarget.Automatic))
+    private val direct = ShortcutLaunch.Launcher(ClipboardShortcut(TransferDirection.DOWNLOAD, ShortcutTarget.Device(desktop.id)))
     private val actions = mutableListOf<Pair<TransferDirection, ClipboardRequest>>()
     private val routed = mutableListOf<TransferId>()
     private val backgroundResults = mutableListOf<AppCompletion.Clipboard>()
@@ -55,12 +55,12 @@ class ShortcutSessionTest {
     private var backgroundVisible = false
 
     private fun CoroutineScope.session(
-        shortcut: ClipboardShortcut = automatic,
+        launch: ShortcutLaunch = automatic,
         reload: suspend () -> Unit = { error("Unexpected reload") },
         result: suspend () -> ClipboardActionResult = { ClipboardActionResult.Pushed },
     ) = ShortcutSession(
         scope = this,
-        launch = ShortcutLaunch.Launcher(shortcut),
+        launch = launch,
         devices = devices,
         reload = reload,
         execute = { direction, request ->
@@ -89,7 +89,7 @@ class ShortcutSessionTest {
         }
         assertEquals(shortcuts.size, shortcuts.map { it.id }.toSet().size)
         shortcuts.forEach { assertEquals(it, ClipboardShortcut.parse(it.id)) }
-        listOf(null, "device:id", automatic.id + ":", direct.id.substringBefore(':') + ":  ").forEach {
+        listOf(null, "device:id", automatic.shortcut.id + ":", direct.shortcut.id.substringBefore(':') + ":  ").forEach {
             assertEquals(null, ClipboardShortcut.parse(it))
         }
     }
@@ -102,6 +102,49 @@ class ShortcutSessionTest {
             ShortcutState.Choose(listOf(desktop, other)),
             ShortcutTarget.Automatic.resolve(DeviceStoreState.Ready(listOf(desktop, other))),
         )
+    }
+
+    @Test
+    fun serviceClickIdentifiesOnlyTheFirstAttemptEvenAfterSelectionAndRetry() = runTest {
+        devices.value = DeviceStoreState.Ready(listOf(desktop, other))
+        val click = ShortcutLaunch.ServiceTile(TransferDirection.UPLOAD, "click-1")
+        val session = session(click) {
+            if (actions.size == 1) throw IOException("offline")
+            ClipboardActionResult.Pushed
+        }
+        session.focusChanged(true)
+        yield()
+        session.select(desktop.id)
+        yield()
+        session.retry()
+        yield()
+
+        val events = diagnostics.recentEvents().filter { it.sessionId == session.sessionId }
+        val attempts = events.filter { it.event == "shortcut.resolve" }
+        assertEquals(listOf("tap", "selection", "retry"), attempts.map { it.fields["trigger"] })
+        assertTrue(attempts.all { it.fields["dispatch"] == "service" && it.fields["source"] == "quick_settings_tile" })
+        assertEquals(click.clickOpId, session.launchOpId)
+        assertEquals(click.clickOpId, attempts.first().opId)
+        assertEquals(3, attempts.map { checkNotNull(it.opId) }.distinct().size)
+        assertEquals(click.clickOpId, events.single { it.event == "shortcut.waiting" }.opId)
+        assertEquals(attempts[1].opId, events.single { it.event == "shortcut.failed" }.opId)
+        assertEquals(attempts[2].opId, events.single { it.event == "shortcut.finished" }.opId)
+    }
+
+    @Test
+    fun repeatedDirectTapsAndLauncherStartIndependentTraces() = runTest {
+        val tile = ShortcutLaunch.DirectTile(TransferDirection.UPLOAD)
+        val sessions = listOf(tile, tile, automatic).map { launch ->
+            session(launch).also { it.focusChanged(true) }
+        }
+        yield()
+        val attempts = diagnostics.recentEvents().filter { it.event == "shortcut.resolve" }
+        assertEquals(listOf("activity", "activity", null), attempts.map { it.fields["dispatch"] })
+        assertEquals(sessions.map { it.launchOpId }, attempts.map { it.opId })
+        assertEquals(sessions.map { it.sessionId }, attempts.map { it.sessionId })
+        assertEquals(3, attempts.map { it.opId }.distinct().size)
+        assertEquals(3, attempts.map { it.sessionId }.distinct().size)
+        assertTrue(attempts.all { it.opId != it.sessionId })
     }
 
     @Test
@@ -455,10 +498,10 @@ class ShortcutSessionTest {
 
     @Test
     fun backgroundFailureKeepsTheRequestedDirectionPeerAndOriginalTrace() = runTest {
-        for (shortcut in listOf(automatic, direct)) {
+        for (launch in listOf(automatic, direct)) {
             val reply = CompletableDeferred<ClipboardActionResult>()
             var startedOpId: String? = null
-            val session = session(shortcut) {
+            val session = session(launch) {
                 startedOpId = currentDiagnosticOpId()
                 reply.await()
             }
@@ -471,7 +514,7 @@ class ShortcutSessionTest {
             val error = completion.result as ClipboardOutcome.Error
             assertEquals(startedOpId, completion.opId)
             assertEquals(desktop.name, completion.peer)
-            assertEquals(shortcut.direction, error.direction)
+            assertEquals(launch.shortcut.direction, error.direction)
             assertEquals(OperationFailure.Classified(DiagnosticErrorKind.TIMEOUT), error.reason)
             backgroundResults.clear()
         }

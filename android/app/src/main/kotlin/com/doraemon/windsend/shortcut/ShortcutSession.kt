@@ -148,9 +148,10 @@ internal class ShortcutSession(
     val shortcut get() = launch.shortcut
     private val focused = MutableStateFlow(false)
     val sessionId = diagnostics.nextOperationId()
+    val launchOpId = (launch as? ShortcutLaunch.ServiceTile)?.clickOpId ?: diagnostics.nextOperationId()
     private val visible = MutableStateFlow<ShortcutState>(ShortcutState.Opening)
     val state = visible.asStateFlow()
-    private var current: SessionStep = SessionStep.Showing(sessionId, ShortcutState.Opening)
+    private var current: SessionStep = SessionStep.Showing(launchOpId, ShortcutState.Opening)
         set(value) {
             field = value
             visible.value = value.view
@@ -207,9 +208,15 @@ internal class ShortcutSession(
         val trace = diagnostics.startOperation(
             stage = DiagnosticStage.UI,
             event = "shortcut.resolve",
+            opId = if (trigger == Trigger.TAP) launchOpId else null,
             sessionId = sessionId,
             deviceId = (target as? ShortcutTarget.Device)?.id,
-            fields = mapOf("source" to launch.requestKind, "direction" to shortcut.direction.name, "trigger" to trigger.label),
+            fields = buildMap {
+                put("source", launch.requestKind)
+                put("direction", shortcut.direction.name)
+                put("trigger", trigger.label)
+                if (launch is ShortcutLaunch.QuickSettings) put("dispatch", launch.dispatch)
+            },
         )
         current = SessionStep.Showing(trace.opId, ShortcutState.Opening)
         job = scope.launch(DiagnosticOperationContext(trace.opId, RequestTiming(launch.requestKind))) {

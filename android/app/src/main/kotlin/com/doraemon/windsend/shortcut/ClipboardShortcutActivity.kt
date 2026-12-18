@@ -46,7 +46,7 @@ class ClipboardShortcutActivity : ComponentActivity() {
             }
         }
         session = ViewModelProvider.create(this, factory)[ShortcutViewModel::class].session ?: return finish()
-        val launch = graph.launches.begin(session.launch.entryPoint, started, savedInstanceState != null, session.sessionId)
+        val launch = graph.launches.begin(session.launch.entryPoint, started, savedInstanceState != null, session.launchOpId)
         window.decorView.doOnPreDraw { launch.onPreDraw() }
         onBackPressedDispatcher.addCallback(this) { dismiss() }
         setContent {
