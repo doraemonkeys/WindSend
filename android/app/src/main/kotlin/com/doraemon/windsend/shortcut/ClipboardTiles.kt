@@ -14,6 +14,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
+internal fun TransferDirection.tileComponent(context: Context): ComponentName = ComponentName(
+    context,
+    when (this) {
+        TransferDirection.UPLOAD -> UploadTileService::class.java
+        TransferDirection.DOWNLOAD -> DownloadTileService::class.java
+    },
+)
+
 // System UI caches active tiles, but removing a tile also removes its cached appearance.
 // Keep the user's choices on this phone independently of pins and paired devices.
 internal class ClipboardTiles(
@@ -25,11 +33,7 @@ internal class ClipboardTiles(
         preferences = { context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE) },
         diagnostics = diagnostics,
         requestListening = { direction ->
-            val service = when (direction) {
-                TransferDirection.UPLOAD -> UploadTileService::class.java
-                TransferDirection.DOWNLOAD -> DownloadTileService::class.java
-            }
-            TileService.requestListeningState(context, ComponentName(context, service))
+            TileService.requestListeningState(context, direction.tileComponent(context))
         },
     )
 

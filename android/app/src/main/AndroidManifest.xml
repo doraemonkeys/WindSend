@@ -59,6 +59,22 @@
                 android:resource="@xml/share_targets" />
         </activity>
 
+        <!-- Both entry points share one draft, outside the main and clipboard transfer tasks. -->
+        <activity
+            android:name=".shortcut.TilePreferencesActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:taskAffinity="${applicationId}.tilePreferences"
+            android:theme="@style/Theme.WindSend.TilePreferences"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Both launcher shortcuts and Quick Settings invoke this as WindSend. -->
         <activity
             android:name=".shortcut.ClipboardShortcutActivity"

@@ -12,6 +12,11 @@
         <item name="postSplashScreenTheme">@style/Theme.WindSend</item>
     </style>
 
+    <!-- The Compose modal sheet already dims the underlying task. -->
+    <style name="Theme.WindSend.TilePreferences" parent="Theme.WindSend.ShareSheet">
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+
     <style name="Theme.WindSend.ShareSheet" parent="Theme.WindSend">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

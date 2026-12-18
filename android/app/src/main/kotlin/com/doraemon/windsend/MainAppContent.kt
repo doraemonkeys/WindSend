@@ -358,7 +358,6 @@ internal fun MainAppContent(
 
                     AppRoute.Settings -> SettingsScreen(
                         shortcuts = shortcuts,
-                        tiles = graph.clipboardTiles,
                         settings = settings,
                         devices = devices,
                         startupMetrics = startupMetrics,

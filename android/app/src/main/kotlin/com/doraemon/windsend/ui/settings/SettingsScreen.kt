@@ -72,7 +72,6 @@ import com.doraemon.windsend.protocol.device.DeviceProfile
 import com.doraemon.windsend.runtime.AppUiSettings
 import com.doraemon.windsend.runtime.PullSyncTarget
 import com.doraemon.windsend.runtime.StartupMetrics
-import com.doraemon.windsend.shortcut.ClipboardTiles
 import com.doraemon.windsend.shortcut.LauncherShortcuts
 import com.doraemon.windsend.shortcut.ShortcutSettingsRow
 import com.doraemon.windsend.shortcut.TileSettingsRow
@@ -90,7 +89,6 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SettingsScreen(
     shortcuts: LauncherShortcuts,
-    tiles: ClipboardTiles,
     settings: AppUiSettings,
     devices: List<DeviceProfile>,
     startupMetrics: StartupMetrics,
@@ -252,9 +250,7 @@ internal fun SettingsScreen(
                 SettingsSection(R.string.settings_section_quick_actions) {
                     ShortcutSettingsRow(shortcuts, devices)
                     HorizontalDivider()
-                    TileSettingsRow(tiles) {
-                        onPostFeedback(ActionFeedback(id = 0L, message = resources.getString(R.string.tile_saved)))
-                    }
+                    TileSettingsRow()
                     HorizontalDivider()
                     val pullSyncLabel = when {
                         followsFirstDevice -> stringResource(R.string.settings_pull_sync_first)

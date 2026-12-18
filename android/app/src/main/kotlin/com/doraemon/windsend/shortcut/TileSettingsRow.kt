@@ -1,5 +1,6 @@
 package com.doraemon.windsend.shortcut
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -42,17 +44,21 @@ import com.doraemon.windsend.ui.settings.listItemColorsForEnabled
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun TileSettingsRow(tiles: ClipboardTiles, onSaved: () -> Unit) {
-    var editing by rememberSaveable { mutableStateOf(false) }
+internal fun TileSettingsRow() {
+    val context = LocalContext.current
     ListItem(
-        modifier = Modifier.clickable { editing = true },
+        modifier = Modifier.clickable {
+            // On Android 8–12 the locale override can supply a non-Activity context.
+            context.startActivity(
+                Intent(context, TilePreferencesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        },
         colors = listItemColorsForEnabled(true),
         leadingContent = { Icon(painterResource(R.drawable.ic_quick_settings), null) },
         headlineContent = { Text(stringResource(R.string.tile_menu)) },
         supportingContent = { Text(stringResource(R.string.tile_settings_hint)) },
         trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), null) },
     )
-    if (editing) TileSheet(tiles, onDismiss = { editing = false }, onSaved = onSaved)
 }
 
 private sealed interface TileLoad {
@@ -62,7 +68,13 @@ private sealed interface TileLoad {
 }
 
 @Composable
-private fun TileSheet(tiles: ClipboardTiles, onDismiss: () -> Unit, onSaved: () -> Unit) {
+internal fun TileEditorSheet(
+    tiles: ClipboardTiles,
+    direction: TransferDirection,
+    onSelect: (TransferDirection) -> Unit,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
     var load by remember(tiles) { mutableStateOf<TileLoad>(TileLoad.Loading) }
     LaunchedEffect(tiles, load) {
         if (load == TileLoad.Loading) load = tiles.load()?.let(TileLoad::Ready) ?: TileLoad.Failed
@@ -74,12 +86,9 @@ private fun TileSheet(tiles: ClipboardTiles, onDismiss: () -> Unit, onSaved: () 
                 Text(stringResource(R.string.tile_load_failed))
                 TextButton(onClick = { load = TileLoad.Loading }) { Text(stringResource(R.string.common_retry)) }
             }
-            is TileLoad.Ready -> TileEditor(state.styles) { draft ->
+            is TileLoad.Ready -> TileEditor(state.styles, direction, onSelect) { draft ->
                 val saved = tiles.save(draft)
-                if (saved) {
-                    onDismiss()
-                    onSaved()
-                }
+                if (saved) onSaved()
                 saved
             }
         }
@@ -92,15 +101,19 @@ private val draftSaver = listSaver<TileAppearances, String>(
 )
 
 @Composable
-private fun TileEditor(initial: TileAppearances, save: suspend (TileAppearances) -> Boolean) {
+private fun TileEditor(
+    initial: TileAppearances,
+    direction: TransferDirection,
+    onSelect: (TransferDirection) -> Unit,
+    save: suspend (TileAppearances) -> Boolean,
+) {
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(initial) }
-    var direction by rememberSaveable { mutableStateOf(TransferDirection.UPLOAD) }
     val current = draft[direction]
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var failed by remember(draft) { mutableStateOf(false) }
 
-    TilePreviews(draft, direction, !busy) { direction = it }
+    TilePreviews(draft, direction, !busy, onSelect)
     Text(
         stringResource(R.string.shortcut_automatic_hint),
         style = MaterialTheme.typography.bodyMedium,
