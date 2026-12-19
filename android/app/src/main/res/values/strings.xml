@@ -680,7 +680,9 @@
     <string name="sync_paused_body">Use the switch at the top right to resume. Items copied while paused won’t be sent automatically.</string>
     <string name="sync_notice_paused">Session paused</string>
     <string name="sync_notice_expired_recovering">Previous session expired; starting a new session…</string>
-    <string name="sync_notice_catch_up_captured">Synced latest clipboard change on return</string>
+    <string name="sync_catch_up_pending">Captured · Awaiting confirmation</string>
+    <string name="sync_catch_up_confirmed">Captured · Desktop confirmed</string>
+    <string name="sync_catch_up_unconfirmed">Captured · No confirmation</string>
     <string name="sync_notice_reconnecting">Reconnecting…</string>
     <string name="sync_notice_reconnecting_detail">Reconnecting: %1$s</string>
     <string name="sync_notice_closed">Session closed</string>

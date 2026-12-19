@@ -55,8 +55,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -67,6 +69,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.doraemon.windsend.R
 import com.doraemon.windsend.platform.ProvideAppClipboard
 import com.doraemon.windsend.sync.ClipboardSyncController
@@ -118,21 +122,6 @@ internal fun ClipboardSyncScreen(
             message = message,
             isError = isError,
         )
-    }
-
-    // Auto-scroll to newest entry only when the user is already near the bottom of the timeline.
-    // Key on the last item's monotonic ID (not timeline.size) so scrolling keeps working after
-    // ClipboardSyncTimelinePolicy reaches its 200-item sliding window cap.
-    val timelineSize = state.timeline.size
-    val lastTimelineItemId = state.timeline.lastOrNull()?.id
-    LaunchedEffect(lastTimelineItemId) {
-        if (timelineSize <= 0 || lastTimelineItemId == null) return@LaunchedEffect
-        val visibleItems = listState.layoutInfo.visibleItemsInfo
-        val lastVisible = visibleItems.lastOrNull()?.index ?: 0
-        val nearBottom = visibleItems.isEmpty() || timelineSize <= 2 || lastVisible >= (timelineSize - 2)
-        if (nearBottom) {
-            listState.animateScrollToItem(timelineSize)
-        }
     }
 
     val statusDotColor = resolveStatusDotColor(state.phase)
@@ -284,22 +273,25 @@ internal fun ClipboardSyncScreen(
                         modifier = Modifier.centeredMaxContentWidth().fillMaxSize(),
                     )
                 } else {
+                    // Anchor the newest receipt at the bottom even when a thumbnail finishes loading
+                    // or the IME changes height. Leave someone reading older entries in place.
+                    LaunchedEffect(state.timeline.last().id) {
+                        if (listState.firstVisibleItemIndex <= FOLLOW_LATEST_THRESHOLD) {
+                            listState.animateScrollToItem(0)
+                        }
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.centeredMaxContentWidth().fillMaxSize(),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
+                        reverseLayout = true,
+                        verticalArrangement = Arrangement.Top,
                     ) {
-                        item(key = "session_header") {
-                            SessionStatusBanner(
-                                state = state,
-                                onReconnect = controller::reconnectNow,
-                                onOpenDiagnostics = onOpenDiagnostics,
-                            )
-                        }
-                        items(items = state.timeline, key = { it.id }) { item ->
+                        items(items = state.timeline.asReversed(), key = { it.id }) { item ->
                             when (item) {
                                 is ClipboardSyncTimelineItem.EventItem -> ClipboardSyncEventBubble(
                                     item = item,
+                                    receipt = state.catchUpReceipt(item),
                                     onCopy = {
                                         scope.launch {
                                             val ok = controller.copyTimelineItem(item)
@@ -344,6 +336,13 @@ internal fun ClipboardSyncScreen(
                                     onOpenDiagnostics = onOpenDiagnostics,
                                 )
                             }
+                        }
+                        item(key = "session_header") {
+                            SessionStatusBanner(
+                                state = state,
+                                onReconnect = controller::reconnectNow,
+                                onOpenDiagnostics = onOpenDiagnostics,
+                            )
                         }
                     }
                 }
@@ -565,6 +564,13 @@ internal fun SyncComposerBar(
     onSendCurrentClipboard: () -> Unit,
     onSendManualText: () -> Unit,
 ) = ProvideAppClipboard {
+    val focusManager = LocalFocusManager.current
+    var draftFocused by remember { mutableStateOf(false) }
+    // A return from another app is a clipboard catch-up. End editing before Android restores the IME.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        if (draftFocused) focusManager.clearFocus()
+    }
+
     // The foreground watcher is live while editing. Only a send action should publish draft text.
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -605,7 +611,9 @@ internal fun SyncComposerBar(
                     value = draftText,
                     onValueChange = onDraftChanged,
                     enabled = isRunning,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { draftFocused = it.isFocused },
                     placeholder = {
                         Text(
                             text = stringResource(R.string.sync_input_placeholder),
@@ -708,6 +716,8 @@ private fun resolveStatusDotColor(phase: ClipboardSyncUiPhase): Color {
         -> MaterialTheme.colorScheme.error
     }
 }
+
+private const val FOLLOW_LATEST_THRESHOLD = 1
 
 private val STATUS_ACTIVE_GREEN_LIGHT = Color(0xFF2E7D32)
 private val STATUS_ACTIVE_GREEN_DARK = Color(0xFF66BB6A)

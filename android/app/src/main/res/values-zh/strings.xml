@@ -656,7 +656,9 @@
     <string name="sync_paused_body">打开右上角的开关即可恢复同步。暂停期间复制的内容不会自动发送。</string>
     <string name="sync_notice_paused">同步会话已暂停</string>
     <string name="sync_notice_expired_recovering">上一会话已过期，正在自动建立新会话…</string>
-    <string name="sync_notice_catch_up_captured">返回前台时已补抓并同步最新剪贴板</string>
+    <string name="sync_catch_up_pending">已抓取，等待确认</string>
+    <string name="sync_catch_up_confirmed">已抓取，桌面端已确认</string>
+    <string name="sync_catch_up_unconfirmed">已抓取，未收到确认</string>
     <string name="sync_notice_reconnecting">正在重连…</string>
     <string name="sync_notice_reconnecting_detail">正在重连：%1$s</string>
     <string name="sync_notice_closed">会话已关闭</string>

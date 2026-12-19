@@ -280,7 +280,7 @@ class ClipboardSyncControllerTest {
             assertEquals(listOf("first", "second"), task.history.textRecords.map { it.second })
             val items = controller.uiState.value.timeline.filterIsInstance<ClipboardSyncTimelineItem.EventItem>()
             assertEquals(listOf(1L, 2L), items.map { it.eventId })
-            assertTrue(items.all { it.clipboardOutcome == RemoteClipboardApplyOutcome.Skipped })
+            assertTrue(items.all { it.origin == SyncEventOrigin.Remote(RemoteClipboardApplyOutcome.Skipped) })
             assertSame(controller, task.open())
             assertEquals(sessionId, controller.uiState.value.sessionId)
             assertEquals(1, task.attempts.get())
@@ -440,6 +440,35 @@ class ClipboardSyncControllerTest {
                 val event = task.transport.outbound.receive()
                 val kind = (event.head as SyncFrameHead.Event).payloadKind
                 assertEquals(ClipboardPayload.Text(TextBundle("new copy")), ClipboardPayloadCodec.decodeBody(kind, event.body))
+            }
+        } finally {
+            task.store.present(null)
+        }
+    }
+
+    @Test
+    fun `returning shows one captured event and confirms it only on a matching desktop ACK`() = runBlocking {
+        val task = SyncTask(this)
+        try {
+            withTimeout(3_000L) {
+                val controller = task.open()
+                task.accept(controller)
+                while (task.clipboard.watcherAttachCount.get() == 0) delay(1L)
+                controller.onScreenBackgrounded()
+                task.clipboard.currentText = "new copy"
+                controller.onScreenResumed()
+                val sent = task.transport.outbound.receive().head as SyncFrameHead.Event
+                val pending = controller.uiState.first { it.timeline.lastOrNull() is ClipboardSyncTimelineItem.EventItem }
+                val item = pending.timeline.last() as ClipboardSyncTimelineItem.EventItem
+                assertEquals(sent.eventId, item.eventId)
+                assertEquals(CatchUpReceipt.PENDING, pending.catchUpReceipt(item))
+
+                task.transport.inbound.send(SyncFrame.headOnly(SyncFrameHead.Ack(sent.eventId)))
+                val confirmed = controller.uiState.first { it.outboundAckUpTo == sent.eventId }
+                assertEquals(CatchUpReceipt.CONFIRMED, confirmed.catchUpReceipt(item))
+                assertEquals(pending.timeline, confirmed.timeline)
+                assertNull(confirmed.copy(sessionId = "new-session").catchUpReceipt(item))
+                assertEquals(CatchUpReceipt.UNCONFIRMED, pending.copy(phase = ClipboardSyncUiPhase.CLOSED).catchUpReceipt(item))
             }
         } finally {
             task.store.present(null)
@@ -683,7 +712,8 @@ class ClipboardSyncControllerTest {
         val img1 = ClipboardSyncTimelineItem.EventItem(
             id = "img-1",
             createdAtEpochMs = 1L,
-            direction = SyncEventDirection.INCOMING,
+            eventId = 1L,
+            origin = SyncEventOrigin.Remote(RemoteClipboardApplyOutcome.Applied()),
             payload = ClipboardPayload.ImagePng(ByteArray(1024) { 1 }),
             isImage = true,
             byteSize = 1024,
@@ -691,7 +721,8 @@ class ClipboardSyncControllerTest {
         val img2 = ClipboardSyncTimelineItem.EventItem(
             id = "img-2",
             createdAtEpochMs = 2L,
-            direction = SyncEventDirection.INCOMING,
+            eventId = 2L,
+            origin = SyncEventOrigin.Remote(RemoteClipboardApplyOutcome.Applied()),
             payload = ClipboardPayload.ImagePng(ByteArray(1024) { 2 }),
             isImage = true,
             byteSize = 1024,

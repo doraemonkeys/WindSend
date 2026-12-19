@@ -17,10 +17,12 @@ enum class ClipboardSyncUiPhase {
     CLOSED,
 }
 
-enum class SyncEventDirection {
-    OUTGOING,
-    INCOMING,
+sealed interface SyncEventOrigin {
+    data class Local(val sessionId: String, val source: ClipboardObservationSource) : SyncEventOrigin
+    data class Remote(val outcome: RemoteClipboardApplyOutcome) : SyncEventOrigin
 }
+
+enum class CatchUpReceipt { PENDING, CONFIRMED, UNCONFIRMED }
 
 enum class SyncStatusNoticeKind {
     SESSION_OPENED,
@@ -31,7 +33,6 @@ enum class SyncStatusNoticeKind {
     SESSION_PAUSED,
     SESSION_EXPIRED_RECOVERING,
     SESSION_CLOSED,
-    FOREGROUND_CATCH_UP_CAPTURED,
     OUTBOUND_REJECTED,
 }
 
@@ -42,54 +43,46 @@ sealed interface ClipboardSyncTimelineItem {
     data class EventItem(
         override val id: String,
         override val createdAtEpochMs: Long,
-        val direction: SyncEventDirection,
+        val eventId: Long,
+        val origin: SyncEventOrigin,
         val payload: ClipboardPayload?,
         val previewPlainText: String? = null,
         val hasHtml: Boolean = false,
         val isImage: Boolean = false,
         val byteSize: Int = 0,
-        val source: ClipboardObservationSource? = null,
-        val eventId: Long? = null,
-        val clipboardOutcome: RemoteClipboardApplyOutcome? = null,
         val imageEvictedFromMemory: Boolean = false,
     ) : ClipboardSyncTimelineItem {
-        val isOutgoing: Boolean get() = direction == SyncEventDirection.OUTGOING
+        val isOutgoing: Boolean get() = origin is SyncEventOrigin.Local
 
         companion object {
             fun fromPayload(
                 id: String,
                 createdAtEpochMs: Long,
-                direction: SyncEventDirection,
+                eventId: Long,
+                origin: SyncEventOrigin,
                 payload: ClipboardPayload,
                 byteSize: Int? = null,
-                source: ClipboardObservationSource? = null,
-                eventId: Long? = null,
-                clipboardOutcome: RemoteClipboardApplyOutcome? = null,
             ): EventItem = when (payload) {
                 is ClipboardPayload.Text -> EventItem(
                     id = id,
                     createdAtEpochMs = createdAtEpochMs,
-                    direction = direction,
+                    eventId = eventId,
+                    origin = origin,
                     payload = payload,
                     previewPlainText = payload.bundle.plainText,
                     hasHtml = !payload.bundle.html.isNullOrBlank(),
                     isImage = false,
                     byteSize = byteSize ?: payload.bundle.plainText.toByteArray().size,
-                    source = source,
-                    eventId = eventId,
-                    clipboardOutcome = clipboardOutcome,
                 )
 
                 is ClipboardPayload.ImagePng -> EventItem(
                     id = id,
                     createdAtEpochMs = createdAtEpochMs,
-                    direction = direction,
+                    eventId = eventId,
+                    origin = origin,
                     payload = payload,
                     isImage = true,
                     byteSize = byteSize ?: payload.byteSize,
-                    source = source,
-                    eventId = eventId,
-                    clipboardOutcome = clipboardOutcome,
                 )
             }
         }
@@ -129,6 +122,17 @@ data class ClipboardSyncUiState(
 
     val canReconnectNow: Boolean
         get() = phase == ClipboardSyncUiPhase.RECONNECTING || phase == ClipboardSyncUiPhase.CLOSED
+
+    fun catchUpReceipt(item: ClipboardSyncTimelineItem.EventItem): CatchUpReceipt? {
+        val local = item.origin as? SyncEventOrigin.Local ?: return null
+        // A fresh session restarts event IDs at one. Its ACK cannot describe an earlier session.
+        if (local.source != ClipboardObservationSource.FOREGROUND_CATCH_UP || local.sessionId != sessionId) return null
+        return when {
+            item.eventId <= outboundAckUpTo -> CatchUpReceipt.CONFIRMED
+            !isRunning -> CatchUpReceipt.UNCONFIRMED
+            else -> CatchUpReceipt.PENDING
+        }
+    }
 }
 
 sealed interface ManualTextSendOutcome {

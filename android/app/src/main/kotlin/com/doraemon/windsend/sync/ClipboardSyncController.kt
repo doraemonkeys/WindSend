@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -344,16 +345,9 @@ internal class ClipboardSyncController(
             config = sessionConfig,
             diagnostics = diagnostics,
         )
+        // Publish the new queue's ACK watermark before it can accept another event #1.
+        applySessionState(session.state.value)
         activeSession = session
-        _uiState.update {
-            it.copy(
-                sessionId = session.sessionId,
-                phase = ClipboardSyncUiPhase.CONNECTING,
-                closeCode = null,
-                lastErrorKind = null,
-                lastErrorMessage = null,
-            )
-        }
         stateCollectJob = controllerScope.launch {
             session.state.collect { sessionState ->
                 if (activeSession === session) {
@@ -367,7 +361,7 @@ internal class ClipboardSyncController(
     private suspend fun closeActiveSessionLocked(closeCode: SyncCloseCode) {
         val existing = activeSession
         activeSession = null
-        stateCollectJob?.cancel()
+        stateCollectJob?.cancelAndJoin()
         stateCollectJob = null
         if (existing != null) {
             runCatching { existing.close(closeCode = closeCode) }
@@ -419,12 +413,7 @@ internal class ClipboardSyncController(
             if (!canSync(session)) return@withLock
             when (captured) {
                 is LocalClipboardCapture.Captured -> {
-                    val result = enqueueAndRecordOutgoing(session, captured.snapshot)
-                    if (result is SyncQueueEnqueueResult.Accepted &&
-                        source == ClipboardObservationSource.FOREGROUND_CATCH_UP
-                    ) {
-                        appendStatusNotice(SyncStatusNoticeKind.FOREGROUND_CATCH_UP_CAPTURED)
-                    }
+                    enqueueAndRecordOutgoing(session, captured.snapshot)
                 }
 
                 is LocalClipboardCapture.TooLarge -> {
@@ -473,10 +462,9 @@ internal class ClipboardSyncController(
                     ClipboardSyncTimelineItem.EventItem.fromPayload(
                         id = "out-${itemSeq.incrementAndGet()}",
                         createdAtEpochMs = entry.createdAtEpochMs,
-                        direction = SyncEventDirection.OUTGOING,
+                        origin = SyncEventOrigin.Local(entry.sessionId, entry.source),
                         payload = payload,
                         byteSize = if (payload is ClipboardPayload.Text) entry.bodyLength else null,
-                        source = snapshot.source,
                         eventId = entry.eventId,
                     ),
                 )
@@ -527,10 +515,9 @@ internal class ClipboardSyncController(
             ClipboardSyncTimelineItem.EventItem.fromPayload(
                 id = "in-${event.eventId}-${itemSeq.incrementAndGet()}",
                 createdAtEpochMs = event.receivedAtEpochMs,
-                direction = SyncEventDirection.INCOMING,
+                origin = SyncEventOrigin.Remote(outcome),
                 payload = event.payload,
                 eventId = event.eventId,
-                clipboardOutcome = outcome,
             ),
         )
         historyRecorder.recordIncoming(currentDevice, event, outcome)

@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,6 +53,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -58,6 +62,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,8 +73,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.doraemon.windsend.R
 import com.doraemon.windsend.protocol.sync.ClipboardPayload
+import com.doraemon.windsend.sync.CatchUpReceipt
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.RemoteClipboardApplyOutcome
+import com.doraemon.windsend.sync.SyncEventOrigin
 import com.doraemon.windsend.ui.history.InlineModalFeedback
 import com.doraemon.windsend.ui.history.InlineModalFeedbackBanner
 
@@ -75,6 +84,7 @@ import com.doraemon.windsend.ui.history.InlineModalFeedbackBanner
 @Composable
 internal fun ClipboardSyncEventBubble(
     item: ClipboardSyncTimelineItem.EventItem,
+    receipt: CatchUpReceipt?,
     onCopy: () -> Unit,
     onSaveImage: () -> Unit,
     onPreviewImage: () -> Unit,
@@ -187,7 +197,7 @@ internal fun ClipboardSyncEventBubble(
             }
         }
 
-        val outcome = item.clipboardOutcome
+        val outcome = (item.origin as? SyncEventOrigin.Remote)?.outcome
         if (outcome is RemoteClipboardApplyOutcome.Failed || outcome == RemoteClipboardApplyOutcome.Skipped) {
             val failure = outcome as? RemoteClipboardApplyOutcome.Failed
             Spacer(modifier = Modifier.height(3.dp))
@@ -212,16 +222,16 @@ internal fun ClipboardSyncEventBubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            val timeText = ClipboardSyncFormatting.formatClockTime(resources, item.createdAtEpochMs)
-            val sourceText = ClipboardSyncFormatting.formatSourceLabel(resources, item.source, isOutgoing)
-            val footer = buildString {
-                append(timeText)
-                append(" · ")
-                append(sourceText)
-                item.eventId?.let { append(" · #$it") }
+            if (receipt != null) {
+                CatchUpLabel(receipt, Modifier.weight(1f, fill = false))
+            }
+            val metadata = buildString {
+                append(ClipboardSyncFormatting.formatClockTime(resources, item.createdAtEpochMs))
+                if (receipt == null) append(" · ${ClipboardSyncFormatting.formatSourceLabel(resources, item.origin)}")
+                append(" · #${item.eventId}")
             }
             Text(
-                text = footer,
+                text = metadata,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -253,6 +263,38 @@ internal fun ClipboardSyncEventBubble(
             },
             onDismiss = { showActionSheet = false },
         )
+    }
+}
+
+@Composable
+private fun CatchUpLabel(receipt: CatchUpReceipt, modifier: Modifier = Modifier) {
+    val icon: Painter
+    val color: Color
+    val label: Int
+    when (receipt) {
+        CatchUpReceipt.PENDING -> {
+            icon = painterResource(R.drawable.ic_sync)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+            label = R.string.sync_catch_up_pending
+        }
+        CatchUpReceipt.CONFIRMED -> {
+            icon = rememberVectorPainter(Icons.Outlined.Check)
+            color = MaterialTheme.colorScheme.primary
+            label = R.string.sync_catch_up_confirmed
+        }
+        CatchUpReceipt.UNCONFIRMED -> {
+            icon = rememberVectorPainter(Icons.Outlined.Warning)
+            color = MaterialTheme.colorScheme.error
+            label = R.string.sync_catch_up_unconfirmed
+        }
+    }
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = color)
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
 

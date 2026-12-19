@@ -13,6 +13,7 @@ import com.doraemon.windsend.protocol.transfer.ConnectionMode
 import com.doraemon.windsend.sync.ClipboardSyncTimelineItem
 import com.doraemon.windsend.sync.ClipboardSyncUiPhase
 import com.doraemon.windsend.sync.ManualClipboardPushOutcome
+import com.doraemon.windsend.sync.SyncEventOrigin
 import com.doraemon.windsend.sync.SyncStatusNoticeKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,20 +47,13 @@ internal object ClipboardSyncFormatting {
         }
     }
 
-    fun formatSourceLabel(
-        resources: Resources,
-        source: ClipboardObservationSource?,
-        isOutgoing: Boolean,
-    ): String {
-        if (!isOutgoing) {
-            return resources.getString(R.string.sync_source_remote)
-        }
+    fun formatSourceLabel(resources: Resources, origin: SyncEventOrigin): String {
+        val source = (origin as? SyncEventOrigin.Local)?.source ?: return resources.getString(R.string.sync_source_remote)
         return when (source) {
             ClipboardObservationSource.FOREGROUND_WATCHER -> resources.getString(R.string.sync_source_watcher)
             ClipboardObservationSource.MANUAL_INPUT -> resources.getString(R.string.sync_source_manual_input)
             ClipboardObservationSource.MANUAL_CLIPBOARD_PUSH -> resources.getString(R.string.sync_source_current_clipboard)
             ClipboardObservationSource.FOREGROUND_CATCH_UP -> resources.getString(R.string.sync_source_catch_up)
-            null -> resources.getString(R.string.sync_source_watcher)
         }
     }
 
@@ -75,7 +69,6 @@ internal object ClipboardSyncFormatting {
             SyncStatusNoticeKind.SESSION_ACTIVE_RELAY -> resources.getString(R.string.sync_notice_active_relay)
             SyncStatusNoticeKind.SESSION_PAUSED -> resources.getString(R.string.sync_notice_paused)
             SyncStatusNoticeKind.SESSION_EXPIRED_RECOVERING -> resources.getString(R.string.sync_notice_expired_recovering)
-            SyncStatusNoticeKind.FOREGROUND_CATCH_UP_CAPTURED -> resources.getString(R.string.sync_notice_catch_up_captured)
             SyncStatusNoticeKind.OUTBOUND_REJECTED -> formatRejection(resources, item.rejectionKind)
 
             SyncStatusNoticeKind.SESSION_RECONNECTING -> {
