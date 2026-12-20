@@ -61,8 +61,9 @@ internal fun DiagnosticRecorder.recordClipboardWriteFailure(
  * Committed downloads already have a durable URI. Providers that cannot delegate read access
  * through ClipboardService need a bounded FileProvider fallback.
  */
-class AndroidClipboardBridge(
+class AndroidClipboardBridge internal constructor(
     private val context: Context,
+    private val windowFocus: () -> WindowFocus,
     private val diagnostics: DiagnosticRecorder? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
@@ -85,7 +86,7 @@ class AndroidClipboardBridge(
             // A denied read also returns null. Treating it as empty would make an old
             // clipboard look like a fresh external copy on the next focus change.
             val empty = withContext(mainDispatcher) {
-                clipboardManager?.let { context.readPrimaryClipMetadata(it) } == PrimaryClipMetadata.Empty
+                clipboardManager?.let { context.readPrimaryClipMetadata(it, windowFocus) } == PrimaryClipMetadata.Empty
             }
             return if (empty) ClipboardRead(LocalClipboardContent.Empty, null) else null
         }
@@ -335,7 +336,19 @@ class AndroidClipboardBridge(
         opId: String?,
     ): ClipboardWriteResult = withContext(mainDispatcher) {
         val manager = clipboardManager ?: return@withContext ClipboardWriteResult.UNVERIFIED_CLIP
-        val metadata = context.readPrimaryClipMetadata(manager)
+        val metadata = readMetadataForPublication(
+            read = { context.readPrimaryClipMetadata(manager, windowFocus) },
+            windowFocus = windowFocus,
+        ) { focus, elapsedMs ->
+            diagnostics?.record(
+                level = DiagnosticLevel.DEBUG,
+                stage = DiagnosticStage.CLIPBOARD,
+                event = "clipboard.remote.focus_wait",
+                opId = opId,
+                durationMs = elapsedMs,
+                fields = mapOf("window" to focus.name),
+            )
+        }
         if (metadata is PrimaryClipMetadata.Unavailable) {
             diagnostics?.record(
                 level = DiagnosticLevel.DEBUG,

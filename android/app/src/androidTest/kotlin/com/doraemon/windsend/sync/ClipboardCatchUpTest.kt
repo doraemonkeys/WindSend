@@ -2,11 +2,11 @@ package com.doraemon.windsend.sync
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.doraemon.windsend.MainActivity
+import com.doraemon.windsend.WindSendApplication
 import com.doraemon.windsend.platform.AndroidClipboardBridge
 import com.doraemon.windsend.platform.ClipboardWriteResult
 import com.doraemon.windsend.platform.RemoteClip
@@ -73,12 +73,12 @@ class ClipboardCatchUpTest {
     private suspend fun withSystemClipboard(
         test: suspend (AndroidClipboardBridge, ClipboardManager, String) -> Unit,
     ) = withContext(Dispatchers.Main) {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = ApplicationProvider.getApplicationContext<WindSendApplication>()
         val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
         val text = "from B ${UUID.randomUUID()}"
         val previous = clipboard.primaryClip
         try {
-            test(AndroidClipboardBridge(context), clipboard, text)
+            test(context.appGraph.clipboardBridge, clipboard, text)
         } finally {
             // Never overwrite an unrelated copy made while the test was running.
             if (clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text) {

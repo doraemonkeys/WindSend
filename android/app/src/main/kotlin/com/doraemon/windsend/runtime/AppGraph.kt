@@ -240,7 +240,7 @@ class AppGraph internal constructor(
     internal val copyRecovery = CopyRecovery(diagnostics, localCopy, { transferHistory.loadIncomingText(it) })
 
     val clipboardBridge: AndroidClipboardBridge by lazy {
-        AndroidClipboardBridge(applicationContext, diagnostics = diagnostics)
+        AndroidClipboardBridge(applicationContext, foregroundTracker::windowFocus, diagnostics = diagnostics)
     }
     val runtimeRegistry: DeviceRuntimeRegistry by lazy { DeviceRuntimeRegistry() }
     private val tcpRoutes by lazy { TcpRoutes(routing) }
