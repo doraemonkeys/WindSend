@@ -7,7 +7,7 @@ mkdir -p ./bin
 chmod +x ./*.sh
 
 # 检查环境变量是否已经设置
-if [ -z "$WINDSEND_PROJECT_VERSION" ]; then
+if [ -z "$WINDSEND_PROJECT_VERSION" ] && [ -t 0 ]; then
     read -rp "WINDSEND_PROJECT_VERSION:v" WINDSEND_PROJECT_VERSION
 fi
 
@@ -15,7 +15,7 @@ fi
 if [ -n "$WINDSEND_PROJECT_VERSION" ]; then
     echo "WINDSEND_PROJECT_VERSION: $WINDSEND_PROJECT_VERSION"
     export WINDSEND_PROJECT_VERSION
-    ./version.sh
+    ./version.sh || exit 1
 fi
 
 ######################################################################################
@@ -74,6 +74,13 @@ zip -r "$WindSendRustBin_DirName".zip.temp "$WindSendRustBin_DirName"
 
 # .dmg 打包逻辑
 
+# The release workflow builds the checked-in version without an override.
+# Cargo package IDs end in either #version or #name@version.
+backToProjectRoot
+rust_package_id=$(cargo pkgid --locked --manifest-path "$WINDSEND_RUST_PROJECT_PATH/Cargo.toml" -p wind_send) || exit 1
+RUST_BUNDLE_VERSION="${rust_package_id##*[@#]}"
+echo "Packaging macOS bundles for WindSend $RUST_BUNDLE_VERSION"
+
 # macOS Spotlight (mds/mdworker) often grabs a freshly mounted volume, so a
 # plain `hdiutil detach` intermittently fails with "Resource busy", leaving the
 # image attached and breaking the next `hdiutil create`. Retry with -force.
@@ -125,9 +132,9 @@ package_dmg() {
     <key>CFBundleName</key>
     <string>${APP_NAME}</string>
     <key>CFBundleVersion</key>
-    <string>${WINDSEND_PROJECT_VERSION}</string>
+    <string>${RUST_BUNDLE_VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>${WINDSEND_PROJECT_VERSION}</string>
+    <string>${RUST_BUNDLE_VERSION}</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>LSUIElement</key>
